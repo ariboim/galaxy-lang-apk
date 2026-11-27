@@ -62,6 +62,8 @@ export default function App() {
   });
   const [now, setNow] = useState(() => Date.now());
 
+  const [logoFailed, setLogoFailed] = useState(false);
+
   const handleDismissHeadsetTip = () => {
     setShowHeadsetTip(false);
     try {
@@ -122,19 +124,33 @@ export default function App() {
     <div className="min-h-screen bg-[#F8FBFF] text-slate-900 pb-20 lg:pb-8">
       {/* Top Status Bar */}
       <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200">
-        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
+        <div className="max-w-7xl mx-auto h-full px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-4">
           <div className="flex items-center shrink-0">
             <button
               type="button"
               onClick={() => setActiveTab("journey")}
-              className="font-display text-lg sm:text-2xl font-extrabold tracking-tight text-sky-600 whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label="Galaxy — Kembali ke Beranda"
+              className="group flex items-center justify-center shrink-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 cursor-pointer"
             >
-              Galaxy
+              {!logoFailed ? (
+                <span className="w-[104px] h-[40px] sm:w-[144px] sm:h-[54px] overflow-hidden flex items-center justify-center rounded-lg">
+                  <img
+                    src="/assets/aistudio/1795800563508_3cba69eb.jpg"
+                    alt="Galaxy — AI Learn Language Tool Partner"
+                    onError={() => setLogoFailed(true)}
+                    className="w-[118%] max-w-none h-auto shrink-0 mix-blend-multiply select-none transition-transform duration-200 group-hover:scale-[1.03]"
+                  />
+                </span>
+              ) : (
+                <span className="font-display text-lg sm:text-2xl font-extrabold tracking-tight text-sky-600 whitespace-nowrap">
+                  Galaxy
+                </span>
+              )}
             </button>
           </div>
 
           {/* Active Language + Streak + XP + Trial/Pass Status */}
-          <div className="flex items-center gap-1.5 sm:gap-4 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-4 shrink-0">
             <button
               type="button"
               onClick={() => setLanguageModalOpen(true)}
