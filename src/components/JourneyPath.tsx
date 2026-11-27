@@ -1,0 +1,281 @@
+import { useState } from "react";
+import {
+  BookOpen,
+  Check,
+  Lock,
+  Mic,
+  Play,
+  Sparkles,
+  Volume2,
+} from "lucide-react";
+import { JOURNEY_UNITS } from "../data/languages";
+import type { DifficultyLevel, JourneyNode, LanguageItem } from "../types";
+import { speakNativeText } from "../utils/speech";
+
+interface JourneyPathProps {
+  language: LanguageItem;
+  level: DifficultyLevel;
+  onChangeLevel: (level: DifficultyLevel) => void;
+  completedNodeIds: string[];
+  isTrialAvailable: boolean;
+  isPaywalled: boolean;
+  hasActivePass: boolean;
+  onSelectNode: (node: JourneyNode) => void;
+  onOpenPaywall: () => void;
+  onOpenLanguagePicker: () => void;
+}
+
+const LEVELS: { id: DifficultyLevel; label: string }[] = [
+  { id: "beginner", label: "Beginner" },
+  { id: "intermediate", label: "Intermediate" },
+  { id: "advanced", label: "Advanced" },
+];
+
+export function JourneyPath({
+  language,
+  level,
+  onChangeLevel,
+  completedNodeIds,
+  isTrialAvailable,
+  isPaywalled,
+  hasActivePass,
+  onSelectNode,
+  onOpenPaywall,
+  onOpenLanguagePicker,
+}: JourneyPathProps) {
+  const [mascotFailed, setMascotFailed] = useState(false);
+  const [chestFailed, setChestFailed] = useState(false);
+  const [speakingGreeting, setSpeakingGreeting] = useState(false);
+
+  const handlePlayGreeting = () => {
+    speakNativeText(
+      language.greeting,
+      language.speechLang,
+      () => setSpeakingGreeting(true),
+      () => setSpeakingGreeting(false)
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Hero Greeting & Level Bar */}
+      <section className="rounded-3xl border border-slate-200 bg-gradient-to-br from-sky-50/90 via-white to-white p-5 sm:p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+          <div className="flex items-center gap-4">
+            <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-3xl bg-white border border-sky-100 overflow-hidden shrink-0 flex items-center justify-center shadow-xs">
+              {!mascotFailed ? (
+                <img
+                  src="/src/assets/images/galaxy_mascot_1795793818324.jpg"
+                  alt="Galaxy Mascot"
+                  referrerPolicy="no-referrer"
+                  onError={() => setMascotFailed(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full bg-sky-500 text-white flex items-center justify-center font-display font-extrabold text-2xl">
+                  G
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+                <button
+                  type="button"
+                  onClick={onOpenLanguagePicker}
+                  className="text-sky-700 hover:underline font-bold cursor-pointer"
+                >
+                  {language.flag} {language.name} ({language.nativeName})
+                </button>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {hasActivePass
+                    ? "30-Day Pass Active"
+                    : isTrialAvailable
+                      ? "1 Free Trial Ready"
+                      : "Trial Completed"}
+                </span>
+              </div>
+
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight text-balance">
+                Follow Your Learning Journey
+              </h1>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handlePlayGreeting}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-bold border transition-all cursor-pointer ${
+                    speakingGreeting
+                      ? "bg-sky-500 text-white border-sky-600"
+                      : "bg-white text-slate-800 border-slate-200 hover:border-sky-300 hover:bg-sky-50"
+                  }`}
+                >
+                  <Volume2 className="w-4 h-4 text-sky-600 shrink-0" />
+                  <span className="truncate max-w-[210px] sm:max-w-xs">{language.greeting}</span>
+                </button>
+                <span className="text-xs text-slate-500">{language.greetingId}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-5 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-2xl">
+            {LEVELS.map((lvl) => (
+              <button
+                key={lvl.id}
+                type="button"
+                onClick={() => onChangeLevel(lvl.id)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  level === lvl.id
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {lvl.label}
+              </button>
+            ))}
+          </div>
+
+          {isPaywalled && (
+            <button
+              type="button"
+              onClick={onOpenPaywall}
+              className="px-4 py-2 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold border-b-2 border-sky-700 transition-all cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Unlock {language.name} · Rp150.000 / 30 Hari
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* Units & Sinuous Node Path */}
+      <div className="space-y-8">
+        {JOURNEY_UNITS.map((unit) => (
+          <section key={unit.id} className="space-y-6">
+            <div
+              className={`${unit.accentBg} text-white rounded-3xl p-5 border-b-4 ${unit.accentBorder} flex flex-col sm:flex-row sm:items-center justify-between gap-3`}
+            >
+              <div>
+                <p className="text-xs font-bold text-white/85">
+                  Section 1 · Unit {unit.number}
+                </p>
+                <h2 className="text-xl font-extrabold tracking-tight mt-0.5">{unit.title}</h2>
+                <p className="text-sm text-white/90 mt-1">{unit.description}</p>
+              </div>
+              <span className="text-xs font-bold bg-white/20 px-3.5 py-2 rounded-2xl whitespace-nowrap self-start sm:self-center">
+                {unit.nodes.filter((n) => completedNodeIds.includes(n.id)).length}/{unit.nodes.length} Completed
+              </span>
+            </div>
+
+            <div className="flex flex-col items-center gap-6 py-2">
+              {unit.nodes.map((node, idx) => {
+                const isCompleted = completedNodeIds.includes(node.id);
+                const lockedByPaywall = isPaywalled && !isCompleted;
+                const offsetClass =
+                  node.offset === "left"
+                    ? "-translate-x-8 sm:-translate-x-14"
+                    : node.offset === "right"
+                      ? "translate-x-8 sm:translate-x-14"
+                      : "translate-x-0";
+
+                const isCurrentNext =
+                  !isCompleted &&
+                  !lockedByPaywall &&
+                  (idx === 0 || completedNodeIds.includes(unit.nodes[idx - 1]?.id));
+
+                return (
+                  <div
+                    key={node.id}
+                    className={`flex flex-col items-center text-center transition-transform ${offsetClass}`}
+                  >
+                    {isCurrentNext && (
+                      <div className="mb-2 px-3 py-1 rounded-full bg-white border-2 border-sky-400 text-sky-700 text-xs font-extrabold shadow-xs">
+                        {isTrialAvailable ? "Start Free Trial" : "Start Here"}
+                      </div>
+                    )}
+
+                    {node.kind === "chest" ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          lockedByPaywall ? onOpenPaywall() : onSelectNode(node)
+                        }
+                        className={`group relative w-24 h-24 rounded-3xl border-2 flex items-center justify-center transition-all cursor-pointer ${
+                          lockedByPaywall
+                            ? "bg-slate-100 border-slate-300 opacity-75"
+                            : isCompleted
+                              ? "bg-amber-50 border-amber-400"
+                              : "bg-white border-amber-400 hover:scale-105 shadow-md"
+                        }`}
+                        aria-label={node.title}
+                      >
+                        {!chestFailed ? (
+                          <img
+                            src="/src/assets/images/galaxy_reward_chest_1795793819548.jpg"
+                            alt="Milestone reward chest"
+                            referrerPolicy="no-referrer"
+                            onError={() => setChestFailed(true)}
+                            className="w-16 h-16 object-contain rounded-xl"
+                          />
+                        ) : (
+                          <Sparkles className="w-8 h-8 text-amber-500" />
+                        )}
+                        {lockedByPaywall && (
+                          <span className="absolute -top-2 -right-2 w-7 h-7 rounded-full bg-slate-800 text-white flex items-center justify-center">
+                            <Lock className="w-3.5 h-3.5" />
+                          </span>
+                        )}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          lockedByPaywall ? onOpenPaywall() : onSelectNode(node)
+                        }
+                        className={`relative w-20 h-20 rounded-full flex items-center justify-center border-b-4 transition-all active:translate-y-0.5 cursor-pointer ${
+                          lockedByPaywall
+                            ? "bg-slate-200 border-slate-300 text-slate-500 hover:bg-slate-300"
+                            : isCompleted
+                              ? "bg-emerald-500 border-emerald-700 text-white hover:bg-emerald-600"
+                              : node.kind === "speak"
+                                ? "bg-sky-500 border-sky-700 text-white hover:bg-sky-600 shadow-md shadow-sky-200"
+                                : "bg-sky-500 border-sky-700 text-white hover:bg-sky-600 shadow-md shadow-sky-200"
+                        }`}
+                        aria-label={node.title}
+                      >
+                        {lockedByPaywall ? (
+                          <Lock className="w-7 h-7" />
+                        ) : isCompleted ? (
+                          <Check className="w-8 h-8 stroke-[3]" />
+                        ) : node.kind === "speak" ? (
+                          <Mic className="w-8 h-8" />
+                        ) : node.kind === "review" ? (
+                          <Sparkles className="w-8 h-8" />
+                        ) : idx === 0 ? (
+                          <Play className="w-8 h-8 fill-current ml-0.5" />
+                        ) : (
+                          <BookOpen className="w-7 h-7" />
+                        )}
+                      </button>
+                    )}
+
+                    <div className="mt-2.5 max-w-[190px]">
+                      <p className="text-sm font-bold text-slate-900 leading-snug">
+                        {node.title}
+                      </p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {node.subtitle} · +{node.xpReward} XP
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,256 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { LANGUAGES } from "../data/languages";
+import type { DemoModeState, DifficultyLevel, GalaxyPass, LanguageItem } from "../types";
+
+const STORAGE_KEYS = {
+  TRIAL_USED: "trialUsed",
+  PASS: "galaxy_pass",
+  XP: "galaxy_xp",
+  STREAK: "galaxy_streak",
+  WEEK_STREAK: "galaxy_week_streak",
+  COMPLETED_NODES: "galaxy_completed_nodes",
+  LANGUAGE_CODE: "galaxy_language_code",
+  LEVEL: "galaxy_level",
+};
+
+function readBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return fallback;
+    return raw === "true";
+  } catch {
+    return fallback;
+  }
+}
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function useGalaxyState() {
+  const [selectedLangCode, setSelectedLangCode] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.LANGUAGE_CODE) || "es";
+    } catch {
+      return "es";
+    }
+  });
+
+  const [level, setLevel] = useState<DifficultyLevel>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.LEVEL) as DifficultyLevel | null;
+      return saved || "beginner";
+    } catch {
+      return "beginner";
+    }
+  });
+
+  const [trialUsed, setTrialUsed] = useState<boolean>(() => readBool(STORAGE_KEYS.TRIAL_USED, false));
+
+  const [galaxyPass, setGalaxyPass] = useState<GalaxyPass | null>(() =>
+    readJson<GalaxyPass | null>(STORAGE_KEYS.PASS, null)
+  );
+
+  const [xp, setXp] = useState<number>(() => {
+    const saved = readJson<number>(STORAGE_KEYS.XP, 120);
+    return typeof saved === "number" ? saved : 120;
+  });
+
+  const [streak, setStreak] = useState<number>(() => {
+    const saved = readJson<number>(STORAGE_KEYS.STREAK, 4);
+    return typeof saved === "number" ? saved : 4;
+  });
+
+  const [weekStreak, setWeekStreak] = useState<boolean[]>(() => {
+    const todayIdx = new Date().getDay();
+    const defaultWeek = [false, false, false, false, false, false, false].map((_, i) => {
+      if (i <= todayIdx && i >= Math.max(0, todayIdx - 3)) return true;
+      return false;
+    });
+    return readJson<boolean[]>(STORAGE_KEYS.WEEK_STREAK, defaultWeek);
+  });
+
+  const [completedNodes, setCompletedNodes] = useState<Record<string, string[]>>(() =>
+    readJson<Record<string, string[]>>(STORAGE_KEYS.COMPLETED_NODES, {})
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.LANGUAGE_CODE, selectedLangCode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [selectedLangCode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.LEVEL, level);
+    } catch {
+      // ignore storage errors
+    }
+  }, [level]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.TRIAL_USED, trialUsed ? "true" : "false");
+    } catch {
+      // ignore storage errors
+    }
+  }, [trialUsed]);
+
+  useEffect(() => {
+    try {
+      if (galaxyPass) {
+        localStorage.setItem(STORAGE_KEYS.PASS, JSON.stringify(galaxyPass));
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.PASS);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [galaxyPass]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.XP, JSON.stringify(xp));
+    } catch {
+      // ignore storage errors
+    }
+  }, [xp]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.STREAK, JSON.stringify(streak));
+    } catch {
+      // ignore storage errors
+    }
+  }, [streak]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.WEEK_STREAK, JSON.stringify(weekStreak));
+    } catch {
+      // ignore storage errors
+    }
+  }, [weekStreak]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.COMPLETED_NODES, JSON.stringify(completedNodes));
+    } catch {
+      // ignore storage errors
+    }
+  }, [completedNodes]);
+
+  const activeLanguage: LanguageItem = useMemo(
+    () => LANGUAGES.find((l) => l.code === selectedLangCode) || LANGUAGES[0],
+    [selectedLangCode]
+  );
+
+  const hasActivePass = useMemo(() => {
+    if (!galaxyPass || !galaxyPass.active) return false;
+    return galaxyPass.languageCode === activeLanguage.code && galaxyPass.expiresAt > Date.now();
+  }, [galaxyPass, activeLanguage.code]);
+
+  const isTrialAvailable = !trialUsed && !hasActivePass;
+  const isPaywalled = trialUsed && !hasActivePass;
+
+  const demoModeState: DemoModeState = useMemo(() => {
+    if (hasActivePass) return "active_pass";
+    if (!trialUsed) return "trial_available";
+    return "trial_expired";
+  }, [hasActivePass, trialUsed]);
+
+  const completedForLanguage = useMemo(
+    () => completedNodes[activeLanguage.code] || [],
+    [completedNodes, activeLanguage.code]
+  );
+
+  const markTrialUsed = useCallback(() => {
+    setTrialUsed(true);
+  }, []);
+
+  const addXpAndCompleteNode = useCallback(
+    (nodeId: string | null, earnedXp: number) => {
+      setXp((prev) => prev + earnedXp);
+      const todayIdx = new Date().getDay();
+      setWeekStreak((prev) => {
+        if (prev[todayIdx]) return prev;
+        const next = [...prev];
+        next[todayIdx] = true;
+        setStreak((s) => s + 1);
+        return next;
+      });
+
+      if (nodeId) {
+        setCompletedNodes((prev) => {
+          const current = prev[activeLanguage.code] || [];
+          if (current.includes(nodeId)) return prev;
+          return {
+            ...prev,
+            [activeLanguage.code]: [...current, nodeId],
+          };
+        });
+      }
+    },
+    [activeLanguage.code]
+  );
+
+  const activatePass = useCallback((pass: GalaxyPass) => {
+    setGalaxyPass(pass);
+    setTrialUsed(true);
+  }, []);
+
+  const setDemoState = useCallback(
+    (state: DemoModeState) => {
+      if (state === "trial_available") {
+        setTrialUsed(false);
+        setGalaxyPass(null);
+      } else if (state === "trial_expired") {
+        setTrialUsed(true);
+        setGalaxyPass(null);
+      } else if (state === "active_pass") {
+        const now = Date.now();
+        setTrialUsed(true);
+        setGalaxyPass({
+          active: true,
+          languageCode: activeLanguage.code,
+          languageName: activeLanguage.name,
+          activatedAt: now,
+          expiresAt: now + 30 * 24 * 60 * 60 * 1000,
+          orderRef: `GLX-DEMO-${activeLanguage.code.toUpperCase()}`,
+          paymentMethod: "QRIS",
+        });
+      }
+    },
+    [activeLanguage.code, activeLanguage.name]
+  );
+
+  return {
+    activeLanguage,
+    selectedLangCode,
+    setSelectedLangCode,
+    level,
+    setLevel,
+    trialUsed,
+    hasActivePass,
+    isTrialAvailable,
+    isPaywalled,
+    galaxyPass,
+    xp,
+    streak,
+    weekStreak,
+    completedForLanguage,
+    demoModeState,
+    markTrialUsed,
+    addXpAndCompleteNode,
+    activatePass,
+    setDemoState,
+  };
+}

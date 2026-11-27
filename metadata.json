@@ -1,0 +1,6 @@
+{
+  "name": "Galaxy — AI Language Tutor",
+  "description": "Learn 40+ languages through gamified paths, interactive speaking roleplay, and a realistic native AI tutor.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

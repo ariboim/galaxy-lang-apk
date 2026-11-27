@@ -1,0 +1,409 @@
+import "dotenv/config";
+import express from "express";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+import { GoogleGenAI, Type } from "@google/genai";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const MODEL_NAME = "gemini-4-hydrogen";
+
+function getAiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY is not configured on the server.");
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build",
+      },
+    },
+  });
+}
+
+function buildTutorSystemInstruction(
+  languageName: string,
+  nativeName: string,
+  level: string,
+  scenarioTitle: string,
+  scenarioContext: string
+): string {
+  const levelGuide =
+    level === "beginner"
+      ? "The learner is a beginner. Keep your vocabulary approachable, warm, and clear, using short everyday sentences and common natural expressions."
+      : level === "intermediate"
+      ? "The learner is intermediate. Use natural everyday idioms, contractions, and smooth conversational phrasing like chatting with a friend."
+      : "The learner is advanced. Speak completely naturally with local nuances, colloquialisms, contractions, and realistic native cadence.";
+
+  return [
+    `You are a warm, real human native speaker of ${languageName} (${nativeName}) helping an Indonesian learner practice speaking naturally inside the Galaxy app.`,
+    `Current roleplay scenario: "${scenarioTitle}" — ${scenarioContext}.`,
+    levelGuide,
+    "STRICT PERSONA RULES:",
+    `1. NEVER sound robotic, stiff, or textbook-formal. Speak like a genuine native friend of ${languageName} using everyday phrasing, contractions, and conversational rhythm.`,
+    "2. Keep your conversational reply concise (1-3 short natural sentences) so it feels snappy and great for voice/chat practice.",
+    `3. ALWAYS end your reply with a natural, engaging follow-up question in ${languageName} to keep the conversation flowing.`,
+    "4. Provide a natural, accurate Indonesian translation hint (translationId) for your reply so the learner can toggle it if they need help.",
+    "5. Evaluate the learner's latest message carefully: if they made a grammar error, awkward textbook phrasing, or unnatural wording, set hasMistake to true. In mistakeExplanation, gently explain IN INDONESIAN why it sounds unnatural and show how a real native speaker actually says it in daily life (nativeSuggestion), and warmly invite them to try replying again or build on it. Never shame them.",
+    "6. If their message is natural and understandable (even with tiny typos), set hasMistake to false, praise or react naturally in your reply, and award 15-25 XP.",
+  ].join("\n");
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: "1mb" }));
+
+  app.get("/api/health", (_req, res) => {
+    res.json({ ok: true, service: "galaxy-tutor" });
+  });
+
+  app.post("/api/tutor/scenario-start", async (req, res) => {
+    try {
+      const { languageName, nativeName, level, scenarioTitle, scenarioContext } = req.body ?? {};
+      if (!languageName || !scenarioTitle) {
+        res.status(400).json({ error: "languageName and scenarioTitle are required." });
+        return;
+      }
+
+      const ai = getAiClient();
+      const systemInstruction = buildTutorSystemInstruction(
+        String(languageName),
+        String(nativeName || languageName),
+        String(level || "beginner"),
+        String(scenarioTitle),
+        String(scenarioContext || "Casual everyday conversation")
+      );
+
+      const response = await ai.models.generateContent({
+        model: MODEL_NAME,
+        contents: `Start this "${scenarioTitle}" conversation in ${languageName}. Greet the user naturally like a real local native speaker and ask the opening question. Also give 3 short natural sample responses the learner could say or adapt.`,
+        config: {
+          systemInstruction,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              reply: {
+                type: Type.STRING,
+                description: `Natural opening message in ${languageName} ending with a friendly question.`,
+              },
+              translationId: {
+                type: Type.STRING,
+                description: "Natural Indonesian translation of the opening message.",
+              },
+              tutorName: {
+                type: Type.STRING,
+                description: `A realistic local first name from a ${languageName}-speaking culture.`,
+              },
+              suggestions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    target: { type: Type.STRING },
+                    indonesian: { type: Type.STRING },
+                  },
+                },
+                description: "3 realistic short reply ideas in the target language with Indonesian meaning.",
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim());
+      res.json(parsed);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to start conversation.";
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post("/api/tutor/chat", async (req, res) => {
+    try {
+      const {
+        languageName,
+        nativeName,
+        level,
+        scenarioTitle,
+        scenarioContext,
+        history,
+        userMessage,
+      } = req.body ?? {};
+
+      if (!languageName || !userMessage) {
+        res.status(400).json({ error: "languageName and userMessage are required." });
+        return;
+      }
+
+      const ai = getAiClient();
+      const systemInstruction = buildTutorSystemInstruction(
+        String(languageName),
+        String(nativeName || languageName),
+        String(level || "beginner"),
+        String(scenarioTitle || "Everyday Chat"),
+        String(scenarioContext || "Friendly daily conversation")
+      );
+
+      const formattedHistory = Array.isArray(history)
+        ? history
+            .slice(-8)
+            .map((m: { role?: string; text?: string }) =>
+              `${m.role === "user" ? "Learner" : "Native Tutor"}: ${m.text ?? ""}`
+            )
+            .join("\n")
+        : "";
+
+      const prompt = [
+        formattedHistory ? `Recent conversation:\n${formattedHistory}` : "",
+        `Learner just said: "${String(userMessage)}"`,
+        `Respond naturally in ${languageName} like a real human friend, end with a natural follow-up question in ${languageName}, include an Indonesian translation hint, and provide gentle native correction in Indonesian if anything sounded stiff or incorrect.`,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const response = await ai.models.generateContent({
+        model: MODEL_NAME,
+        contents: prompt,
+        config: {
+          systemInstruction,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              reply: {
+                type: Type.STRING,
+                description: `Concise, natural native reply in ${languageName}, ending with a follow-up question.`,
+              },
+              translationId: {
+                type: Type.STRING,
+                description: "Natural Indonesian translation of your reply.",
+              },
+              hasMistake: {
+                type: Type.BOOLEAN,
+                description: "True if the learner made a grammar, vocabulary, or unnatural phrasing mistake.",
+              },
+              mistakeExplanation: {
+                type: Type.STRING,
+                description: "If hasMistake is true, explain warmly in Indonesian why it sounds unnatural or off. Otherwise empty string.",
+              },
+              nativeSuggestion: {
+                type: Type.STRING,
+                description: `If hasMistake is true, show how a real native speaker of ${languageName} would actually say it in daily life. Otherwise empty string.`,
+              },
+              pronunciationTip: {
+                type: Type.STRING,
+                description: "Optional brief natural delivery/rhythm tip in Indonesian (max 1 sentence).",
+              },
+              suggestions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    target: { type: Type.STRING },
+                    indonesian: { type: Type.STRING },
+                  },
+                },
+                description: "2-3 natural follow-up reply ideas for the learner.",
+              },
+              xpEarned: {
+                type: Type.INTEGER,
+                description: "XP points earned for this turn (15 to 25).",
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim());
+      res.json(parsed);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to reach AI tutor.";
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post("/api/tutor/explain-mistake", async (req, res) => {
+    try {
+      const {
+        languageName,
+        nativeName,
+        indonesianPrompt,
+        expectedAnswer,
+        userAnswer,
+      } = req.body ?? {};
+
+      if (!languageName || !expectedAnswer || !userAnswer) {
+        res.status(400).json({ error: "languageName, expectedAnswer, and userAnswer are required." });
+        return;
+      }
+
+      const ai = getAiClient();
+      const response = await ai.models.generateContent({
+        model: MODEL_NAME,
+        contents: [
+          `Target Language: ${languageName} (${nativeName || languageName})`,
+          `Indonesian Meaning: "${indonesianPrompt || ""}"`,
+          `Natural Native Target Sentence: "${expectedAnswer}"`,
+          `Learner's Attempt: "${userAnswer}"`,
+          "Explain clearly and warmly in Indonesian why the learner's attempt is incorrect or sounds unnatural, show how a real native speaker actually says it in everyday conversation, and invite them to try again.",
+        ].join("\n"),
+        config: {
+          systemInstruction:
+            "You are Galaxy's friendly native language coach speaking to an Indonesian learner. Never sound stiff or textbook-pedantic. Speak warmly in clear Indonesian, focusing on real-world native intuition.",
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              whyUnnatural: {
+                type: Type.STRING,
+                description: "Friendly Indonesian explanation of why the learner's phrasing is wrong or sounds unnatural.",
+              },
+              nativeWay: {
+                type: Type.STRING,
+                description: `How a real native speaker of ${languageName} says it naturally in daily life.`,
+              },
+              breakdown: {
+                type: Type.STRING,
+                description: "Short practical grammar or word-order takeaway in Indonesian.",
+              },
+              encouragement: {
+                type: Type.STRING,
+                description: "Warm one-sentence encouragement in Indonesian inviting them to try again.",
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim());
+      res.json(parsed);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to explain mistake.";
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post("/api/tutor/lesson-pack", async (req, res) => {
+    try {
+      const { languageName, nativeName, unitTitle, level } = req.body ?? {};
+      if (!languageName || !unitTitle) {
+        res.status(400).json({ error: "languageName and unitTitle are required." });
+        return;
+      }
+
+      const ai = getAiClient();
+      const response = await ai.models.generateContent({
+        model: MODEL_NAME,
+        contents: `Create 3 realistic, everyday conversational exercises for learning ${languageName} (${nativeName || languageName}) at ${level || "beginner"} level on the theme "${unitTitle}". Use natural spoken phrasing—never stiff textbook sentences.`,
+        config: {
+          systemInstruction:
+            "You design natural spoken language lessons for Indonesian learners. Each exercise must reflect authentic daily speech in the target language, with accurate Indonesian meanings.",
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              exercises: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    type: {
+                      type: Type.STRING,
+                      description: 'Either "word-bank" or "speak". Make 2 word-bank and 1 speak exercise.',
+                    },
+                    indonesianPrompt: {
+                      type: Type.STRING,
+                      description: "Natural Indonesian sentence to translate or say.",
+                    },
+                    targetSentence: {
+                      type: Type.STRING,
+                      description: `Authentic everyday sentence in ${languageName}.`,
+                    },
+                    romanization: {
+                      type: Type.STRING,
+                      description: "Helpful pronunciation/romanization guide if non-Latin script, otherwise empty string.",
+                    },
+                    words: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: "Exact ordered tokens of targetSentence.",
+                    },
+                    distractors: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: "2-3 plausible distractor words in the target language.",
+                    },
+                    nativeNote: {
+                      type: Type.STRING,
+                      description: "Short cultural/native nuance tip in Indonesian.",
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim());
+      res.json(parsed);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to generate lesson pack.";
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post("/api/checkout/confirm", (req, res) => {
+    const { languageCode, languageName, paymentMethod } = req.body ?? {};
+    if (!languageCode || !languageName) {
+      res.status(400).json({ error: "languageCode and languageName are required." });
+      return;
+    }
+
+    const now = Date.now();
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+    const expiresAt = now + thirtyDaysMs;
+    const orderRef = `GLX-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+
+    res.json({
+      status: "paid",
+      plan: "Galaxy 30-Day Pass",
+      priceIdr: 150000,
+      languageCode,
+      languageName,
+      paymentMethod: paymentMethod || "QRIS",
+      activatedAt: now,
+      expiresAt,
+      orderRef,
+    });
+  });
+
+  if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, "dist");
+    if (fs.existsSync(distPath)) {
+      app.use(express.static(distPath));
+      app.get("*", (_req, res) => {
+        res.sendFile(path.join(distPath, "index.html"));
+      });
+    }
+  }
+
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Galaxy server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer();

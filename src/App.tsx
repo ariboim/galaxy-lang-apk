@@ -1,0 +1,377 @@
+import { useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  Compass,
+  Flame,
+  Globe,
+  Lock,
+  MessageCircle,
+  Trophy,
+  Zap,
+} from "lucide-react";
+import { CheckoutModal, formatCountdown } from "./components/CheckoutModal";
+import { DemoControls } from "./components/DemoControls";
+import { JourneyPath } from "./components/JourneyPath";
+import { LanguagePicker } from "./components/LanguagePickerModal";
+import { LessonPracticeModal } from "./components/LessonPracticeModal";
+import { StreakAndLeaderboard } from "./components/StreakAndLeaderboard";
+import { TutorConversationView } from "./components/TutorConversationView";
+import { useGalaxyState } from "./hooks/useGalaxyState";
+import type { AppTab, JourneyNode } from "./types";
+
+export default function App() {
+  const {
+    activeLanguage,
+    selectedLangCode,
+    setSelectedLangCode,
+    level,
+    setLevel,
+    hasActivePass,
+    isTrialAvailable,
+    isPaywalled,
+    galaxyPass,
+    xp,
+    streak,
+    weekStreak,
+    completedForLanguage,
+    demoModeState,
+    markTrialUsed,
+    addXpAndCompleteNode,
+    activatePass,
+    setDemoState,
+  } = useGalaxyState();
+
+  const [activeTab, setActiveTab] = useState<AppTab>("journey");
+  const [languageModalOpen, setLanguageModalOpen] = useState(false);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [activeLessonNode, setActiveLessonNode] = useState<JourneyNode | null>(null);
+  const [tutorScenario, setTutorScenario] = useState<{
+    title: string;
+    context: string;
+  } | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!hasActivePass) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasActivePass]);
+
+  const handleSelectJourneyNode = (node: JourneyNode) => {
+    if (isPaywalled && !completedForLanguage.includes(node.id)) {
+      setCheckoutOpen(true);
+      return;
+    }
+
+    if (node.kind === "chest") {
+      addXpAndCompleteNode(node.id, node.xpReward);
+      if (isTrialAvailable && !hasActivePass) {
+        markTrialUsed();
+      }
+      return;
+    }
+
+    if (node.kind === "speak") {
+      setTutorScenario({
+        title: node.scenarioTitle,
+        context: node.scenarioContext,
+      });
+      setActiveTab("speak");
+      return;
+    }
+
+    setActiveLessonNode(node);
+  };
+
+  const handleLessonComplete = (nodeId: string, earnedXp: number) => {
+    addXpAndCompleteNode(nodeId, earnedXp);
+    if (isTrialAvailable && !hasActivePass) {
+      markTrialUsed();
+    }
+    setActiveLessonNode(null);
+  };
+
+  const navItems: { id: AppTab; label: string; icon: typeof Compass }[] = [
+    { id: "journey", label: "Learn", icon: Compass },
+    { id: "speak", label: "AI Tutor", icon: MessageCircle },
+    { id: "leaderboard", label: "Ranks", icon: Trophy },
+    { id: "languages", label: "Languages", icon: Globe },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#F8FBFF] text-slate-900 pb-20 lg:pb-8">
+      {/* Top Status Bar */}
+      <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab("journey")}
+              className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-sky-600 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Galaxy
+            </button>
+          </div>
+
+          {/* Active Language + Streak + XP + Trial/Pass Status */}
+          <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+            <button
+              type="button"
+              onClick={() => setLanguageModalOpen(true)}
+              className="h-10 px-3 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 flex items-center gap-1.5 text-sm font-bold text-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label="Change active language"
+            >
+              <span className="text-lg leading-none">{activeLanguage.flag}</span>
+              <span className="hidden sm:inline">{activeLanguage.name}</span>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            </button>
+
+            <div
+              className="h-10 px-2.5 flex items-center gap-1 text-sm font-extrabold text-amber-600 tabular-nums whitespace-nowrap shrink-0"
+              title="Daily Streak"
+            >
+              <Flame className="w-4 h-4 fill-amber-500 text-amber-500" />
+              <span>{streak}</span>
+            </div>
+
+            <div
+              className="h-10 px-2.5 flex items-center gap-1 text-sm font-extrabold text-sky-600 tabular-nums whitespace-nowrap shrink-0"
+              title="Total XP"
+            >
+              <Zap className="w-4 h-4 fill-sky-500 text-sky-500" />
+              <span>{xp} XP</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setCheckoutOpen(true)}
+              className={`h-10 px-3.5 rounded-2xl text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                hasActivePass
+                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
+                  : isTrialAvailable
+                    ? "bg-sky-50 text-sky-700 border border-sky-200 hover:bg-sky-100"
+                    : "bg-sky-500 text-white border-b-2 border-sky-700 hover:bg-sky-600"
+              }`}
+            >
+              {hasActivePass ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden md:inline">30-Day Pass</span>
+                  <span className="md:hidden">Active</span>
+                </>
+              ) : isTrialAvailable ? (
+                <>
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>1 Free Trial</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>Upgrade</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main 3-Column Desktop / Responsive Layout */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left Navigation Rail (Desktop) */}
+        <aside className="hidden lg:flex lg:col-span-3 flex-col gap-2 sticky top-22">
+          <nav className="bg-white rounded-3xl border border-slate-200 p-3 space-y-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`w-full flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? "bg-sky-50 text-sky-700 border border-sky-200"
+                      : "text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent"
+                  }`}
+                >
+                  <Icon className="w-5 h-5 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Subscription Status Card */}
+          <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
+            {hasActivePass && galaxyPass ? (
+              <>
+                <div className="flex items-center gap-2 text-emerald-700 text-xs font-extrabold">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>Galaxy 30-Day Pass Active</span>
+                </div>
+                <p className="text-xl font-extrabold text-slate-900 tabular-nums">
+                  {formatCountdown(galaxyPass.expiresAt, now)}
+                </p>
+                <p className="text-xs text-slate-500">
+                  Unlocked for {activeLanguage.flag} {activeLanguage.name}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setCheckoutOpen(true)}
+                  className="w-full py-2.5 rounded-2xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  View Pass Details
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="text-xs font-bold text-sky-700">
+                  {isTrialAvailable ? "1x Free Trial Available" : "Free Trial Completed"}
+                </p>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Galaxy 30-Day Pass
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Unlimited {activeLanguage.name} native AI voice roleplay & mistake coaching for{" "}
+                  <span className="font-bold text-slate-900">Rp150.000 / 30 Hari</span>.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setCheckoutOpen(true)}
+                  className="w-full py-2.5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold border-b-4 border-sky-700 active:translate-y-0.5 transition-all cursor-pointer"
+                >
+                  {isTrialAvailable ? "See 30-Day Pass" : "Unlock Now · Rp150.000"}
+                </button>
+              </>
+            )}
+          </div>
+        </aside>
+
+        {/* Center Interactive Stage */}
+        <main className="lg:col-span-6 space-y-6 min-w-0">
+          {activeTab === "journey" && (
+            <JourneyPath
+              language={activeLanguage}
+              level={level}
+              onChangeLevel={setLevel}
+              completedNodeIds={completedForLanguage}
+              isTrialAvailable={isTrialAvailable}
+              isPaywalled={isPaywalled}
+              hasActivePass={hasActivePass}
+              onSelectNode={handleSelectJourneyNode}
+              onOpenPaywall={() => setCheckoutOpen(true)}
+              onOpenLanguagePicker={() => setLanguageModalOpen(true)}
+            />
+          )}
+
+          {activeTab === "speak" && (
+            <TutorConversationView
+              language={activeLanguage}
+              level={level}
+              initialScenario={tutorScenario}
+              isTrialAvailable={isTrialAvailable}
+              isPaywalled={isPaywalled}
+              hasActivePass={hasActivePass}
+              onConsumeTrial={markTrialUsed}
+              onAwardXp={(earned) => addXpAndCompleteNode(null, earned)}
+              onOpenPaywall={() => setCheckoutOpen(true)}
+            />
+          )}
+
+          {activeTab === "leaderboard" && (
+            <StreakAndLeaderboard
+              streak={streak}
+              xp={xp}
+              weekStreak={weekStreak}
+              language={activeLanguage}
+            />
+          )}
+
+          {activeTab === "languages" && (
+            <LanguagePicker
+              selectedCode={selectedLangCode}
+              isModal={false}
+              onSelect={(lang) => {
+                setSelectedLangCode(lang.code);
+                setActiveTab("journey");
+              }}
+            />
+          )}
+        </main>
+
+        {/* Right Rail: Daily Streak & Leaderboard (Desktop) */}
+        <aside className="hidden lg:block lg:col-span-3 sticky top-22">
+          <StreakAndLeaderboard
+            streak={streak}
+            xp={xp}
+            weekStreak={weekStreak}
+            language={activeLanguage}
+            compact
+          />
+        </aside>
+      </div>
+
+      {/* Mobile Bottom Tab Bar (Thumb Zone) */}
+      <nav
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 h-16 grid grid-cols-4 items-center"
+        aria-label="Primary mobile navigation"
+      >
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              className={`h-full flex flex-col items-center justify-center gap-1 text-[11px] font-bold cursor-pointer ${
+                active ? "text-sky-600" : "text-slate-500"
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Modals */}
+      {languageModalOpen && (
+        <LanguagePicker
+          selectedCode={selectedLangCode}
+          onSelect={(lang) => setSelectedLangCode(lang.code)}
+          onClose={() => setLanguageModalOpen(false)}
+          isModal
+        />
+      )}
+
+      {activeLessonNode && (
+        <LessonPracticeModal
+          node={activeLessonNode}
+          language={activeLanguage}
+          level={level}
+          isTrialSession={isTrialAvailable && !hasActivePass}
+          onClose={() => setActiveLessonNode(null)}
+          onComplete={handleLessonComplete}
+        />
+      )}
+
+      <CheckoutModal
+        isOpen={checkoutOpen}
+        onClose={() => setCheckoutOpen(false)}
+        language={activeLanguage}
+        activePass={galaxyPass}
+        hasActivePass={hasActivePass}
+        onActivatePass={activatePass}
+      />
+
+      <DemoControls
+        currentState={demoModeState}
+        onSelectState={setDemoState}
+        onOpenPaywall={() => setCheckoutOpen(true)}
+      />
+    </div>
+  );
+}
