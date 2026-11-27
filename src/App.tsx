@@ -14,6 +14,7 @@ import {
 import { BasicFoundationModal } from "./components/BasicFoundationModal";
 import { CheckoutModal, formatCountdown } from "./components/CheckoutModal";
 import { DemoControls } from "./components/DemoControls";
+import { HeadsetTipCard } from "./components/HeadsetTipCard";
 import { JourneyPath } from "./components/JourneyPath";
 import { LanguagePicker } from "./components/LanguagePickerModal";
 import { LessonPracticeModal } from "./components/LessonPracticeModal";
@@ -52,7 +53,23 @@ export default function App() {
     title: string;
     context: string;
   } | null>(null);
+  const [showHeadsetTip, setShowHeadsetTip] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem("galaxy_headset_tip_dismissed") !== "true";
+    } catch {
+      return true;
+    }
+  });
   const [now, setNow] = useState(() => Date.now());
+
+  const handleDismissHeadsetTip = () => {
+    setShowHeadsetTip(false);
+    try {
+      sessionStorage.setItem("galaxy_headset_tip_dismissed", "true");
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     if (!hasActivePass) return;
@@ -253,6 +270,13 @@ export default function App() {
 
         {/* Center Interactive Stage */}
         <main className="lg:col-span-6 space-y-6 min-w-0">
+          {showHeadsetTip && (
+            <HeadsetTipCard
+              language={activeLanguage}
+              onDismiss={handleDismissHeadsetTip}
+            />
+          )}
+
           {activeTab === "journey" && (
             <JourneyPath
               language={activeLanguage}
