@@ -63,6 +63,7 @@ export function LessonPracticeModal({
   const [exercises, setExercises] = useState<ExerciseItem[]>([]);
   const [loadingPack, setLoadingPack] = useState(true);
   const [packError, setPackError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
   const [currentIndex, setCurrentIndex] = useState(0);
 
   // Word bank state
@@ -143,7 +144,7 @@ export function LessonPracticeModal({
       cancelled = true;
       recognitionRef.current?.abort();
     };
-  }, [language.code, language.name, language.nativeName, level, node.id, node.scenarioTitle, node.title]);
+  }, [language.code, language.name, language.nativeName, level, node.id, node.scenarioTitle, node.title, retryCount]);
 
   const currentExercise = exercises[currentIndex];
 
@@ -319,13 +320,22 @@ export function LessonPracticeModal({
                 <h3 className="text-lg font-bold text-slate-900">Unable to Load Lesson</h3>
                 <p className="text-sm text-rose-700 mt-1">{packError}</p>
               </div>
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-5 py-2.5 rounded-2xl bg-slate-900 text-white text-sm font-bold cursor-pointer"
-              >
-                Back to Learning Path
-              </button>
+              <div className="flex items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setRetryCount((c) => c + 1)}
+                  className="px-5 py-2.5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-sm font-bold border-b-4 border-sky-700 cursor-pointer"
+                >
+                  Try Again
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-5 py-2.5 rounded-2xl bg-slate-900 text-white text-sm font-bold cursor-pointer"
+                >
+                  Back to Path
+                </button>
+              </div>
             </div>
           ) : finished ? (
             <div className="py-8 text-center space-y-6">

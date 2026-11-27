@@ -275,7 +275,7 @@ export function TutorConversationView({
   const latestTutorMsg = [...messages].reverse().find((m) => m.role === "tutor");
 
   return (
-    <section className="bg-white rounded-3xl border border-slate-200 flex flex-col h-[calc(100vh-11.5rem)] lg:h-[calc(100vh-7.5rem)] min-h-[540px] overflow-hidden">
+    <section className="bg-white rounded-3xl border border-slate-200 flex flex-col h-[calc(100dvh-14.5rem)] lg:h-[calc(100dvh-7.5rem)] min-h-[420px] overflow-hidden">
       {/* Header */}
       <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -476,9 +476,30 @@ export function TutorConversationView({
             )}
 
             {error && (
-              <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
+              <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800 flex items-center justify-between gap-3">
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span className="leading-relaxed">{error}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (messages.length === 0) {
+                      startConversation();
+                    } else {
+                      const lastUser = [...messages].reverse().find((m) => m.role === "user");
+                      if (lastUser) {
+                        setMessages((prev) => prev.filter((m) => m.id !== lastUser.id));
+                        sendMessage(lastUser.text);
+                      } else {
+                        startConversation();
+                      }
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-white border border-rose-300 text-rose-700 hover:bg-rose-100 font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Retry
+                </button>
               </div>
             )}
 

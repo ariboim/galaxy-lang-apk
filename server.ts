@@ -9,7 +9,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const MODEL_NAME = "gemini-4-hydrogen";
+const PRIMARY_MODEL = "gemini-4-hydrogen";
+const FALLBACK_MODEL = "gemini-3.1-flash-lite";
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -24,6 +25,85 @@ function getAiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTransientOverload(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  return (
+    msg.includes("503") ||
+    msg.includes("UNAVAILABLE") ||
+    msg.includes("high demand") ||
+    msg.includes("429") ||
+    msg.includes("RESOURCE_EXHAUSTED") ||
+    msg.includes("504") ||
+    msg.includes("DEADLINE_EXCEEDED")
+  );
+}
+
+function parseFriendlyApiError(error: unknown): { status: number; message: string } {
+  const raw = error instanceof Error ? error.message : "Failed to reach AI tutor.";
+  if (isTransientOverload(error)) {
+    return {
+      status: 503,
+      message: "AI tutor servers are momentarily busy due to high demand. Please tap Retry in a second.",
+    };
+  }
+  try {
+    const startIdx = raw.indexOf("{");
+    if (startIdx !== -1) {
+      const parsed = JSON.parse(raw.slice(startIdx)) as {
+        error?: { code?: number; message?: string };
+      };
+      if (parsed?.error?.message) {
+        return {
+          status: parsed.error.code && parsed.error.code >= 400 ? parsed.error.code : 500,
+          message: parsed.error.message,
+        };
+      }
+    }
+  } catch {
+    // ignore JSON parse failure and fall back to raw message
+  }
+  return { status: 500, message: raw };
+}
+
+async function generateContentWithRetry(
+  ai: GoogleGenAI,
+  params: {
+    contents: string;
+    config: Record<string, unknown>;
+  }
+) {
+  const attempts: { model: string; delayMs: number }[] = [
+    { model: PRIMARY_MODEL, delayMs: 0 },
+    { model: PRIMARY_MODEL, delayMs: 700 },
+    { model: FALLBACK_MODEL, delayMs: 400 },
+    { model: FALLBACK_MODEL, delayMs: 1200 },
+  ];
+
+  let lastError: unknown;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await sleep(attempt.delayMs);
+    }
+    try {
+      return await ai.models.generateContent({
+        model: attempt.model,
+        contents: params.contents,
+        config: params.config,
+      });
+    } catch (err) {
+      lastError = err;
+      if (!isTransientOverload(err)) {
+        throw err;
+      }
+    }
+  }
+  throw lastError;
 }
 
 function buildTutorSystemInstruction(
@@ -79,8 +159,7 @@ async function startServer() {
         String(scenarioContext || "Casual everyday conversation")
       );
 
-      const response = await ai.models.generateContent({
-        model: MODEL_NAME,
+      const response = await generateContentWithRetry(ai, {
         contents: `Start this "${scenarioTitle}" conversation in ${languageName}. Greet the user naturally like a real local native speaker and ask the opening question. Also give 3 short natural sample responses the learner could say or adapt.`,
         config: {
           systemInstruction,
@@ -119,8 +198,8 @@ async function startServer() {
       const parsed = JSON.parse((response.text ?? "{}").trim());
       res.json(parsed);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to start conversation.";
-      res.status(500).json({ error: message });
+      const { status, message } = parseFriendlyApiError(error);
+      res.status(status).json({ error: message });
     }
   });
 
@@ -167,8 +246,7 @@ async function startServer() {
         .filter(Boolean)
         .join("\n\n");
 
-      const response = await ai.models.generateContent({
-        model: MODEL_NAME,
+      const response = await generateContentWithRetry(ai, {
         contents: prompt,
         config: {
           systemInstruction,
@@ -223,8 +301,8 @@ async function startServer() {
       const parsed = JSON.parse((response.text ?? "{}").trim());
       res.json(parsed);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to reach AI tutor.";
-      res.status(500).json({ error: message });
+      const { status, message } = parseFriendlyApiError(error);
+      res.status(status).json({ error: message });
     }
   });
 
@@ -244,8 +322,7 @@ async function startServer() {
       }
 
       const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: MODEL_NAME,
+      const response = await generateContentWithRetry(ai, {
         contents: [
           `Target Language: ${languageName} (${nativeName || languageName})`,
           `Indonesian Meaning: "${indonesianPrompt || ""}"`,
@@ -284,8 +361,8 @@ async function startServer() {
       const parsed = JSON.parse((response.text ?? "{}").trim());
       res.json(parsed);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to explain mistake.";
-      res.status(500).json({ error: message });
+      const { status, message } = parseFriendlyApiError(error);
+      res.status(status).json({ error: message });
     }
   });
 
@@ -298,8 +375,7 @@ async function startServer() {
       }
 
       const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: MODEL_NAME,
+      const response = await generateContentWithRetry(ai, {
         contents: `Create 3 realistic, everyday conversational exercises for learning ${languageName} (${nativeName || languageName}) at ${level || "beginner"} level on the theme "${unitTitle}". Use natural spoken phrasing—never stiff textbook sentences.`,
         config: {
           systemInstruction:
@@ -354,8 +430,8 @@ async function startServer() {
       const parsed = JSON.parse((response.text ?? "{}").trim());
       res.json(parsed);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to generate lesson pack.";
-      res.status(500).json({ error: message });
+      const { status, message } = parseFriendlyApiError(error);
+      res.status(status).json({ error: message });
     }
   });
 

@@ -22,7 +22,7 @@ export function DemoControls({
   const [expanded, setExpanded] = useState(false);
 
   return (
-    <div className="fixed bottom-20 lg:bottom-4 right-4 z-40">
+    <div className="fixed bottom-[70px] right-3 lg:bottom-4 lg:right-4 z-40">
       <div className="bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl shadow-lg overflow-hidden">
         <button
           type="button"

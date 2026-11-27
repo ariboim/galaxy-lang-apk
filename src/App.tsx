@@ -104,32 +104,32 @@ export default function App() {
     <div className="min-h-screen bg-[#F8FBFF] text-slate-900 pb-20 lg:pb-8">
       {/* Top Status Bar */}
       <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200">
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center shrink-0">
             <button
               type="button"
               onClick={() => setActiveTab("journey")}
-              className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-sky-600 whitespace-nowrap shrink-0 cursor-pointer"
+              className="font-display text-lg sm:text-2xl font-extrabold tracking-tight text-sky-600 whitespace-nowrap shrink-0 cursor-pointer"
             >
               Galaxy
             </button>
           </div>
 
           {/* Active Language + Streak + XP + Trial/Pass Status */}
-          <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-4 shrink-0">
             <button
               type="button"
               onClick={() => setLanguageModalOpen(true)}
-              className="h-10 px-3 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 flex items-center gap-1.5 text-sm font-bold text-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+              className="h-9 sm:h-10 px-2 sm:px-3 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 flex items-center gap-1 text-sm font-bold text-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
               aria-label="Change active language"
             >
-              <span className="text-lg leading-none">{activeLanguage.flag}</span>
+              <span className="text-base sm:text-lg leading-none">{activeLanguage.flag}</span>
               <span className="hidden sm:inline">{activeLanguage.name}</span>
               <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
             </button>
 
             <div
-              className="h-10 px-2.5 flex items-center gap-1 text-sm font-extrabold text-amber-600 tabular-nums whitespace-nowrap shrink-0"
+              className="h-9 sm:h-10 px-1.5 sm:px-2.5 flex items-center gap-1 text-xs sm:text-sm font-extrabold text-amber-600 tabular-nums whitespace-nowrap shrink-0"
               title="Daily Streak"
             >
               <Flame className="w-4 h-4 fill-amber-500 text-amber-500" />
@@ -137,7 +137,7 @@ export default function App() {
             </div>
 
             <div
-              className="h-10 px-2.5 flex items-center gap-1 text-sm font-extrabold text-sky-600 tabular-nums whitespace-nowrap shrink-0"
+              className="h-9 sm:h-10 px-1.5 sm:px-2.5 flex items-center gap-1 text-xs sm:text-sm font-extrabold text-sky-600 tabular-nums whitespace-nowrap shrink-0"
               title="Total XP"
             >
               <Zap className="w-4 h-4 fill-sky-500 text-sky-500" />
@@ -147,7 +147,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setCheckoutOpen(true)}
-              className={`h-10 px-3.5 rounded-2xl text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+              className={`h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-2xl text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-all cursor-pointer ${
                 hasActivePass
                   ? "bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
                   : isTrialAvailable
@@ -164,7 +164,8 @@ export default function App() {
               ) : isTrialAvailable ? (
                 <>
                   <Clock className="w-3.5 h-3.5 shrink-0" />
-                  <span>1 Free Trial</span>
+                  <span className="hidden sm:inline">1 Free Trial</span>
+                  <span className="sm:hidden">Trial</span>
                 </>
               ) : (
                 <>
@@ -178,7 +179,7 @@ export default function App() {
       </header>
 
       {/* Main 3-Column Desktop / Responsive Layout */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 pt-3 sm:pt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Navigation Rail (Desktop) */}
         <aside className="hidden lg:flex lg:col-span-3 flex-col gap-2 sticky top-22">
           <nav className="bg-white rounded-3xl border border-slate-200 p-3 space-y-1">
