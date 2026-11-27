@@ -1,11 +1,14 @@
 import { useState } from "react";
 import {
+  AlignLeft,
   BookOpen,
   Check,
+  Languages,
   Lock,
   Mic,
   Play,
   Sparkles,
+  Type,
   Volume2,
 } from "lucide-react";
 import { JOURNEY_UNITS } from "../data/languages";
@@ -239,8 +242,8 @@ export function JourneyPath({
                             ? "bg-slate-200 border-slate-300 text-slate-500 hover:bg-slate-300"
                             : isCompleted
                               ? "bg-emerald-500 border-emerald-700 text-white hover:bg-emerald-600"
-                              : node.kind === "speak"
-                                ? "bg-sky-500 border-sky-700 text-white hover:bg-sky-600 shadow-md shadow-sky-200"
+                              : node.kind.startsWith("basics-")
+                                ? "bg-indigo-500 border-indigo-700 text-white hover:bg-indigo-600 shadow-md shadow-indigo-200"
                                 : "bg-sky-500 border-sky-700 text-white hover:bg-sky-600 shadow-md shadow-sky-200"
                         }`}
                         aria-label={node.title}
@@ -249,6 +252,12 @@ export function JourneyPath({
                           <Lock className="w-7 h-7" />
                         ) : isCompleted ? (
                           <Check className="w-8 h-8 stroke-[3]" />
+                        ) : node.kind === "basics-letters" ? (
+                          <Languages className="w-8 h-8" />
+                        ) : node.kind === "basics-words" ? (
+                          <Type className="w-8 h-8" />
+                        ) : node.kind === "basics-sentences" ? (
+                          <AlignLeft className="w-8 h-8" />
                         ) : node.kind === "speak" ? (
                           <Mic className="w-8 h-8" />
                         ) : node.kind === "review" ? (

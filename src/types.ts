@@ -13,6 +13,44 @@ export interface LanguageItem {
   greetingId: string;
 }
 
+export interface WordGloss {
+  token: string;
+  reading: string;
+  meaningId: string;
+}
+
+export interface BasicLetterItem {
+  symbol: string;
+  name: string;
+  readingGuide: string;
+  exampleWord: string;
+  exampleReading: string;
+  exampleMeaningId: string;
+}
+
+export interface BasicWordItem {
+  word: string;
+  readingGuide: string;
+  meaningId: string;
+  usageTipId: string;
+}
+
+export interface BasicSentenceItem {
+  targetSentence: string;
+  readingGuide: string;
+  sentenceMeaningId: string;
+  wordBreakdown: WordGloss[];
+  distractors: string[];
+  nativeNoteId: string;
+}
+
+export interface BasicFoundationPack {
+  scriptOverviewId: string;
+  letters: BasicLetterItem[];
+  words: BasicWordItem[];
+  sentences: BasicSentenceItem[];
+}
+
 export interface ExerciseItem {
   id: string;
   type: "word-bank" | "speak";
@@ -22,6 +60,7 @@ export interface ExerciseItem {
   words: string[];
   distractors: string[];
   nativeNote: string;
+  wordBreakdown?: WordGloss[];
 }
 
 export interface JourneyNode {
@@ -29,7 +68,7 @@ export interface JourneyNode {
   unitId: string;
   title: string;
   subtitle: string;
-  kind: "lesson" | "speak" | "chest" | "review";
+  kind: "basics-letters" | "basics-words" | "basics-sentences" | "lesson" | "speak" | "chest" | "review";
   xpReward: number;
   scenarioTitle: string;
   scenarioContext: string;

@@ -11,6 +11,7 @@ import {
   Trophy,
   Zap,
 } from "lucide-react";
+import { BasicFoundationModal } from "./components/BasicFoundationModal";
 import { CheckoutModal, formatCountdown } from "./components/CheckoutModal";
 import { DemoControls } from "./components/DemoControls";
 import { JourneyPath } from "./components/JourneyPath";
@@ -348,7 +349,17 @@ export default function App() {
         />
       )}
 
-      {activeLessonNode && (
+      {activeLessonNode && activeLessonNode.kind.startsWith("basics-") && (
+        <BasicFoundationModal
+          node={activeLessonNode}
+          language={activeLanguage}
+          isTrialSession={isTrialAvailable && !hasActivePass}
+          onClose={() => setActiveLessonNode(null)}
+          onComplete={handleLessonComplete}
+        />
+      )}
+
+      {activeLessonNode && !activeLessonNode.kind.startsWith("basics-") && (
         <LessonPracticeModal
           node={activeLessonNode}
           language={activeLanguage}

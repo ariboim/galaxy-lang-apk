@@ -79,6 +79,7 @@ export function LessonPracticeModal({
   const [explanation, setExplanation] = useState<MistakeExplanation | null>(null);
   const [loadingExplain, setLoadingExplain] = useState(false);
   const [explainError, setExplainError] = useState<string | null>(null);
+  const [showBreakdown, setShowBreakdown] = useState(false);
   const [finished, setFinished] = useState(false);
 
   const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
@@ -122,6 +123,7 @@ export function LessonPracticeModal({
               words: Array.isArray(ex.words) ? ex.words : ex.targetSentence.split(" "),
               distractors: Array.isArray(ex.distractors) ? ex.distractors : [],
               nativeNote: ex.nativeNote || "",
+              wordBreakdown: Array.isArray(ex.wordBreakdown) ? ex.wordBreakdown : undefined,
             })
           );
           setExercises(formatted);
@@ -160,6 +162,7 @@ export function LessonPracticeModal({
     setExplanation(null);
     setExplainError(null);
     setSpeechError(null);
+    setShowBreakdown(false);
   };
 
   const userBuiltAnswer = useMemo(() => {
@@ -391,6 +394,15 @@ export function LessonPracticeModal({
                   <span>Tap to Listen</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => setShowBreakdown((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs border border-indigo-200 transition-colors cursor-pointer"
+                >
+                  <HelpCircle className="w-4 h-4" />
+                  <span>{showBreakdown ? "Tutup Arti Per Kata" : "Arti Per Kata & Cara Baca"}</span>
+                </button>
+
                 {currentExercise.type === "speak" && (
                   <span className="text-sm font-semibold text-slate-700">
                     Target: {currentExercise.targetSentence}
@@ -398,6 +410,45 @@ export function LessonPracticeModal({
                   </span>
                 )}
               </div>
+
+              {showBreakdown && (
+                <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-extrabold text-indigo-900">
+                      Arti Per Kalimat: "{currentExercise.indonesianPrompt}"
+                    </p>
+                    {currentExercise.romanization && (
+                      <p className="text-xs font-semibold text-indigo-700">
+                        Cara baca: {currentExercise.romanization}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {(currentExercise.wordBreakdown && currentExercise.wordBreakdown.length > 0
+                      ? currentExercise.wordBreakdown
+                      : currentExercise.words.map((w) => ({
+                          token: w,
+                          reading: "",
+                          meaningId: "ketuk untuk dengar",
+                        }))
+                    ).map((wb, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        onClick={() => speakNativeText(wb.token, language.speechLang)}
+                        className="px-3 py-2 rounded-xl bg-white border border-indigo-200 hover:border-sky-400 text-left cursor-pointer"
+                      >
+                        <p className="text-xs font-extrabold text-slate-900">{wb.token}</p>
+                        {wb.reading && (
+                          <p className="text-[11px] font-semibold text-indigo-600">{wb.reading}</p>
+                        )}
+                        <p className="text-[11px] text-slate-600">{wb.meaningId}</p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {currentExercise.type === "word-bank" ? (
                 <div className="space-y-6">

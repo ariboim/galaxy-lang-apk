@@ -366,6 +366,109 @@ async function startServer() {
     }
   });
 
+  app.post("/api/tutor/basic-lesson", async (req, res) => {
+    try {
+      const { languageName, nativeName } = req.body ?? {};
+      if (!languageName) {
+        res.status(400).json({ error: "languageName is required." });
+        return;
+      }
+
+      const ai = getAiClient();
+      const response = await generateContentWithRetry(ai, {
+        contents: `Create a complete absolute-beginner (zero prior knowledge) Indonesian-guided foundation lesson for learning ${languageName} (${nativeName || languageName}).
+Include:
+1) scriptOverviewId: 1-2 friendly Indonesian sentences explaining the script/alphabet and pronunciation rules of ${languageName}.
+2) letters: 6 essential letters, characters, syllables, or unique sound combinations in ${languageName} with simple Indonesian reading guides (cara baca) and 1 short example word each.
+3) words: 6 fundamental everyday survival words (like hello, water, coffee, please/give me, yes, thank you) with Indonesian reading guides (cara baca), Indonesian meaning, and a brief practical tip.
+4) sentences: 2 super-simple everyday beginner sentences combining those basic words, each with full Indonesian reading guide, full sentence Indonesian translation, word-by-word breakdown (token, reading, meaningId), 2-3 distractor tokens, and a helpful Indonesian note.`,
+        config: {
+          systemInstruction:
+            "You are Galaxy's friendly beginner language coach teaching Indonesian speakers from absolute zero. Explain every letter, sound, word, and sentence clearly in natural Indonesian so someone who has never seen the language before understands how to read, pronounce, and build sentences.",
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            required: ["scriptOverviewId", "letters", "words", "sentences"],
+            properties: {
+              scriptOverviewId: { type: Type.STRING },
+              letters: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ["symbol", "name", "readingGuide", "exampleWord", "exampleReading", "exampleMeaningId"],
+                  properties: {
+                    symbol: { type: Type.STRING },
+                    name: { type: Type.STRING },
+                    readingGuide: { type: Type.STRING },
+                    exampleWord: { type: Type.STRING },
+                    exampleReading: { type: Type.STRING },
+                    exampleMeaningId: { type: Type.STRING },
+                  },
+                },
+              },
+              words: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ["word", "readingGuide", "meaningId", "usageTipId"],
+                  properties: {
+                    word: { type: Type.STRING },
+                    readingGuide: { type: Type.STRING },
+                    meaningId: { type: Type.STRING },
+                    usageTipId: { type: Type.STRING },
+                  },
+                },
+              },
+              sentences: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ["targetSentence", "readingGuide", "sentenceMeaningId", "wordBreakdown", "distractors", "nativeNoteId"],
+                  properties: {
+                    targetSentence: { type: Type.STRING },
+                    readingGuide: { type: Type.STRING },
+                    sentenceMeaningId: { type: Type.STRING },
+                    wordBreakdown: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        required: ["token", "reading", "meaningId"],
+                        properties: {
+                          token: { type: Type.STRING },
+                          reading: { type: Type.STRING },
+                          meaningId: { type: Type.STRING },
+                        },
+                      },
+                    },
+                    distractors: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    nativeNoteId: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+      res.json({
+        scriptOverviewId:
+          typeof parsed.scriptOverviewId === "string"
+            ? parsed.scriptOverviewId
+            : `Mari kenali huruf, cara baca, dan kata dasar bahasa ${languageName}.`,
+        letters: Array.isArray(parsed.letters) ? parsed.letters : [],
+        words: Array.isArray(parsed.words) ? parsed.words : [],
+        sentences: Array.isArray(parsed.sentences) ? parsed.sentences : [],
+      });
+    } catch (error) {
+      const { status, message } = parseFriendlyApiError(error);
+      res.status(status).json({ error: message });
+    }
+  });
+
   app.post("/api/tutor/lesson-pack", async (req, res) => {
     try {
       const { languageName, nativeName, unitTitle, level } = req.body ?? {};
@@ -376,10 +479,10 @@ async function startServer() {
 
       const ai = getAiClient();
       const response = await generateContentWithRetry(ai, {
-        contents: `Create 3 realistic, everyday conversational exercises for learning ${languageName} (${nativeName || languageName}) at ${level || "beginner"} level on the theme "${unitTitle}". Use natural spoken phrasing—never stiff textbook sentences.`,
+        contents: `Create 3 realistic, everyday conversational exercises for learning ${languageName} (${nativeName || languageName}) at ${level || "beginner"} level on the theme "${unitTitle}". Use natural spoken phrasing—never stiff textbook sentences. Include wordBreakdown so learners can inspect the reading and Indonesian meaning of every word.`,
         config: {
           systemInstruction:
-            "You design natural spoken language lessons for Indonesian learners. Each exercise must reflect authentic daily speech in the target language, with accurate Indonesian meanings.",
+            "You design natural spoken language lessons for Indonesian learners. Each exercise must reflect authentic daily speech in the target language, with accurate Indonesian meanings and word-by-word glosses.",
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -403,7 +506,7 @@ async function startServer() {
                     },
                     romanization: {
                       type: Type.STRING,
-                      description: "Helpful pronunciation/romanization guide if non-Latin script, otherwise empty string.",
+                      description: "Helpful pronunciation/romanization guide if non-Latin script, otherwise phonetic guide.",
                     },
                     words: {
                       type: Type.ARRAY,
@@ -414,6 +517,18 @@ async function startServer() {
                       type: Type.ARRAY,
                       items: { type: Type.STRING },
                       description: "2-3 plausible distractor words in the target language.",
+                    },
+                    wordBreakdown: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          token: { type: Type.STRING },
+                          reading: { type: Type.STRING },
+                          meaningId: { type: Type.STRING },
+                        },
+                      },
+                      description: "Word-by-word translation and reading guide for each token in targetSentence.",
                     },
                     nativeNote: {
                       type: Type.STRING,
