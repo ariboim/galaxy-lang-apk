@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { CURATED_BASIC_FOUNDATIONS } from "../data/basicFoundations";
+import { KANJI_FOUNDATIONS } from "../data/kanjiFoundations";
 import type {
   BasicFoundationPack,
   JourneyNode,
@@ -20,6 +21,7 @@ import type {
   MistakeExplanation,
 } from "../types";
 import { speakNativeText } from "../utils/speech";
+import { KanjiWritingStudio } from "./KanjiWritingStudio";
 
 interface BasicFoundationModalProps {
   node: JourneyNode;
@@ -29,7 +31,7 @@ interface BasicFoundationModalProps {
   onComplete: (nodeId: string, xpEarned: number) => void;
 }
 
-type Stage = "letters" | "words" | "sentences";
+type Stage = "letters" | "words" | "kanji" | "sentences";
 
 function shuffleArray<T>(items: T[]): T[] {
   const arr = [...items];
@@ -84,12 +86,17 @@ export function BasicFoundationModal({
   onClose,
   onComplete,
 }: BasicFoundationModalProps) {
+  const kanjiItems = KANJI_FOUNDATIONS[language.code] || [];
+  const hasKanjiStage = kanjiItems.length > 0;
+
   const initialStage: Stage =
     node.kind === "basics-words"
       ? "words"
-      : node.kind === "basics-sentences"
-        ? "sentences"
-        : "letters";
+      : node.kind === "basics-kanji" && hasKanjiStage
+        ? "kanji"
+        : node.kind === "basics-sentences"
+          ? "sentences"
+          : "letters";
 
   const [stage, setStage] = useState<Stage>(initialStage);
   const [pack, setPack] = useState<BasicFoundationPack | null>(null);
@@ -294,8 +301,15 @@ export function BasicFoundationModal({
     }
   };
 
-  const stageProgress =
-    finished ? 100 : stage === "letters" ? 33 : stage === "words" ? 66 : 92;
+  const stageProgress = finished
+    ? 100
+    : stage === "letters"
+      ? 25
+      : stage === "words"
+        ? 50
+        : stage === "kanji"
+          ? 75
+          : 94;
 
   return (
     <div
@@ -330,7 +344,11 @@ export function BasicFoundationModal({
       {/* Stage Tabs */}
       {!loading && !error && !finished && pack && (
         <div className="max-w-3xl w-full mx-auto px-4 sm:px-6 pb-3">
-          <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-2xl">
+          <div
+            className={`grid gap-1.5 p-1 bg-slate-100 rounded-2xl ${
+              hasKanjiStage ? "grid-cols-4" : "grid-cols-3"
+            }`}
+          >
             <button
               type="button"
               onClick={() => setStage("letters")}
@@ -353,6 +371,23 @@ export function BasicFoundationModal({
             >
               2. Kata Dasar
             </button>
+            {hasKanjiStage && (
+              <button
+                type="button"
+                onClick={() => setStage("kanji")}
+                className={`py-2 px-2 rounded-xl text-xs font-bold transition-colors truncate cursor-pointer ${
+                  stage === "kanji"
+                    ? "bg-white text-indigo-700 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {language.code === "ja"
+                  ? "3. Kanji"
+                  : language.code === "zh"
+                    ? "3. Hanzi"
+                    : "3. Hanja"}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setStage("sentences")}
@@ -362,7 +397,7 @@ export function BasicFoundationModal({
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
-              3. Kalimat + Arti
+              {hasKanjiStage ? "4. Kalimat + Arti" : "3. Kalimat + Arti"}
             </button>
           </div>
         </div>
@@ -772,6 +807,8 @@ export function BasicFoundationModal({
                 </div>
               )}
             </div>
+          ) : pack && stage === "kanji" && hasKanjiStage ? (
+            <KanjiWritingStudio items={kanjiItems} language={language} />
           ) : null}
         </div>
       </main>
@@ -782,7 +819,7 @@ export function BasicFoundationModal({
           <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
             {stage === "letters" ? (
               <>
-                <span className="text-xs text-slate-500">Langkah 1 dari 3 · Huruf & Cara Baca</span>
+                <span className="text-xs text-slate-500">Langkah 1 · Huruf & Cara Baca</span>
                 <button
                   type="button"
                   onClick={() => setStage("words")}
@@ -800,6 +837,32 @@ export function BasicFoundationModal({
                   className="min-h-[44px] px-4 rounded-2xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-bold text-sm cursor-pointer"
                 >
                   Kembali ke Huruf
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStage(hasKanjiStage ? "kanji" : "sentences")}
+                  className="min-h-[48px] px-6 rounded-2xl bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-sm border-b-4 border-indigo-700 inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <span>
+                    {hasKanjiStage
+                      ? language.code === "ja"
+                        ? "Lanjut: Kanji Dasar"
+                        : language.code === "zh"
+                          ? "Lanjut: Hanzi Dasar"
+                          : "Lanjut: Hanja Dasar"
+                      : "Lanjut: Susun Kalimat"}
+                  </span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </>
+            ) : stage === "kanji" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setStage("words")}
+                  className="min-h-[44px] px-4 rounded-2xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-bold text-sm cursor-pointer"
+                >
+                  Kembali ke Kata
                 </button>
                 <button
                   type="button"

@@ -6,6 +6,7 @@ import {
   Languages,
   Lock,
   Mic,
+  PenTool,
   Play,
   Sparkles,
   Type,
@@ -155,7 +156,22 @@ export function JourneyPath({
 
       {/* Units & Sinuous Node Path */}
       <div className="space-y-8">
-        {JOURNEY_UNITS.map((unit) => (
+        {JOURNEY_UNITS.map((unit) => {
+          const isCjk = language.code === "ja" || language.code === "zh" || language.code === "ko";
+          const visibleNodes = unit.nodes
+            .filter((n) => n.kind !== "basics-kanji" || isCjk)
+            .map((n) => {
+              if (n.kind !== "basics-kanji") return n;
+              if (language.code === "ja") {
+                return { ...n, title: "Kanji Dasar (漢字)", subtitle: "Cara baca, arti & cara penulisan goresan" };
+              }
+              if (language.code === "zh") {
+                return { ...n, title: "Hanzi Dasar (汉字)", subtitle: "Pinyin, arti & cara penulisan goresan" };
+              }
+              return { ...n, title: "Hanja Dasar (漢字)", subtitle: "Bunyi Hangul, arti & cara penulisan goresan" };
+            });
+
+          return (
           <section key={unit.id} className="space-y-6">
             <div
               className={`${unit.accentBg} text-white rounded-3xl p-5 border-b-4 ${unit.accentBorder} flex flex-col sm:flex-row sm:items-center justify-between gap-3`}
@@ -168,12 +184,12 @@ export function JourneyPath({
                 <p className="text-sm text-white/90 mt-1">{unit.description}</p>
               </div>
               <span className="text-xs font-bold bg-white/20 px-3.5 py-2 rounded-2xl whitespace-nowrap self-start sm:self-center">
-                {unit.nodes.filter((n) => completedNodeIds.includes(n.id)).length}/{unit.nodes.length} Completed
+                {visibleNodes.filter((n) => completedNodeIds.includes(n.id)).length}/{visibleNodes.length} Completed
               </span>
             </div>
 
             <div className="flex flex-col items-center gap-6 py-2">
-              {unit.nodes.map((node, idx) => {
+              {visibleNodes.map((node, idx) => {
                 const isCompleted = completedNodeIds.includes(node.id);
                 const lockedByPaywall = isPaywalled && !isCompleted;
                 const offsetClass =
@@ -186,7 +202,7 @@ export function JourneyPath({
                 const isCurrentNext =
                   !isCompleted &&
                   !lockedByPaywall &&
-                  (idx === 0 || completedNodeIds.includes(unit.nodes[idx - 1]?.id));
+                  (idx === 0 || completedNodeIds.includes(visibleNodes[idx - 1]?.id));
 
                 return (
                   <div
@@ -256,6 +272,8 @@ export function JourneyPath({
                           <Languages className="w-8 h-8" />
                         ) : node.kind === "basics-words" ? (
                           <Type className="w-8 h-8" />
+                        ) : node.kind === "basics-kanji" ? (
+                          <PenTool className="w-8 h-8" />
                         ) : node.kind === "basics-sentences" ? (
                           <AlignLeft className="w-8 h-8" />
                         ) : node.kind === "speak" ? (
@@ -283,7 +301,8 @@ export function JourneyPath({
               })}
             </div>
           </section>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

@@ -79,6 +79,17 @@ export const JOURNEY_UNITS: JourneyUnit[] = [
         offset: "right",
       },
       {
+        id: "u0-kanji",
+        unitId: "unit-0",
+        title: "Kanji / Hanzi / Hanja Dasar",
+        subtitle: "Cara baca, arti & cara penulisan goresan",
+        kind: "basics-kanji",
+        xpReward: 35,
+        scenarioTitle: "Pelajaran Karakter & Penulisan",
+        scenarioContext: "Belajar kanji/hanzi/hanja dasar, cara baca, translate, urutan goresan, dan latihan tulis.",
+        offset: "left",
+      },
+      {
         id: "u0-n3",
         unitId: "unit-0",
         title: "Kalimat + Arti Per Kata",

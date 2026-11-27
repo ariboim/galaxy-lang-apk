@@ -51,6 +51,28 @@ export interface BasicFoundationPack {
   sentences: BasicSentenceItem[];
 }
 
+export interface KanjiStrokeStep {
+  step: number;
+  path: string;
+  startX: number;
+  startY: number;
+  directionId: string;
+}
+
+export interface BasicKanjiItem {
+  character: string;
+  scriptLabel: string;
+  nativeReading: string;
+  readingShort: string;
+  meaningId: string;
+  strokeCount: number;
+  mnemonicId: string;
+  exampleWord: string;
+  exampleReading: string;
+  exampleMeaningId: string;
+  strokes: KanjiStrokeStep[];
+}
+
 export interface ExerciseItem {
   id: string;
   type: "word-bank" | "speak";
@@ -68,7 +90,15 @@ export interface JourneyNode {
   unitId: string;
   title: string;
   subtitle: string;
-  kind: "basics-letters" | "basics-words" | "basics-sentences" | "lesson" | "speak" | "chest" | "review";
+  kind:
+    | "basics-letters"
+    | "basics-words"
+    | "basics-kanji"
+    | "basics-sentences"
+    | "lesson"
+    | "speak"
+    | "chest"
+    | "review";
   xpReward: number;
   scenarioTitle: string;
   scenarioContext: string;
