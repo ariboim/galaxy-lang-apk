@@ -161,4 +161,17 @@ export interface LeaderboardEntry {
   isCurrentUser?: boolean;
 }
 
+export interface StudySchedule {
+  languageCode: string;
+  days: number[]; // 0 (Min) .. 6 (Sab)
+  time: string; // HH:mm
+  durationMinutes: number;
+  reminderMinutesBefore: number;
+  browserAlarmEnabled: boolean;
+  updatedAt: number;
+  calendarEventId?: string;
+  calendarEventLink?: string;
+  calendarSyncedAt?: number;
+}
+
 export type DemoModeState = "trial_available" | "trial_expired" | "active_pass";

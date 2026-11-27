@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  CalendarClock,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -19,9 +20,17 @@ import { JourneyPath } from "./components/JourneyPath";
 import { LanguagePicker } from "./components/LanguagePickerModal";
 import { LessonPracticeModal } from "./components/LessonPracticeModal";
 import { StreakAndLeaderboard } from "./components/StreakAndLeaderboard";
+import { StudyReminderBanner } from "./components/StudyReminderBanner";
+import { StudyScheduleModal } from "./components/StudyScheduleModal";
 import { TutorConversationView } from "./components/TutorConversationView";
 import { useGalaxyState } from "./hooks/useGalaxyState";
-import type { AppTab, JourneyNode } from "./types";
+import type { AppTab, JourneyNode, LanguageItem } from "./types";
+import {
+  formatNextSessionLabel,
+  formatStudyDaysSummary,
+  playStudyAlarmChime,
+  sendStudyBrowserNotification,
+} from "./utils/alarm";
 
 export default function App() {
   const {
@@ -38,6 +47,9 @@ export default function App() {
     streak,
     weekStreak,
     completedForLanguage,
+    activeSchedule,
+    hasSavedSchedule,
+    saveStudySchedule,
     demoModeState,
     markTrialUsed,
     addXpAndCompleteNode,
@@ -47,6 +59,8 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<AppTab>("journey");
   const [languageModalOpen, setLanguageModalOpen] = useState(false);
+  const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  const [openedScheduleFromLangSwitch, setOpenedScheduleFromLangSwitch] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [activeLessonNode, setActiveLessonNode] = useState<JourneyNode | null>(null);
   const [tutorScenario, setTutorScenario] = useState<{
@@ -60,6 +74,9 @@ export default function App() {
       return true;
     }
   });
+  const [activeReminderTime, setActiveReminderTime] = useState<string | null>(null);
+  const [snoozedUntil, setSnoozedUntil] = useState<number | null>(null);
+  const lastFiredKeyRef = useRef<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   const [logoFailed, setLogoFailed] = useState(false);
@@ -73,11 +90,84 @@ export default function App() {
     }
   };
 
+  const handleSelectTargetLanguage = (lang: LanguageItem) => {
+    setSelectedLangCode(lang.code);
+    setActiveTab("journey");
+    setOpenedScheduleFromLangSwitch(true);
+    setScheduleModalOpen(true);
+  };
+
   useEffect(() => {
     if (!hasActivePass) return;
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [hasActivePass]);
+
+  // Background discipline alarm checker (checks scheduled days/time + snooze)
+  useEffect(() => {
+    if (!activeSchedule.browserAlarmEnabled || activeSchedule.days.length === 0) {
+      return;
+    }
+
+    const checkAlarm = () => {
+      const current = new Date();
+      if (snoozedUntil && current.getTime() >= snoozedUntil) {
+        setSnoozedUntil(null);
+        const pad = (n: number) => String(n).padStart(2, "0");
+        const label = `${pad(current.getHours())}:${pad(current.getMinutes())}`;
+        playStudyAlarmChime();
+        sendStudyBrowserNotification(
+          `Waktunya Belajar ${activeLanguage.name} ${activeLanguage.flag}`,
+          "Pengingat tunda selesai — yuk mulai latihan singkat hari ini!"
+        );
+        setActiveReminderTime(label);
+        return;
+      }
+
+      if (!activeSchedule.days.includes(current.getDay())) return;
+
+      const [schedH, schedM] = activeSchedule.time.split(":").map(Number);
+      if (Number.isNaN(schedH) || Number.isNaN(schedM)) return;
+
+      const targetDate = new Date(current);
+      targetDate.setHours(schedH, schedM, 0, 0);
+      const triggerDate = new Date(
+        targetDate.getTime() - activeSchedule.reminderMinutesBefore * 60 * 1000
+      );
+
+      const matchesHour =
+        current.getHours() === triggerDate.getHours() &&
+        current.getMinutes() === triggerDate.getMinutes();
+
+      if (!matchesHour) return;
+
+      const fireKey = `${activeLanguage.code}-${current.toDateString()}-${triggerDate.getHours()}:${triggerDate.getMinutes()}`;
+      if (lastFiredKeyRef.current === fireKey) return;
+
+      lastFiredKeyRef.current = fireKey;
+      playStudyAlarmChime();
+      sendStudyBrowserNotification(
+        `Waktunya Belajar ${activeLanguage.name} ${activeLanguage.flag}`,
+        activeSchedule.reminderMinutesBefore > 0
+          ? `${activeSchedule.reminderMinutesBefore} menit lagi jadwal belajarmu pukul ${activeSchedule.time}.`
+          : `Jadwal belajarmu pukul ${activeSchedule.time} dimulai sekarang!`
+      );
+      setActiveReminderTime(activeSchedule.time);
+    };
+
+    checkAlarm();
+    const id = window.setInterval(checkAlarm, 15000);
+    return () => window.clearInterval(id);
+  }, [
+    activeLanguage.code,
+    activeLanguage.flag,
+    activeLanguage.name,
+    activeSchedule.browserAlarmEnabled,
+    activeSchedule.days,
+    activeSchedule.reminderMinutesBefore,
+    activeSchedule.time,
+    snoozedUntil,
+  ]);
 
   const handleSelectJourneyNode = (node: JourneyNode) => {
     if (isPaywalled && !completedForLanguage.includes(node.id)) {
@@ -282,10 +372,59 @@ export default function App() {
               </>
             )}
           </div>
+
+          {/* Study Schedule & Discipline Card (Desktop) */}
+          <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-sky-700">
+                <CalendarClock className="w-4 h-4 shrink-0" />
+                <span>Jadwal Belajar</span>
+              </div>
+              {activeSchedule.calendarSyncedAt && (
+                <span className="text-[11px] font-bold text-emerald-700">GCal Aktif</span>
+              )}
+            </div>
+            <p className="text-sm font-extrabold text-slate-900">
+              {hasSavedSchedule
+                ? `${formatStudyDaysSummary(activeSchedule.days)} · ${activeSchedule.time}`
+                : "Belum diatur"}
+            </p>
+            <p className="text-xs text-slate-500">
+              {hasSavedSchedule
+                ? `Berikutnya: ${formatNextSessionLabel(activeSchedule)}`
+                : "Atur hari & jam efektif plus alarm pengingat."}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setOpenedScheduleFromLangSwitch(false);
+                setScheduleModalOpen(true);
+              }}
+              className="w-full py-2.5 rounded-2xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-sky-50 hover:border-sky-300 hover:text-sky-700 transition-colors cursor-pointer"
+            >
+              {hasSavedSchedule ? "Ubah Jadwal & Alarm" : "Atur Jadwal & Alarm"}
+            </button>
+          </div>
         </aside>
 
         {/* Center Interactive Stage */}
         <main className="lg:col-span-6 space-y-6 min-w-0">
+          {activeReminderTime && (
+            <StudyReminderBanner
+              language={activeLanguage}
+              scheduledTime={activeReminderTime}
+              onStartNow={() => {
+                setActiveReminderTime(null);
+                setActiveTab("journey");
+              }}
+              onSnooze={() => {
+                setActiveReminderTime(null);
+                setSnoozedUntil(Date.now() + 10 * 60 * 1000);
+              }}
+              onDismiss={() => setActiveReminderTime(null)}
+            />
+          )}
+
           {showHeadsetTip && (
             <HeadsetTipCard
               language={activeLanguage}
@@ -305,6 +444,12 @@ export default function App() {
               onSelectNode={handleSelectJourneyNode}
               onOpenPaywall={() => setCheckoutOpen(true)}
               onOpenLanguagePicker={() => setLanguageModalOpen(true)}
+              schedule={activeSchedule}
+              hasSavedSchedule={hasSavedSchedule}
+              onOpenSchedule={() => {
+                setOpenedScheduleFromLangSwitch(false);
+                setScheduleModalOpen(true);
+              }}
             />
           )}
 
@@ -335,10 +480,7 @@ export default function App() {
             <LanguagePicker
               selectedCode={selectedLangCode}
               isModal={false}
-              onSelect={(lang) => {
-                setSelectedLangCode(lang.code);
-                setActiveTab("journey");
-              }}
+              onSelect={handleSelectTargetLanguage}
             />
           )}
         </main>
@@ -383,11 +525,20 @@ export default function App() {
       {languageModalOpen && (
         <LanguagePicker
           selectedCode={selectedLangCode}
-          onSelect={(lang) => setSelectedLangCode(lang.code)}
+          onSelect={handleSelectTargetLanguage}
           onClose={() => setLanguageModalOpen(false)}
           isModal
         />
       )}
+
+      <StudyScheduleModal
+        isOpen={scheduleModalOpen}
+        onClose={() => setScheduleModalOpen(false)}
+        language={activeLanguage}
+        initialSchedule={activeSchedule}
+        openedFromLanguageSwitch={openedScheduleFromLangSwitch}
+        onSaveSchedule={saveStudySchedule}
+      />
 
       {activeLessonNode && activeLessonNode.kind.startsWith("basics-") && (
         <BasicFoundationModal

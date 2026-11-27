@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { LANGUAGES } from "../data/languages";
-import type { DemoModeState, DifficultyLevel, GalaxyPass, LanguageItem } from "../types";
+import type {
+  DemoModeState,
+  DifficultyLevel,
+  GalaxyPass,
+  LanguageItem,
+  StudySchedule,
+} from "../types";
+import { createDefaultSchedule } from "../utils/alarm";
 
 const STORAGE_KEYS = {
   TRIAL_USED: "trialUsed",
@@ -11,6 +18,7 @@ const STORAGE_KEYS = {
   COMPLETED_NODES: "galaxy_completed_nodes",
   LANGUAGE_CODE: "galaxy_language_code",
   LEVEL: "galaxy_level",
+  STUDY_SCHEDULES: "galaxy_study_schedules",
 };
 
 function readBool(key: string, fallback: boolean): boolean {
@@ -78,6 +86,10 @@ export function useGalaxyState() {
 
   const [completedNodes, setCompletedNodes] = useState<Record<string, string[]>>(() =>
     readJson<Record<string, string[]>>(STORAGE_KEYS.COMPLETED_NODES, {})
+  );
+
+  const [studySchedules, setStudySchedules] = useState<Record<string, StudySchedule>>(() =>
+    readJson<Record<string, StudySchedule>>(STORAGE_KEYS.STUDY_SCHEDULES, {})
   );
 
   useEffect(() => {
@@ -148,6 +160,14 @@ export function useGalaxyState() {
     }
   }, [completedNodes]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.STUDY_SCHEDULES, JSON.stringify(studySchedules));
+    } catch {
+      // ignore storage errors
+    }
+  }, [studySchedules]);
+
   const activeLanguage: LanguageItem = useMemo(
     () => LANGUAGES.find((l) => l.code === selectedLangCode) || LANGUAGES[0],
     [selectedLangCode]
@@ -171,6 +191,26 @@ export function useGalaxyState() {
     () => completedNodes[activeLanguage.code] || [],
     [completedNodes, activeLanguage.code]
   );
+
+  const hasSavedSchedule = useMemo(
+    () => Boolean(studySchedules[activeLanguage.code]),
+    [studySchedules, activeLanguage.code]
+  );
+
+  const activeSchedule: StudySchedule = useMemo(
+    () => studySchedules[activeLanguage.code] || createDefaultSchedule(activeLanguage.code),
+    [studySchedules, activeLanguage.code]
+  );
+
+  const saveStudySchedule = useCallback((schedule: StudySchedule) => {
+    setStudySchedules((prev) => ({
+      ...prev,
+      [schedule.languageCode]: {
+        ...schedule,
+        updatedAt: Date.now(),
+      },
+    }));
+  }, []);
 
   const markTrialUsed = useCallback(() => {
     setTrialUsed(true);
@@ -247,6 +287,9 @@ export function useGalaxyState() {
     streak,
     weekStreak,
     completedForLanguage,
+    activeSchedule,
+    hasSavedSchedule,
+    saveStudySchedule,
     demoModeState,
     markTrialUsed,
     addXpAndCompleteNode,

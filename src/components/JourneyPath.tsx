@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   AlignLeft,
   BookOpen,
+  CalendarClock,
   Check,
   Languages,
   Lock,
@@ -13,7 +14,8 @@ import {
   Volume2,
 } from "lucide-react";
 import { JOURNEY_UNITS } from "../data/languages";
-import type { DifficultyLevel, JourneyNode, LanguageItem } from "../types";
+import type { DifficultyLevel, JourneyNode, LanguageItem, StudySchedule } from "../types";
+import { formatStudyDaysSummary } from "../utils/alarm";
 import { speakNativeText } from "../utils/speech";
 
 interface JourneyPathProps {
@@ -27,6 +29,9 @@ interface JourneyPathProps {
   onSelectNode: (node: JourneyNode) => void;
   onOpenPaywall: () => void;
   onOpenLanguagePicker: () => void;
+  schedule: StudySchedule;
+  hasSavedSchedule: boolean;
+  onOpenSchedule: () => void;
 }
 
 const LEVELS: { id: DifficultyLevel; label: string }[] = [
@@ -46,6 +51,9 @@ export function JourneyPath({
   onSelectNode,
   onOpenPaywall,
   onOpenLanguagePicker,
+  schedule,
+  hasSavedSchedule,
+  onOpenSchedule,
 }: JourneyPathProps) {
   const [mascotFailed, setMascotFailed] = useState(false);
   const [chestFailed, setChestFailed] = useState(false);
@@ -142,15 +150,39 @@ export function JourneyPath({
             ))}
           </div>
 
-          {isPaywalled && (
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={onOpenPaywall}
-              className="px-4 py-2 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold border-b-2 border-sky-700 transition-all cursor-pointer whitespace-nowrap shrink-0"
+              onClick={onOpenSchedule}
+              className={`px-3.5 py-2 rounded-2xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                schedule.calendarSyncedAt
+                  ? "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                  : hasSavedSchedule
+                    ? "bg-sky-50 border-sky-200 text-sky-700 hover:bg-sky-100"
+                    : "bg-white border-slate-200 text-slate-700 hover:border-sky-300 hover:bg-sky-50"
+              }`}
             >
-              Unlock {language.name} · Rp150.000 / 30 Hari
+              <CalendarClock className="w-4 h-4 shrink-0" />
+              <span>
+                {hasSavedSchedule
+                  ? `${formatStudyDaysSummary(schedule.days)} · ${schedule.time}`
+                  : "Atur Jadwal & Alarm"}
+              </span>
+              {schedule.calendarSyncedAt && (
+                <span className="text-[10px] font-extrabold text-emerald-700">· GCal</span>
+              )}
             </button>
-          )}
+
+            {isPaywalled && (
+              <button
+                type="button"
+                onClick={onOpenPaywall}
+                className="px-4 py-2 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold border-b-2 border-sky-700 transition-all cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Unlock {language.name} · Rp150.000 / 30 Hari
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
