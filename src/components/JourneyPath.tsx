@@ -17,6 +17,7 @@ import { JOURNEY_UNITS } from "../data/languages";
 import type { DifficultyLevel, JourneyNode, LanguageItem, StudySchedule } from "../types";
 import { formatStudyDaysSummary } from "../utils/alarm";
 import { speakNativeText } from "../utils/speech";
+import { PWAInstallButton } from "./PWAInstallButton";
 
 interface JourneyPathProps {
   language: LanguageItem;
@@ -74,17 +75,16 @@ export function JourneyPath({
       <section className="rounded-3xl border border-slate-200 bg-gradient-to-br from-sky-50/90 via-white to-white p-5 sm:p-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
           <div className="flex items-center gap-4">
-            <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-3xl bg-white border border-sky-100 overflow-hidden shrink-0 flex items-center justify-center shadow-xs">
+            <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl bg-white border border-sky-100 p-1.5 overflow-hidden shrink-0 flex items-center justify-center shadow-xs">
               {!mascotFailed ? (
                 <img
-                  src="/src/assets/images/galaxy_mascot_1795793818324.jpg"
-                  alt="Galaxy Mascot"
-                  referrerPolicy="no-referrer"
+                  src="/assets/aistudio/logogalaxy_d6c403e6"
+                  alt="Galaxy — AI language tutor partner"
                   onError={() => setMascotFailed(true)}
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-contain select-none"
                 />
               ) : (
-                <div className="w-full h-full bg-sky-500 text-white flex items-center justify-center font-display font-extrabold text-2xl">
+                <div className="w-full h-full bg-sky-500 text-white flex items-center justify-center font-display font-extrabold text-2xl rounded-2xl">
                   G
                 </div>
               )}
@@ -335,6 +335,10 @@ export function JourneyPath({
           </section>
           );
         })}
+      </div>
+
+      <div className="lg:hidden">
+        <PWAInstallButton />
       </div>
     </div>
   );

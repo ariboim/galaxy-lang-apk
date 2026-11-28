@@ -575,6 +575,15 @@ Include:
     });
   });
 
+  app.get("/assets/aistudio/logogalaxy_d6c403e6", (_req, res, next) => {
+    const logoPath = path.resolve(__dirname, "public/assets/aistudio/logogalaxy_d6c403e6");
+    if (fs.existsSync(logoPath)) {
+      res.type("image/jpeg").sendFile(logoPath);
+      return;
+    }
+    next();
+  });
+
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({

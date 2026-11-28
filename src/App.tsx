@@ -19,6 +19,7 @@ import { HeadsetTipCard } from "./components/HeadsetTipCard";
 import { JourneyPath } from "./components/JourneyPath";
 import { LanguagePicker } from "./components/LanguagePickerModal";
 import { LessonPracticeModal } from "./components/LessonPracticeModal";
+import { PWAInstallButton } from "./components/PWAInstallButton";
 import { StreakAndLeaderboard } from "./components/StreakAndLeaderboard";
 import { StudyReminderBanner } from "./components/StudyReminderBanner";
 import { StudyScheduleModal } from "./components/StudyScheduleModal";
@@ -223,12 +224,12 @@ export default function App() {
               className="group flex items-center justify-center shrink-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 cursor-pointer"
             >
               {!logoFailed ? (
-                <span className="w-[104px] h-[40px] sm:w-[144px] sm:h-[54px] overflow-hidden flex items-center justify-center rounded-lg">
+                <span className="w-12 h-12 sm:w-14 sm:h-14 overflow-hidden flex items-center justify-center rounded-xl shrink-0">
                   <img
-                    src="/assets/aistudio/1795800563508_3cba69eb.jpg"
-                    alt="Galaxy — AI Learn Language Tool Partner"
+                    src="/assets/aistudio/logogalaxy_d6c403e6"
+                    alt="Galaxy — AI language tutor partner"
                     onError={() => setLogoFailed(true)}
-                    className="w-[118%] max-w-none h-auto shrink-0 mix-blend-multiply select-none transition-transform duration-200 group-hover:scale-[1.03]"
+                    className="w-[112%] h-[112%] max-w-none object-contain shrink-0 mix-blend-multiply select-none transition-transform duration-200 group-hover:scale-[1.04]"
                   />
                 </span>
               ) : (
@@ -405,6 +406,8 @@ export default function App() {
               {hasSavedSchedule ? "Ubah Jadwal & Alarm" : "Atur Jadwal & Alarm"}
             </button>
           </div>
+
+          <PWAInstallButton compact />
         </aside>
 
         {/* Center Interactive Stage */}
