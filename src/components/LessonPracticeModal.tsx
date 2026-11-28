@@ -355,7 +355,7 @@ export function LessonPracticeModal({
                 </p>
                 {isTrialSession && (
                   <p className="text-sm text-amber-700 font-semibold pt-1">
-                    You just completed your 1x Free Trial session. Upgrade to Galaxy 30-Day Pass to continue!
+                    You just completed your 1x Free Trial session. Upgrade to Galaxy Pass to continue!
                   </p>
                 )}
               </div>

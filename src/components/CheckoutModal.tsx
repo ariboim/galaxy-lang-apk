@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Clock, CreditCard, Lock, ShieldCheck, Smartphone, X } from "lucide-react";
-import type { GalaxyPass, LanguageItem } from "../types";
+import { Calendar, CheckCircle2, Clock, ExternalLink, Lock, ShieldCheck, X } from "lucide-react";
+import type { GalaxyPass, LanguageItem, SubscriptionPlanId } from "../types";
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -11,10 +11,61 @@ interface CheckoutModalProps {
   onActivatePass: (pass: GalaxyPass) => void;
 }
 
-const PAYMENT_METHODS = [
-  { id: "QRIS", label: "QRIS (Instant)", detail: "GoPay, OVO, Dana, ShopeePay, BCA" },
-  { id: "VA", label: "Virtual Account", detail: "BCA, Mandiri, BNI, BRI" },
-  { id: "CARD", label: "Debit / Credit Card", detail: "Visa, Mastercard, JCB" },
+// Isi URL link pembayaran Mayar untuk masing-masing paket berlangganan:
+export const MAYAR_PAYMENT_LINKS: Record<SubscriptionPlanId, string> = {
+  "30_days": "", // Berlangganan 30 hari : Rp 150.000
+  "90_days": "", // Berlangganan 3 bulan (90 hari) : Rp 350.000
+  "180_days": "", // Berlangganan 6 bulan (180 hari) : Rp 600.000
+  "365_days": "", // Berlangganan 1 tahun (365 hari) : Rp 1.500.000
+};
+
+interface SubscriptionPlan {
+  id: SubscriptionPlanId;
+  label: string;
+  shortLabel: string;
+  durationDays: number;
+  priceIdr: number;
+  priceLabel: string;
+  detail: string;
+}
+
+export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
+  {
+    id: "30_days",
+    label: "Berlangganan 30 Hari",
+    shortLabel: "30 Hari",
+    durationDays: 30,
+    priceIdr: 150000,
+    priceLabel: "Rp 150.000",
+    detail: "Akses penuh 30 hari",
+  },
+  {
+    id: "90_days",
+    label: "Berlangganan 3 Bulan (90 Hari)",
+    shortLabel: "3 Bulan",
+    durationDays: 90,
+    priceIdr: 350000,
+    priceLabel: "Rp 350.000",
+    detail: "Lebih hemat · Akses penuh 90 hari",
+  },
+  {
+    id: "180_days",
+    label: "Berlangganan 6 Bulan (180 Hari)",
+    shortLabel: "6 Bulan",
+    durationDays: 180,
+    priceIdr: 600000,
+    priceLabel: "Rp 600.000",
+    detail: "Paket favorit · Akses penuh 180 hari",
+  },
+  {
+    id: "365_days",
+    label: "Berlangganan 1 Tahun (365 Hari)",
+    shortLabel: "1 Tahun",
+    durationDays: 365,
+    priceIdr: 1500000,
+    priceLabel: "Rp 1.500.000",
+    detail: "Akses tahunan · Penuh 365 hari",
+  },
 ];
 
 export function formatCountdown(expiresAt: number, now: number): string {
@@ -34,7 +85,7 @@ export function CheckoutModal({
   hasActivePass,
   onActivatePass,
 }: CheckoutModalProps) {
-  const [selectedMethod, setSelectedMethod] = useState("QRIS");
+  const [selectedPlanId, setSelectedPlanId] = useState<SubscriptionPlanId>("30_days");
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -47,10 +98,18 @@ export function CheckoutModal({
 
   if (!isOpen) return null;
 
-  const previewExpiry = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toLocaleDateString(
-    "id-ID",
-    { day: "numeric", month: "long", year: "numeric" }
-  );
+  const selectedPlan =
+    SUBSCRIPTION_PLANS.find((plan) => plan.id === selectedPlanId) || SUBSCRIPTION_PLANS[0];
+  const mayarPaymentUrl = MAYAR_PAYMENT_LINKS[selectedPlan.id].trim();
+  const hasMayarLink = mayarPaymentUrl.length > 0;
+
+  const previewExpiry = new Date(
+    Date.now() + selectedPlan.durationDays * 24 * 60 * 60 * 1000
+  ).toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
 
   const handleConfirmPayment = async () => {
     setProcessing(true);
@@ -62,12 +121,13 @@ export function CheckoutModal({
         body: JSON.stringify({
           languageCode: language.code,
           languageName: language.name,
-          paymentMethod: selectedMethod,
+          planId: selectedPlan.id,
+          paymentMethod: "Mayar",
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Payment confirmation failed.");
+        throw new Error(data.error || "Konfirmasi pembayaran gagal.");
       }
 
       onActivatePass({
@@ -77,11 +137,15 @@ export function CheckoutModal({
         activatedAt: data.activatedAt,
         expiresAt: data.expiresAt,
         orderRef: data.orderRef,
-        paymentMethod: data.paymentMethod,
+        paymentMethod: data.paymentMethod || "Mayar",
+        planId: data.planId || selectedPlan.id,
+        planLabel: data.plan || selectedPlan.label,
+        durationDays: data.durationDays || selectedPlan.durationDays,
+        priceIdr: data.priceIdr || selectedPlan.priceIdr,
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not complete checkout.");
+      setError(err instanceof Error ? err.message : "Tidak dapat menyelesaikan checkout.");
     } finally {
       setProcessing(false);
     }
@@ -92,7 +156,7 @@ export function CheckoutModal({
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 backdrop-blur-xs p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Galaxy 30-Day Pass Checkout"
+      aria-label="Galaxy Pass Checkout"
     >
       <div className="w-full max-w-lg bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200 p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
         <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-100">
@@ -102,10 +166,10 @@ export function CheckoutModal({
             </div>
             <div>
               <h2 className="text-xl font-bold text-slate-900">
-                {hasActivePass ? "Galaxy 30-Day Pass Active" : "Unlock Galaxy 30-Day Pass"}
+                {hasActivePass ? "Galaxy Pass Aktif" : "Pilih Paket Berlangganan"}
               </h2>
               <p className="text-sm text-slate-500">
-                {language.flag} {language.name} · 30 days unlimited AI tutor
+                {language.flag} {language.name} · Akses penuh AI tutor tanpa batas
               </p>
             </div>
           </div>
@@ -123,13 +187,13 @@ export function CheckoutModal({
           <div className="py-5 space-y-5">
             <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-center space-y-2">
               <p className="text-xs font-semibold text-emerald-700">
-                Active Pass · Ref {activePass.orderRef}
+                {activePass.planLabel || "Galaxy Pass"} · Ref {activePass.orderRef}
               </p>
               <p className="text-3xl font-extrabold text-slate-900 tabular-nums">
                 {formatCountdown(activePass.expiresAt, now)}
               </p>
               <p className="text-xs text-slate-600">
-                Valid until{" "}
+                Berlaku hingga{" "}
                 {new Date(activePass.expiresAt).toLocaleDateString("id-ID", {
                   day: "numeric",
                   month: "long",
@@ -141,15 +205,15 @@ export function CheckoutModal({
             <ul className="space-y-2.5 text-sm text-slate-700">
               <li className="flex items-center gap-2.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Unlimited {language.name} roleplay conversations & voice speaking</span>
+                <span>Percakapan roleplay {language.name} & latihan bicara tanpa batas</span>
               </li>
               <li className="flex items-center gap-2.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Unlimited "Explain My Mistake" native coaching in Indonesian</span>
+                <span>Fitur &quot;Explain My Mistake&quot; dalam Bahasa Indonesia tanpa batas</span>
               </li>
               <li className="flex items-center gap-2.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Full Unit 1 & Unit 2 journey path unlocked</span>
+                <span>Semua Unit 1 &amp; Unit 2 terbuka penuh</span>
               </li>
             </ul>
 
@@ -158,7 +222,7 @@ export function CheckoutModal({
               onClick={onClose}
               className="w-full h-12 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white font-bold text-sm border-b-4 border-sky-700 active:translate-y-0.5 transition-all cursor-pointer"
             >
-              Continue Learning {language.name}
+              Lanjut Belajar {language.name}
             </button>
           </div>
         ) : (
@@ -166,10 +230,13 @@ export function CheckoutModal({
             <div className="p-4 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-between gap-4">
               <div>
                 <p className="text-xs font-semibold text-sky-700">
-                  1x Free Trial Completed · Upgrade to Continue
+                  {selectedPlan.label}
                 </p>
                 <p className="text-2xl font-extrabold text-slate-900 mt-1 tabular-nums">
-                  Rp150.000 <span className="text-sm font-semibold text-slate-500">/ 30 Hari</span>
+                  {selectedPlan.priceLabel}{" "}
+                  <span className="text-sm font-semibold text-slate-500">
+                    / {selectedPlan.shortLabel}
+                  </span>
                 </p>
               </div>
               <div className="text-right shrink-0">
@@ -181,62 +248,67 @@ export function CheckoutModal({
             <div className="flex items-center justify-between text-xs text-slate-600 px-1">
               <span className="flex items-center gap-1.5">
                 <Clock className="w-4 h-4 text-sky-600" />
-                Access duration: +30 days from activation
+                Durasi akses: +{selectedPlan.durationDays} hari sejak aktivasi
               </span>
-              <span className="font-semibold text-slate-900">Ends {previewExpiry}</span>
+              <span className="font-semibold text-slate-900">Berakhir {previewExpiry}</span>
             </div>
 
             <ul className="space-y-2 text-sm text-slate-700">
               <li className="flex items-center gap-2.5">
                 <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
-                <span>All {language.name} lessons, speaking nodes & reward chests</span>
+                <span>Semua materi {language.name}, latihan bicara &amp; reward chest</span>
               </li>
               <li className="flex items-center gap-2.5">
                 <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
-                <span>24/7 native human-like AI tutor with Tap to Speak</span>
+                <span>AI Tutor 24/7 dengan Tap to Speak layaknya penutur asli</span>
               </li>
               <li className="flex items-center gap-2.5">
                 <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
-                <span>Instant "Explain My Mistake" feedback in Indonesian</span>
+                <span>Penjelasan kesalahan &amp; koreksi instan dalam Bahasa Indonesia</span>
               </li>
             </ul>
 
             <div className="space-y-2">
-              <p className="text-xs font-bold text-slate-700">Select Payment Method</p>
+              <p className="text-xs font-bold text-slate-700">Pilih Durasi Berlangganan</p>
               <div className="grid grid-cols-1 gap-2">
-                {PAYMENT_METHODS.map((method) => {
-                  const active = selectedMethod === method.id;
+                {SUBSCRIPTION_PLANS.map((plan) => {
+                  const active = selectedPlanId === plan.id;
                   return (
                     <button
-                      key={method.id}
+                      key={plan.id}
                       type="button"
-                      onClick={() => setSelectedMethod(method.id)}
-                      className={`flex items-center justify-between gap-3 p-3 rounded-2xl border-2 text-left transition-all cursor-pointer ${
+                      onClick={() => setSelectedPlanId(plan.id)}
+                      className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border-2 text-left transition-all cursor-pointer ${
                         active
                           ? "border-sky-500 bg-sky-50/70"
                           : "border-slate-200 bg-white hover:border-slate-300"
                       }`}
                     >
-                      <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center">
-                          {method.id === "CARD" ? (
-                            <CreditCard className="w-4 h-4" />
-                          ) : (
-                            <Smartphone className="w-4 h-4" />
-                          )}
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                            active ? "bg-sky-100 text-sky-700" : "bg-slate-100 text-slate-700"
+                          }`}
+                        >
+                          <Calendar className="w-4 h-4" />
                         </div>
-                        <div>
-                          <p className="text-sm font-bold text-slate-900">{method.label}</p>
-                          <p className="text-xs text-slate-500">{method.detail}</p>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-900">{plan.label}</p>
+                          <p className="text-xs text-slate-500">{plan.detail}</p>
                         </div>
                       </div>
-                      <span
-                        className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                          active ? "border-sky-500 bg-sky-500" : "border-slate-300"
-                        }`}
-                      >
-                        {active && <span className="w-2 h-2 rounded-full bg-white" />}
-                      </span>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="text-sm font-extrabold text-slate-900 tabular-nums">
+                          {plan.priceLabel}
+                        </span>
+                        <span
+                          className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
+                            active ? "border-sky-500 bg-sky-500" : "border-slate-300"
+                          }`}
+                        >
+                          {active && <span className="w-2 h-2 rounded-full bg-white" />}
+                        </span>
+                      </div>
                     </button>
                   );
                 })}
@@ -249,18 +321,50 @@ export function CheckoutModal({
               </div>
             )}
 
-            <button
-              type="button"
-              disabled={processing}
-              onClick={handleConfirmPayment}
-              className="w-full h-12 rounded-2xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white font-bold text-sm border-b-4 border-sky-700 active:translate-y-0.5 transition-all cursor-pointer"
-            >
-              {processing ? "Confirming Payment..." : `Pay Rp150.000 & Activate 30-Day Pass`}
-            </button>
+            {hasMayarLink ? (
+              <div className="space-y-2.5">
+                <a
+                  href={mayarPaymentUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full h-12 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white font-bold text-sm border-b-4 border-sky-700 active:translate-y-0.5 transition-all flex items-center justify-center gap-2"
+                >
+                  <span>
+                    Bayar {selectedPlan.priceLabel} via Mayar ({selectedPlan.shortLabel})
+                  </span>
+                  <ExternalLink className="w-4 h-4 shrink-0" />
+                </a>
+                <button
+                  type="button"
+                  disabled={processing}
+                  onClick={handleConfirmPayment}
+                  className="w-full h-11 rounded-2xl bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 text-emerald-700 font-bold text-xs border border-emerald-200 transition-colors cursor-pointer"
+                >
+                  {processing
+                    ? "Mengaktifkan Paket..."
+                    : `Sudah Bayar di Mayar? Aktifkan Paket ${selectedPlan.shortLabel}`}
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={processing}
+                  onClick={handleConfirmPayment}
+                  className="w-full h-12 rounded-2xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white font-bold text-sm border-b-4 border-sky-700 active:translate-y-0.5 transition-all cursor-pointer"
+                >
+                  {processing
+                    ? "Memproses Pembayaran..."
+                    : `Bayar ${selectedPlan.priceLabel} via Mayar (${selectedPlan.shortLabel})`}
+                </button>
+              </div>
+            )}
 
-            <p className="flex items-center justify-center gap-1.5 text-xs text-slate-400">
-              <ShieldCheck className="w-4 h-4 text-slate-400" />
-              One-time 30-day pass · Ready for payment link / webhook integration
+            <p className="flex items-center justify-center gap-1.5 text-xs text-slate-400 text-center">
+              <ShieldCheck className="w-4 h-4 text-slate-400 shrink-0" />
+              <span>
+                Pembayaran menggunakan link Mayar sesuai pilihan kartu berlangganan
+              </span>
             </p>
           </div>
         )}

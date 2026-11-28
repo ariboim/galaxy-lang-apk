@@ -552,24 +552,36 @@ Include:
   });
 
   app.post("/api/checkout/confirm", (req, res) => {
-    const { languageCode, languageName, paymentMethod } = req.body ?? {};
+    const { languageCode, languageName, planId, paymentMethod } = req.body ?? {};
     if (!languageCode || !languageName) {
       res.status(400).json({ error: "languageCode and languageName are required." });
       return;
     }
 
+    const plans: Record<string, { label: string; durationDays: number; priceIdr: number }> = {
+      "30_days": { label: "Berlangganan 30 Hari", durationDays: 30, priceIdr: 150000 },
+      "90_days": { label: "Berlangganan 3 Bulan (90 Hari)", durationDays: 90, priceIdr: 350000 },
+      "180_days": { label: "Berlangganan 6 Bulan (180 Hari)", durationDays: 180, priceIdr: 600000 },
+      "365_days": { label: "Berlangganan 1 Tahun (365 Hari)", durationDays: 365, priceIdr: 1500000 },
+    };
+
+    const resolvedPlanId = typeof planId === "string" && plans[planId] ? planId : "30_days";
+    const selectedPlan = plans[resolvedPlanId];
+
     const now = Date.now();
-    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
-    const expiresAt = now + thirtyDaysMs;
+    const durationMs = selectedPlan.durationDays * 24 * 60 * 60 * 1000;
+    const expiresAt = now + durationMs;
     const orderRef = `GLX-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 
     res.json({
       status: "paid",
-      plan: "Galaxy 30-Day Pass",
-      priceIdr: 150000,
+      planId: resolvedPlanId,
+      plan: selectedPlan.label,
+      durationDays: selectedPlan.durationDays,
+      priceIdr: selectedPlan.priceIdr,
       languageCode,
       languageName,
-      paymentMethod: paymentMethod || "QRIS",
+      paymentMethod: paymentMethod || "Mayar",
       activatedAt: now,
       expiresAt,
       orderRef,

@@ -265,7 +265,11 @@ export function useGalaxyState() {
           activatedAt: now,
           expiresAt: now + 30 * 24 * 60 * 60 * 1000,
           orderRef: `GLX-DEMO-${activeLanguage.code.toUpperCase()}`,
-          paymentMethod: "QRIS",
+          paymentMethod: "Mayar",
+          planId: "30_days",
+          planLabel: "Berlangganan 30 Hari",
+          durationDays: 30,
+          priceIdr: 150000,
         });
       }
     },

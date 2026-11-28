@@ -455,7 +455,7 @@ export function BasicFoundationModal({
                 </p>
                 {isTrialSession && (
                   <p className="text-sm text-amber-700 font-semibold pt-1">
-                    Sesi 1x Free Trial kamu baru saja selesai. Upgrade ke Galaxy 30-Day Pass untuk melanjutkan semua unit!
+                    Sesi 1x Free Trial kamu baru saja selesai. Upgrade ke Galaxy Pass untuk melanjutkan semua unit!
                   </p>
                 )}
               </div>

@@ -140,6 +140,8 @@ export interface MistakeExplanation {
   encouragement: string;
 }
 
+export type SubscriptionPlanId = "30_days" | "90_days" | "180_days" | "365_days";
+
 export interface GalaxyPass {
   active: boolean;
   languageCode: string;
@@ -148,6 +150,10 @@ export interface GalaxyPass {
   expiresAt: number;
   orderRef: string;
   paymentMethod: string;
+  planId?: SubscriptionPlanId;
+  planLabel?: string;
+  durationDays?: number;
+  priceIdr?: number;
 }
 
 export interface LeaderboardEntry {

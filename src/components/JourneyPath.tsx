@@ -101,7 +101,7 @@ export function JourneyPath({
                 <span aria-hidden="true">·</span>
                 <span>
                   {hasActivePass
-                    ? "30-Day Pass Active"
+                    ? "Galaxy Pass Active"
                     : isTrialAvailable
                       ? "1 Free Trial Ready"
                       : "Trial Completed"}
@@ -178,7 +178,7 @@ export function JourneyPath({
                 onClick={onOpenPaywall}
                 className="px-4 py-2 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold border-b-2 border-sky-700 transition-all cursor-pointer whitespace-nowrap shrink-0"
               >
-                Unlock {language.name} · Rp150.000 / 30 Hari
+                Unlock {language.name} · Mulai Rp 150.000
               </button>
             )}
           </div>

@@ -361,8 +361,8 @@ export function TutorConversationView({
               Your Free Trial Has Ended
             </h3>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Unlock 30 days of unlimited voice conversations, natural phrasing corrections, and all{" "}
-              {language.name} units with the Galaxy 30-Day Pass.
+              Dapatkan akses penuh latihan bicara AI, koreksi natural, dan semua unit{" "}
+              {language.name} dengan paket berlangganan Galaxy Pass.
             </p>
           </div>
           <button
@@ -370,7 +370,7 @@ export function TutorConversationView({
             onClick={onOpenPaywall}
             className="px-7 py-3.5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white font-bold text-sm border-b-4 border-sky-700 active:translate-y-0.5 transition-all cursor-pointer"
           >
-            Unlock Galaxy 30-Day Pass · Rp150.000
+            Berlangganan Galaxy Pass · Mulai Rp 150.000
           </button>
         </div>
       ) : (

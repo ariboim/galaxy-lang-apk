@@ -293,7 +293,7 @@ export default function App() {
               {hasActivePass ? (
                 <>
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden md:inline">30-Day Pass</span>
+                  <span className="hidden md:inline">Galaxy Pass</span>
                   <span className="md:hidden">Active</span>
                 </>
               ) : isTrialAvailable ? (
@@ -346,7 +346,7 @@ export default function App() {
               <>
                 <div className="flex items-center gap-2 text-emerald-700 text-xs font-extrabold">
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>Galaxy 30-Day Pass Active</span>
+                  <span>{galaxyPass.planLabel || "Galaxy Pass"} Aktif</span>
                 </div>
                 <p className="text-xl font-extrabold text-slate-900 tabular-nums">
                   {formatCountdown(galaxyPass.expiresAt, now)}
@@ -368,18 +368,18 @@ export default function App() {
                   {isTrialAvailable ? "1x Free Trial Available" : "Free Trial Completed"}
                 </p>
                 <h3 className="text-base font-extrabold text-slate-900">
-                  Galaxy 30-Day Pass
+                  Galaxy Pass
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Unlimited {activeLanguage.name} native AI voice roleplay & mistake coaching for{" "}
-                  <span className="font-bold text-slate-900">Rp150.000 / 30 Hari</span>.
+                  Unlimited {activeLanguage.name} native AI voice roleplay &amp; mistake coaching mulai{" "}
+                  <span className="font-bold text-slate-900">Rp 150.000</span>.
                 </p>
                 <button
                   type="button"
                   onClick={() => setCheckoutOpen(true)}
                   className="w-full py-2.5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold border-b-4 border-sky-700 active:translate-y-0.5 transition-all cursor-pointer"
                 >
-                  {isTrialAvailable ? "See 30-Day Pass" : "Unlock Now · Rp150.000"}
+                  {isTrialAvailable ? "Lihat Paket Berlangganan" : "Berlangganan · Mulai Rp 150.000"}
                 </button>
               </>
             )}
