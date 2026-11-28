@@ -58,7 +58,17 @@ export default function App() {
     setDemoState,
   } = useGalaxyState();
 
-  const [activeTab, setActiveTab] = useState<AppTab>("journey");
+  const [activeTab, setActiveTab] = useState<AppTab>(() => {
+    try {
+      const param = new URLSearchParams(window.location.search).get("tab");
+      if (param === "journey" || param === "speak" || param === "leaderboard" || param === "languages") {
+        return param;
+      }
+    } catch {
+      // ignore URL errors
+    }
+    return "journey";
+  });
   const [languageModalOpen, setLanguageModalOpen] = useState(false);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [openedScheduleFromLangSwitch, setOpenedScheduleFromLangSwitch] = useState(false);
