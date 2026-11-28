@@ -20,7 +20,7 @@ import type {
   LanguageItem,
   MistakeExplanation,
 } from "../types";
-import { speakNativeText } from "../utils/speech";
+import { prefetchNativeAudio, speakNativeText, stopSpeaking } from "../utils/speech";
 import { KanjiWritingStudio } from "./KanjiWritingStudio";
 
 interface BasicFoundationModalProps {
@@ -116,6 +116,74 @@ export function BasicFoundationModal({
   const [loadingExplain, setLoadingExplain] = useState(false);
   const [explainError, setExplainError] = useState<string | null>(null);
   const [finished, setFinished] = useState(false);
+
+  // Audio pronunciation state
+  const [audioKey, setAudioKey] = useState<string | null>(null);
+  const [audioStatus, setAudioStatus] = useState<"idle" | "loading" | "playing">("idle");
+  const [audioError, setAudioError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pack) return;
+    if (stage === "letters" && pack.letters.length > 0) {
+      prefetchNativeAudio(
+        pack.letters.map((l) => ({
+          text: l.exampleWord || l.symbol,
+          speechLang: language.speechLang,
+        })),
+        3
+      );
+    } else if (stage === "words" && pack.words.length > 0) {
+      prefetchNativeAudio(
+        pack.words.map((w) => ({
+          text: w.word,
+          speechLang: language.speechLang,
+        })),
+        3
+      );
+    } else if (stage === "sentences" && pack.sentences.length > 0) {
+      prefetchNativeAudio(
+        pack.sentences.map((s) => ({
+          text: s.targetSentence,
+          speechLang: language.speechLang,
+        })),
+        2
+      );
+    }
+  }, [pack, stage, language.speechLang]);
+
+  const handlePronounce = (key: string, textToSpeak: string) => {
+    setAudioError(null);
+    setAudioKey(key);
+    speakNativeText(
+      textToSpeak,
+      language.speechLang,
+      () => {
+        setAudioKey(key);
+        setAudioStatus("playing");
+      },
+      () => {
+        setAudioStatus("idle");
+        setAudioKey(null);
+      },
+      {
+        onLoading: () => {
+          setAudioKey(key);
+          setAudioStatus("loading");
+        },
+        onError: (msg) => {
+          setAudioError(msg);
+          setAudioStatus("idle");
+          setAudioKey(null);
+        },
+      }
+    );
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -479,54 +547,101 @@ export function BasicFoundationModal({
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {pack.letters.map((item, i) => (
-                  <div
-                    key={i}
-                    className="p-4 rounded-2xl border-2 border-slate-200 bg-white flex items-start justify-between gap-3"
-                  >
-                    <div className="flex items-start gap-3 min-w-0">
-                      <div className="w-14 h-14 rounded-2xl bg-indigo-50 border border-indigo-200 flex items-center justify-center text-2xl font-extrabold text-indigo-700 shrink-0">
-                        {item.symbol}
-                      </div>
-                      <div className="space-y-1 min-w-0">
-                        <p className="text-sm font-extrabold text-slate-900">{item.name}</p>
-                        <p className="text-xs text-slate-700 leading-relaxed">
-                          {item.readingGuide}
-                        </p>
-                        <p className="text-xs text-indigo-700 font-semibold">
-                          Contoh: {item.exampleWord} ({item.exampleReading}) = {item.exampleMeaningId}
-                        </p>
-                      </div>
-                    </div>
+              {audioError && (
+                <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-medium text-amber-800">
+                  {audioError}
+                </div>
+              )}
 
-                    <button
-                      type="button"
-                      onClick={() => speakNativeText(item.exampleWord, language.speechLang)}
-                      aria-label={`Dengar contoh ${item.exampleWord}`}
-                      className="min-h-[40px] min-w-[40px] rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-600 flex items-center justify-center shrink-0 cursor-pointer"
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {pack.letters.map((item, i) => {
+                  const btnKey = `letter-${i}`;
+                  const isLoading = audioKey === btnKey && audioStatus === "loading";
+                  const isPlaying = audioKey === btnKey && audioStatus === "playing";
+                  const speakTarget = item.exampleWord || item.symbol;
+
+                  return (
+                    <div
+                      key={i}
+                      className="p-4 rounded-2xl border-2 border-slate-200 bg-white flex flex-col justify-between gap-3"
                     >
-                      <Volume2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="w-14 h-14 rounded-2xl bg-indigo-50 border border-indigo-200 flex items-center justify-center text-2xl font-extrabold text-indigo-700 shrink-0">
+                          {item.symbol}
+                        </div>
+                        <div className="space-y-1 min-w-0">
+                          <p className="text-sm font-extrabold text-slate-900">{item.name}</p>
+                          <p className="text-xs text-slate-700 leading-relaxed">
+                            {item.readingGuide}
+                          </p>
+                          <p className="text-xs text-indigo-700 font-semibold">
+                            Contoh: {item.exampleWord} ({item.exampleReading}) = {item.exampleMeaningId}
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handlePronounce(btnKey, speakTarget)}
+                        aria-label={`Cara pengucapan ${speakTarget}`}
+                        className={`w-full min-h-[44px] px-4 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                          isPlaying
+                            ? "bg-sky-500 border-sky-600 text-white"
+                            : isLoading
+                              ? "bg-sky-100 border-sky-300 text-sky-800"
+                              : "bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700"
+                        }`}
+                      >
+                        {isLoading ? (
+                          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                        ) : (
+                          <Volume2 className="w-4 h-4 shrink-0" />
+                        )}
+                        <span>
+                          {isLoading
+                            ? "Memuat suara..."
+                            : isPlaying
+                              ? "Memutar pelafalan..."
+                              : `Cara Pengucapan (${item.exampleWord})`}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
 
               {letterQuiz && (
                 <div className="p-4 sm:p-5 rounded-3xl border border-slate-200 bg-slate-50/70 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-sm font-extrabold text-slate-900">
                       Cek Pemahaman: Bagaimana cara membaca huruf "{letterQuiz.target.symbol}"?
                     </p>
                     <button
                       type="button"
                       onClick={() =>
-                        speakNativeText(letterQuiz.target.exampleWord, language.speechLang)
+                        handlePronounce(
+                          "letter-quiz",
+                          letterQuiz.target.exampleWord || letterQuiz.target.symbol
+                        )
                       }
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-sky-700 cursor-pointer shrink-0"
+                      className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-bold cursor-pointer shrink-0 transition-colors ${
+                        audioKey === "letter-quiz" && audioStatus === "playing"
+                          ? "bg-sky-500 border-sky-600 text-white"
+                          : "bg-white hover:bg-sky-50 border-sky-200 text-sky-700"
+                      }`}
                     >
-                      <Volume2 className="w-3.5 h-3.5" />
-                      <span>Dengar</span>
+                      {audioKey === "letter-quiz" && audioStatus === "loading" ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {audioKey === "letter-quiz" && audioStatus === "loading"
+                          ? "Memuat..."
+                          : audioKey === "letter-quiz" && audioStatus === "playing"
+                            ? "Memutar..."
+                            : "Cara Pengucapan"}
+                      </span>
                     </button>
                   </div>
 
@@ -562,52 +677,95 @@ export function BasicFoundationModal({
                   <span>Pengenalan Kata Dasar + Cara Baca</span>
                 </div>
                 <p className="text-sm text-slate-700">
-                  Ketuk ikon speaker di setiap kata untuk mendengar pelafalan aslinya, lalu hafalkan artinya sebelum menyusun kalimat.
+                  Ketuk tombol &quot;Cara Pengucapan&quot; di setiap kata untuk mendengar pelafalan aslinya, lalu hafalkan artinya sebelum menyusun kalimat.
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {pack.words.map((w, i) => (
-                  <div
-                    key={i}
-                    className="p-4 rounded-2xl border-2 border-slate-200 bg-white flex items-start justify-between gap-3"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <p className="text-lg font-extrabold text-slate-900">{w.word}</p>
-                      <p className="text-xs font-bold text-indigo-600">
-                        Cara baca: {w.readingGuide}
-                      </p>
-                      <p className="text-sm font-bold text-emerald-700">
-                        Arti: {w.meaningId}
-                      </p>
-                      <p className="text-xs text-slate-500 leading-relaxed">{w.usageTipId}</p>
-                    </div>
+              {audioError && (
+                <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-medium text-amber-800">
+                  {audioError}
+                </div>
+              )}
 
-                    <button
-                      type="button"
-                      onClick={() => speakNativeText(w.word, language.speechLang)}
-                      aria-label={`Dengar kata ${w.word}`}
-                      className="min-h-[42px] min-w-[42px] rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-600 flex items-center justify-center shrink-0 cursor-pointer"
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {pack.words.map((w, i) => {
+                  const btnKey = `word-${i}`;
+                  const isLoading = audioKey === btnKey && audioStatus === "loading";
+                  const isPlaying = audioKey === btnKey && audioStatus === "playing";
+
+                  return (
+                    <div
+                      key={i}
+                      className="p-4 rounded-2xl border-2 border-slate-200 bg-white flex flex-col justify-between gap-3"
                     >
-                      <Volume2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
+                      <div className="space-y-1 min-w-0">
+                        <p className="text-lg font-extrabold text-slate-900">{w.word}</p>
+                        <p className="text-xs font-bold text-indigo-600">
+                          Cara baca: {w.readingGuide}
+                        </p>
+                        <p className="text-sm font-bold text-emerald-700">
+                          Arti: {w.meaningId}
+                        </p>
+                        <p className="text-xs text-slate-500 leading-relaxed">{w.usageTipId}</p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handlePronounce(btnKey, w.word)}
+                        aria-label={`Cara pengucapan ${w.word}`}
+                        className={`w-full min-h-[44px] px-4 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                          isPlaying
+                            ? "bg-sky-500 border-sky-600 text-white"
+                            : isLoading
+                              ? "bg-sky-100 border-sky-300 text-sky-800"
+                              : "bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700"
+                        }`}
+                      >
+                        {isLoading ? (
+                          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                        ) : (
+                          <Volume2 className="w-4 h-4 shrink-0" />
+                        )}
+                        <span>
+                          {isLoading
+                            ? "Memuat suara..."
+                            : isPlaying
+                              ? "Memutar pelafalan..."
+                              : "Cara Pengucapan"}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
 
               {wordQuiz && (
                 <div className="p-4 sm:p-5 rounded-3xl border border-slate-200 bg-slate-50/70 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-sm font-extrabold text-slate-900">
                       Cek Cepat: Apa arti kata "{wordQuiz.target.word}" ({wordQuiz.target.readingGuide})?
                     </p>
                     <button
                       type="button"
-                      onClick={() => speakNativeText(wordQuiz.target.word, language.speechLang)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-sky-700 cursor-pointer shrink-0"
+                      onClick={() => handlePronounce("word-quiz", wordQuiz.target.word)}
+                      className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-bold cursor-pointer shrink-0 transition-colors ${
+                        audioKey === "word-quiz" && audioStatus === "playing"
+                          ? "bg-sky-500 border-sky-600 text-white"
+                          : "bg-white hover:bg-sky-50 border-sky-200 text-sky-700"
+                      }`}
                     >
-                      <Volume2 className="w-3.5 h-3.5" />
-                      <span>Dengar</span>
+                      {audioKey === "word-quiz" && audioStatus === "loading" ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {audioKey === "word-quiz" && audioStatus === "loading"
+                          ? "Memuat..."
+                          : audioKey === "word-quiz" && audioStatus === "playing"
+                            ? "Memutar..."
+                            : "Cara Pengucapan"}
+                      </span>
                     </button>
                   </div>
 
@@ -637,21 +795,41 @@ export function BasicFoundationModal({
             </div>
           ) : pack && stage === "sentences" && currentSentence ? (
             <div className="space-y-5 pb-6">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-bold text-indigo-600">
                   Latihan Kalimat {sentenceIdx + 1} dari {pack.sentences.length}
                 </p>
                 <button
                   type="button"
                   onClick={() =>
-                    speakNativeText(currentSentence.targetSentence, language.speechLang)
+                    handlePronounce(`sentence-${sentenceIdx}`, currentSentence.targetSentence)
                   }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-xs font-bold cursor-pointer"
+                  className={`inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-2xl border text-xs font-bold cursor-pointer transition-colors ${
+                    audioKey === `sentence-${sentenceIdx}` && audioStatus === "playing"
+                      ? "bg-sky-500 border-sky-600 text-white"
+                      : "bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700"
+                  }`}
                 >
-                  <Volume2 className="w-4 h-4" />
-                  <span>Dengar Kalimat Utuh</span>
+                  {audioKey === `sentence-${sentenceIdx}` && audioStatus === "loading" ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Volume2 className="w-4 h-4" />
+                  )}
+                  <span>
+                    {audioKey === `sentence-${sentenceIdx}` && audioStatus === "loading"
+                      ? "Memuat suara..."
+                      : audioKey === `sentence-${sentenceIdx}` && audioStatus === "playing"
+                        ? "Memutar kalimat..."
+                        : "Cara Pengucapan Kalimat"}
+                  </span>
                 </button>
               </div>
+
+              {audioError && (
+                <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-medium text-amber-800">
+                  {audioError}
+                </div>
+              )}
 
               {/* Arti Per Kalimat */}
               <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 space-y-1">
@@ -667,27 +845,38 @@ export function BasicFoundationModal({
               {/* Translate Per Kata */}
               <div className="space-y-2">
                 <p className="text-xs font-bold text-slate-600">
-                  Translate Per Kata (ketuk kata untuk dengar pelafalan):
+                  Translate Per Kata (ketuk kata untuk cara pengucapan):
                 </p>
                 <div className="flex flex-wrap gap-2">
                   {currentSentence.wordBreakdown
                     .filter((wb) => wb.meaningId)
-                    .map((wb, i) => (
-                      <button
-                        key={i}
-                        type="button"
-                        onClick={() => speakNativeText(wb.token, language.speechLang)}
-                        className="px-3.5 py-2.5 rounded-2xl border border-slate-200 bg-white hover:border-sky-300 hover:bg-sky-50/50 text-left transition-colors cursor-pointer"
-                      >
-                        <p className="text-sm font-extrabold text-slate-900">{wb.token}</p>
-                        {wb.reading && (
-                          <p className="text-[11px] font-semibold text-indigo-600">
-                            {wb.reading}
-                          </p>
-                        )}
-                        <p className="text-xs text-slate-600 mt-0.5">{wb.meaningId}</p>
-                      </button>
-                    ))}
+                    .map((wb, i) => {
+                      const chipKey = `token-${sentenceIdx}-${i}`;
+                      const isChipPlaying = audioKey === chipKey && audioStatus === "playing";
+                      return (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => handlePronounce(chipKey, wb.token)}
+                          className={`px-3.5 py-2.5 rounded-2xl border text-left transition-colors cursor-pointer ${
+                            isChipPlaying
+                              ? "border-sky-500 bg-sky-50"
+                              : "border-slate-200 bg-white hover:border-sky-300 hover:bg-sky-50/50"
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-sm font-extrabold text-slate-900">{wb.token}</p>
+                            <Volume2 className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                          </div>
+                          {wb.reading && (
+                            <p className="text-[11px] font-semibold text-indigo-600">
+                              {wb.reading}
+                            </p>
+                          )}
+                          <p className="text-xs text-slate-600 mt-0.5">{wb.meaningId}</p>
+                        </button>
+                      );
+                    })}
                 </div>
               </div>
 

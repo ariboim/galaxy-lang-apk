@@ -1,7 +1,7 @@
-import { useState } from "react";
-import { Headphones, Volume2, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Headphones, Loader2, Volume2, X } from "lucide-react";
 import type { LanguageItem } from "../types";
-import { speakNativeText } from "../utils/speech";
+import { prefetchNativeAudio, speakNativeText } from "../utils/speech";
 
 interface HeadsetTipCardProps {
   language: LanguageItem;
@@ -9,14 +9,27 @@ interface HeadsetTipCardProps {
 }
 
 export function HeadsetTipCard({ language, onDismiss }: HeadsetTipCardProps) {
-  const [testingAudio, setTestingAudio] = useState(false);
+  const [audioStatus, setAudioStatus] = useState<"idle" | "loading" | "playing">("idle");
+  const [audioError, setAudioError] = useState<string | null>(null);
+
+  useEffect(() => {
+    prefetchNativeAudio([{ text: language.greeting, speechLang: language.speechLang }], 1);
+  }, [language.greeting, language.speechLang]);
 
   const handleTestAudio = () => {
+    setAudioError(null);
     speakNativeText(
       language.greeting,
       language.speechLang,
-      () => setTestingAudio(true),
-      () => setTestingAudio(false)
+      () => setAudioStatus("playing"),
+      () => setAudioStatus("idle"),
+      {
+        onLoading: () => setAudioStatus("loading"),
+        onError: (msg) => {
+          setAudioError(msg);
+          setAudioStatus("idle");
+        },
+      }
     );
   };
 
@@ -54,18 +67,36 @@ export function HeadsetTipCard({ language, onDismiss }: HeadsetTipCardProps) {
             Kami rekomendasikan memakai headset selama sesi belajar agar lebih fokus dan lebih jelas menangkap intonasi serta cara pengucapan kata dan kalimat.
           </p>
 
+          {audioError && (
+            <p className="text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+              {audioError}
+            </p>
+          )}
+
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="button"
               onClick={handleTestAudio}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold border transition-colors cursor-pointer ${
-                testingAudio
+              className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-2xl text-xs font-bold border transition-colors cursor-pointer ${
+                audioStatus === "playing"
                   ? "bg-sky-500 text-white border-sky-600"
-                  : "bg-white text-sky-700 border-sky-200 hover:bg-sky-50"
+                  : audioStatus === "loading"
+                    ? "bg-sky-100 text-sky-800 border-sky-300"
+                    : "bg-white text-sky-700 border-sky-200 hover:bg-sky-50"
               }`}
             >
-              <Volume2 className="w-4 h-4 shrink-0" />
-              <span>{testingAudio ? "Memutar Suara..." : `Tes Suara (${language.name})`}</span>
+              {audioStatus === "loading" ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <Volume2 className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {audioStatus === "loading"
+                  ? "Memuat Suara..."
+                  : audioStatus === "playing"
+                    ? "Memutar Suara..."
+                    : `Tes Suara (${language.name})`}
+              </span>
             </button>
 
             <button

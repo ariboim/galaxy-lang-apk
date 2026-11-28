@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Eraser, Eye, EyeOff, Play, RotateCcw, Volume2 } from "lucide-react";
+import { Eraser, Eye, EyeOff, Loader2, Play, RotateCcw, Volume2 } from "lucide-react";
 import type { BasicKanjiItem, LanguageItem } from "../types";
 import { speakNativeText } from "../utils/speech";
 
@@ -14,6 +14,7 @@ export function KanjiWritingStudio({ items, language }: KanjiWritingStudioProps)
   const [isPlayingAnim, setIsPlayingAnim] = useState(false);
   const [showTraceGuide, setShowTraceGuide] = useState(true);
   const [hasDrawn, setHasDrawn] = useState(false);
+  const [audioStatus, setAudioStatus] = useState<"idle" | "loading" | "playing">("idle");
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
@@ -195,11 +196,36 @@ export function KanjiWritingStudio({ items, language }: KanjiWritingStudioProps)
 
           <button
             type="button"
-            onClick={() => speakNativeText(item.exampleWord, language.speechLang)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-xs font-bold shrink-0 self-start sm:self-center cursor-pointer"
+            onClick={() =>
+              speakNativeText(
+                item.exampleWord,
+                language.speechLang,
+                () => setAudioStatus("playing"),
+                () => setAudioStatus("idle"),
+                {
+                  onLoading: () => setAudioStatus("loading"),
+                  onError: () => setAudioStatus("idle"),
+                }
+              )
+            }
+            className={`inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-2xl border text-xs font-bold shrink-0 self-start sm:self-center cursor-pointer transition-colors ${
+              audioStatus === "playing"
+                ? "bg-sky-500 border-sky-600 text-white"
+                : "bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700"
+            }`}
           >
-            <Volume2 className="w-4 h-4" />
-            <span>Dengar: {item.exampleWord}</span>
+            {audioStatus === "loading" ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Volume2 className="w-4 h-4" />
+            )}
+            <span>
+              {audioStatus === "loading"
+                ? "Memuat suara..."
+                : audioStatus === "playing"
+                  ? "Memutar..."
+                  : `Cara Pengucapan (${item.exampleWord})`}
+            </span>
           </button>
         </div>
 

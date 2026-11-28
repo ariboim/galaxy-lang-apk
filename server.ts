@@ -588,6 +588,161 @@ Include:
     });
   });
 
+  const ttsAudioCache = new Map<string, Buffer>();
+  const ttsInFlight = new Map<string, Promise<Buffer>>();
+
+  async function synthesizeTtsWav(rawText: string, speechLang: string): Promise<Buffer> {
+    const cleanText = rawText.trim().slice(0, 500);
+    const cacheKey = `${speechLang}::${cleanText}`;
+    const cached = ttsAudioCache.get(cacheKey);
+    if (cached) return cached;
+
+    const existing = ttsInFlight.get(cacheKey);
+    if (existing) return existing;
+
+    const promise = (async () => {
+      if (!process.env.GEMINI_API_KEY) {
+        throw new Error("GEMINI_API_KEY is not configured on the server.");
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey: process.env.GEMINI_API_KEY,
+        apiVersion: "v1beta",
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
+        },
+      });
+
+      const styleHint = speechLang
+        ? `Natural native speaker of language ${speechLang}, pronouncing clearly and slightly slowly for a language learner.`
+        : "Natural native speaker pronouncing clearly and slightly slowly for a language learner.";
+
+      let interaction;
+      let lastErr: unknown;
+      for (const delayMs of [0, 500]) {
+        if (delayMs > 0) await sleep(delayMs);
+        try {
+          interaction = await ai.interactions.create({
+            model: "gemini-3.8-flash-lite-tts",
+            input: [
+              {
+                type: "text",
+                text: cleanText,
+                annotations: [
+                  {
+                    type: "speech_metadata",
+                    style: styleHint,
+                  },
+                ],
+              },
+            ],
+            response_format: { type: "audio" },
+            generation_config: {
+              speech_config: [
+                {
+                  language: speechLang || "en-US",
+                  voice: "Kore",
+                },
+              ],
+            },
+          });
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (!isTransientOverload(err)) {
+            throw err;
+          }
+        }
+      }
+
+      if (!interaction) {
+        throw lastErr || new Error("TTS generation failed.");
+      }
+
+      const base64Audio = interaction.output_audio?.data;
+      if (!base64Audio) {
+        throw new Error("No audio returned by TTS model.");
+      }
+
+      const wavBuffer = Buffer.from(base64Audio, "base64");
+      if (ttsAudioCache.size >= 250) {
+        const oldestKey = ttsAudioCache.keys().next().value;
+        if (oldestKey) ttsAudioCache.delete(oldestKey);
+      }
+      ttsAudioCache.set(cacheKey, wavBuffer);
+      return wavBuffer;
+    })();
+
+    ttsInFlight.set(cacheKey, promise);
+    try {
+      return await promise;
+    } finally {
+      ttsInFlight.delete(cacheKey);
+    }
+  }
+
+  function sendWavWithRange(req: express.Request, res: express.Response, wavBuffer: Buffer) {
+    const range = req.headers.range;
+    res.setHeader("Content-Type", "audio/wav");
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+
+    if (range) {
+      const match = /bytes=(\d*)-(\d*)/.exec(range);
+      const start = match && match[1] ? Number(match[1]) : 0;
+      const end =
+        match && match[2]
+          ? Math.min(Number(match[2]), wavBuffer.length - 1)
+          : wavBuffer.length - 1;
+      if (start >= 0 && start <= end && end < wavBuffer.length) {
+        res.status(206);
+        res.setHeader("Content-Range", `bytes ${start}-${end}/${wavBuffer.length}`);
+        res.setHeader("Content-Length", String(end - start + 1));
+        res.send(wavBuffer.subarray(start, end + 1));
+        return;
+      }
+    }
+
+    res.setHeader("Content-Length", String(wavBuffer.length));
+    res.send(wavBuffer);
+  }
+
+  app.get("/api/tts", async (req, res) => {
+    try {
+      const rawText = typeof req.query.text === "string" ? req.query.text.trim() : "";
+      const speechLang =
+        typeof req.query.speechLang === "string" ? req.query.speechLang.trim() : "";
+      if (!rawText) {
+        res.status(400).json({ error: "text is required." });
+        return;
+      }
+      const wavBuffer = await synthesizeTtsWav(rawText, speechLang);
+      sendWavWithRange(req, res, wavBuffer);
+    } catch (error) {
+      const { status, message } = parseFriendlyApiError(error);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.post("/api/tts", async (req, res) => {
+    try {
+      const rawText = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+      const speechLang =
+        typeof req.body?.speechLang === "string" ? req.body.speechLang.trim() : "";
+      if (!rawText) {
+        res.status(400).json({ error: "text is required." });
+        return;
+      }
+      const wavBuffer = await synthesizeTtsWav(rawText, speechLang);
+      sendWavWithRange(req, res, wavBuffer);
+    } catch (error) {
+      const { status, message } = parseFriendlyApiError(error);
+      res.status(status).json({ error: message });
+    }
+  });
+
   app.get("/assets/aistudio/logogalaxy_d6c403e6", (_req, res, next) => {
     const logoPath = path.resolve(__dirname, "public/assets/aistudio/logogalaxy_d6c403e6");
     if (fs.existsSync(logoPath)) {
