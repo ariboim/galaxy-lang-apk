@@ -17,7 +17,6 @@ import { JOURNEY_UNITS } from "../data/languages";
 import type { DifficultyLevel, JourneyNode, LanguageItem, StudySchedule } from "../types";
 import { formatStudyDaysSummary } from "../utils/alarm";
 import { speakNativeText } from "../utils/speech";
-import { PWAInstallButton } from "./PWAInstallButton";
 
 interface JourneyPathProps {
   language: LanguageItem;
@@ -335,10 +334,6 @@ export function JourneyPath({
           </section>
           );
         })}
-      </div>
-
-      <div className="lg:hidden">
-        <PWAInstallButton />
       </div>
     </div>
   );

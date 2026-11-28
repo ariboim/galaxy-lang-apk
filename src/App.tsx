@@ -299,6 +299,7 @@ export default function App() {
                 </>
               )}
             </button>
+            <PWAInstallButton variant="header" />
           </div>
         </div>
       </header>
@@ -407,11 +408,12 @@ export default function App() {
             </button>
           </div>
 
-          <PWAInstallButton compact />
+          <PWAInstallButton variant="sidebar" />
         </aside>
 
         {/* Center Interactive Stage */}
-        <main className="lg:col-span-6 space-y-6 min-w-0">
+        <main className="lg:col-span-6 space-y-4 sm:space-y-6 min-w-0">
+          <PWAInstallButton variant="banner" />
           {activeReminderTime && (
             <StudyReminderBanner
               language={activeLanguage}

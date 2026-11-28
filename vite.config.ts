@@ -12,6 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        manifestFilename: 'manifest.json',
         includeAssets: [
           'favicon.ico',
           'favicon.png',
@@ -22,10 +23,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Galaxy — AI Language Tutor',
+          name: 'Galaxy - AI Language Tutor Partner',
           short_name: 'Galaxy',
           description:
-            'Learn 40+ languages through gamified paths, interactive speaking roleplay, and a realistic native AI tutor.',
+            'AI language tutor partner — learn 40+ languages through gamified paths and realistic native conversations.',
           theme_color: '#ffffff',
           background_color: '#ffffff',
           display: 'standalone',
