@@ -1,8 +1,7 @@
 import { CheckCircle2, Download } from "lucide-react";
 import { usePWAInstall } from "../hooks/usePWAInstall";
 
-const APK_DOWNLOAD_URL =
-  "https://drive.google.com/file/d/1A4AfJJKVQAVCKudOmop3tx0SG5lA1ibE/view?usp=drivesdk";
+const APK_DOWNLOAD_URL = "https://galaxy-lang-apk.bca-ccpl.workers.dev/";
 
 interface PWAInstallButtonProps {
   variant?: "header" | "banner" | "sidebar";
