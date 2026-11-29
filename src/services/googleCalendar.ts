@@ -1,19 +1,14 @@
-import { getApps, initializeApp } from "firebase/app";
 import {
-  getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   type User,
 } from "firebase/auth";
-import firebaseConfig from "../../firebase-applet-config.json";
+import { auth } from "../lib/firebase";
 import type { LanguageItem, StudySchedule } from "../types";
 import { getNextSessionDate, STUDY_DAYS_ID } from "../utils/alarm";
 
 export const SCOPES = ["https://www.googleapis.com/auth/calendar.events"];
-
-const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
-const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
 SCOPES.forEach((scope) => provider.addScope(scope));

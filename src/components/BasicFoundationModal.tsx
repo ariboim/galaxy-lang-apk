@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -28,7 +28,12 @@ interface BasicFoundationModalProps {
   language: LanguageItem;
   isTrialSession: boolean;
   onClose: () => void;
-  onComplete: (nodeId: string, xpEarned: number) => void;
+  onComplete: (
+    nodeId: string,
+    xpEarned: number,
+    practiceMinutes?: number,
+    score?: number
+  ) => void;
 }
 
 type Stage = "letters" | "words" | "kanji" | "sentences";
@@ -99,6 +104,7 @@ export function BasicFoundationModal({
           : "letters";
 
   const [stage, setStage] = useState<Stage>(initialStage);
+  const startedAtRef = useRef(Date.now());
   const [pack, setPack] = useState<BasicFoundationPack | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -529,7 +535,13 @@ export function BasicFoundationModal({
               </div>
               <button
                 type="button"
-                onClick={() => onComplete(node.id, node.xpReward)}
+                onClick={() => {
+                  const elapsedMinutes = Math.max(
+                    2,
+                    Math.round((Date.now() - startedAtRef.current) / 60000)
+                  );
+                  onComplete(node.id, node.xpReward, elapsedMinutes, 100);
+                }}
                 className="w-full max-w-xs mx-auto h-12 rounded-2xl bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-sm border-b-4 border-indigo-700 cursor-pointer"
               >
                 Claim +{node.xpReward} XP

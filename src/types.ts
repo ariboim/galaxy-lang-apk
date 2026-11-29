@@ -1,6 +1,6 @@
 export type DifficultyLevel = "beginner" | "intermediate" | "advanced";
 
-export type AppTab = "journey" | "speak" | "leaderboard" | "languages";
+export type AppTab = "journey" | "speak" | "leaderboard" | "languages" | "dashboard";
 
 export interface LanguageItem {
   code: string;
@@ -181,3 +181,46 @@ export interface StudySchedule {
 }
 
 export type DemoModeState = "trial_available" | "trial_expired" | "active_pass";
+
+export type SubscriptionTier = "Free" | "Pro" | "Premium";
+
+export interface UserProfileDoc {
+  uid: string;
+  fullName: string;
+  email: string;
+  subscriptionTier: SubscriptionTier;
+  subscriptionPlanLabel?: string;
+  subscriptionExpiresAt?: number;
+  activeLanguageCode: string;
+  activeLanguageName: string;
+  languageLevel: DifficultyLevel;
+  modulesCompleted: number;
+  totalModules: number;
+  progressPercentage: number;
+  totalPracticeMinutes: number;
+  lastScore: number;
+  xp: number;
+  streak: number;
+  welcomeEmailSent: boolean;
+}
+
+export interface LanguageProgressDoc {
+  userId: string;
+  languageCode: string;
+  languageName: string;
+  languageLevel: DifficultyLevel;
+  completedNodeIds: string[];
+  modulesCompleted: number;
+  totalModules: number;
+  progressPercentage: number;
+  practiceMinutes: number;
+  lastScore: number;
+}
+
+export interface WelcomeEmailResult {
+  sent: boolean;
+  configured: boolean;
+  subject: string;
+  message: string;
+}
+

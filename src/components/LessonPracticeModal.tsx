@@ -32,7 +32,12 @@ interface LessonPracticeModalProps {
   level: DifficultyLevel;
   isTrialSession: boolean;
   onClose: () => void;
-  onComplete: (nodeId: string, xpEarned: number) => void;
+  onComplete: (
+    nodeId: string,
+    xpEarned: number,
+    practiceMinutes?: number,
+    score?: number
+  ) => void;
 }
 
 function shuffleWords(words: string[]): string[] {
@@ -81,6 +86,8 @@ export function LessonPracticeModal({
   const [explainError, setExplainError] = useState<string | null>(null);
   const [showBreakdown, setShowBreakdown] = useState(false);
   const [finished, setFinished] = useState(false);
+  const [mistakeCount, setMistakeCount] = useState(0);
+  const startedAtRef = useRef(Date.now());
 
   const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
 
@@ -181,6 +188,7 @@ export function LessonPracticeModal({
       speakNativeText(currentExercise.targetSentence, language.speechLang);
     } else {
       setCheckResult("wrong");
+      setMistakeCount((c) => c + 1);
     }
   };
 
@@ -362,7 +370,14 @@ export function LessonPracticeModal({
 
               <button
                 type="button"
-                onClick={() => onComplete(node.id, node.xpReward)}
+                onClick={() => {
+                  const elapsedMinutes = Math.max(
+                    2,
+                    Math.round((Date.now() - startedAtRef.current) / 60000)
+                  );
+                  const computedScore = Math.max(60, 100 - mistakeCount * 10);
+                  onComplete(node.id, node.xpReward, elapsedMinutes, computedScore);
+                }}
                 className="w-full max-w-xs mx-auto h-12 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white font-bold text-sm border-b-4 border-sky-700 active:translate-y-0.5 transition-all cursor-pointer"
               >
                 Claim +{node.xpReward} XP

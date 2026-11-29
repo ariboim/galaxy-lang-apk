@@ -5,6 +5,26 @@ import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI, Type } from "@google/genai";
+import { getApp, getApps, initializeApp } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
+import firebaseConfig from "./firebase-applet-config.json" with { type: "json" };
+
+const firebaseAdminApp =
+  getApps().length > 0
+    ? getApp()
+    : initializeApp({
+        projectId: firebaseConfig.projectId,
+      });
+const firebaseAdminAuth = getAuth(firebaseAdminApp);
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -141,6 +161,130 @@ async function startServer() {
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, service: "galaxy-tutor" });
+  });
+
+  app.post("/api/auth/welcome-email", async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ error: "Unauthorized: Missing Bearer token." });
+        return;
+      }
+
+      const idToken = authHeader.slice("Bearer ".length).trim();
+      if (!idToken) {
+        res.status(401).json({ error: "Unauthorized: Invalid token." });
+        return;
+      }
+
+      const decoded = await firebaseAdminAuth.verifyIdToken(idToken);
+      const email = decoded.email;
+      if (!email) {
+        res.status(400).json({ error: "Account email is unavailable." });
+        return;
+      }
+
+      const rawName =
+        typeof req.body?.fullName === "string" && req.body.fullName.trim().length >= 2
+          ? req.body.fullName.trim().slice(0, 100)
+          : typeof decoded.name === "string" && decoded.name.trim().length >= 2
+            ? decoded.name.trim().slice(0, 100)
+            : email.split("@")[0] || "Pembelajar Galaxy";
+
+      const safeName = escapeHtml(rawName);
+      const safeEmail = escapeHtml(email);
+      const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";
+      const baseUrl = (process.env.APP_URL || originHeader || "https://galaxy-tutor.app").replace(/\/$/, "");
+      const loginUrl = `${baseUrl}/?tab=dashboard`;
+      const subject = "Registrasi Sukses";
+
+      const htmlBody = `
+        <div style="font-family:'Plus Jakarta Sans',Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#f8fbff;color:#0f172a;">
+          <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:20px;padding:28px;">
+            <p style="margin:0 0 8px;font-size:13px;font-weight:700;color:#0284c7;">GALAXY · AI LANGUAGE TUTOR PARTNER</p>
+            <h1 style="margin:0 0 12px;font-size:22px;line-height:1.3;color:#0f172a;">Registrasi Sukses, ${safeName}!</h1>
+            <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#334155;">
+              Selamat datang di <strong>Galaxy</strong>. Akun Anda telah berhasil didaftarkan menggunakan email <strong>${safeEmail}</strong>.
+            </p>
+            <div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:14px;padding:16px;margin-bottom:20px;">
+              <p style="margin:0 0 8px;font-size:14px;font-weight:700;color:#0369a1;">Manfaat Belajar Bersama Galaxy:</p>
+              <ul style="margin:0;padding-left:18px;font-size:14px;line-height:1.6;color:#1e293b;">
+                <li>Latihan percakapan 24/7 dengan AI Tutor bergaya penutur asli di 44 bahasa.</li>
+                <li>Panduan huruf, cara baca, goresan karakter, dan tombol audio <em>Cara Pengucapan</em>.</li>
+                <li>Dashboard personal untuk memantau progres modul, jam latihan, dan skor Anda.</li>
+              </ul>
+            </div>
+            <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#475569;">
+              Masuk ke dashboard Anda kapan saja menggunakan email dan kata sandi yang baru saja Anda buat:
+            </p>
+            <a href="${escapeHtml(loginUrl)}" style="display:inline-block;background:#0ea5e9;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 22px;border-radius:12px;">
+              Masuk ke Galaxy Sekarang
+            </a>
+          </div>
+        </div>
+      `;
+
+      const textBody = [
+        `Registrasi Sukses, ${rawName}!`,
+        "",
+        `Selamat datang di Galaxy (AI Language Tutor Partner). Akun Anda (${email}) telah terdaftar.`,
+        "Manfaat Galaxy: AI Tutor 24/7 di 44 bahasa, panduan huruf & cara pengucapan native, serta dashboard progres belajar personal.",
+        "",
+        `Masuk ke Galaxy menggunakan email dan kata sandi Anda di: ${loginUrl}`,
+      ].join("\n");
+
+      const resendKey = process.env.RESEND_API_KEY?.trim();
+      if (!resendKey) {
+        res.json({
+          sent: false,
+          configured: false,
+          subject,
+          message:
+            "Email verifikasi Firebase telah dikirim. Tambahkan RESEND_API_KEY di Secrets untuk mengirim email sambutan kustom otomatis.",
+        });
+        return;
+      }
+
+      const fromAddress =
+        process.env.RESEND_FROM_EMAIL?.trim() || "Galaxy <onboarding@resend.dev>";
+
+      const resendRes = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: [email],
+          subject,
+          html: htmlBody,
+          text: textBody,
+        }),
+      });
+
+      if (!resendRes.ok) {
+        const errPayload = await resendRes.json().catch(() => ({}));
+        console.error("Resend email error:", errPayload);
+        res.status(502).json({
+          sent: false,
+          configured: true,
+          subject,
+          message: "Gagal mengirim email sambutan melalui provider email.",
+        });
+        return;
+      }
+
+      res.json({
+        sent: true,
+        configured: true,
+        subject,
+        message: `Email sambutan "${subject}" telah dikirim ke ${email}.`,
+      });
+    } catch (error) {
+      console.error("Welcome email endpoint error:", error);
+      res.status(401).json({ error: "Unauthorized or invalid welcome email request." });
+    }
   });
 
   app.post("/api/tutor/scenario-start", async (req, res) => {

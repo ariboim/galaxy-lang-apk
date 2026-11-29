@@ -19,6 +19,8 @@ const STORAGE_KEYS = {
   LANGUAGE_CODE: "galaxy_language_code",
   LEVEL: "galaxy_level",
   STUDY_SCHEDULES: "galaxy_study_schedules",
+  PRACTICE_MINUTES: "galaxy_practice_minutes",
+  LAST_SCORES: "galaxy_last_scores",
 };
 
 function readBool(key: string, fallback: boolean): boolean {
@@ -90,6 +92,14 @@ export function useGalaxyState() {
 
   const [studySchedules, setStudySchedules] = useState<Record<string, StudySchedule>>(() =>
     readJson<Record<string, StudySchedule>>(STORAGE_KEYS.STUDY_SCHEDULES, {})
+  );
+
+  const [practiceMinutesByLang, setPracticeMinutesByLang] = useState<Record<string, number>>(() =>
+    readJson<Record<string, number>>(STORAGE_KEYS.PRACTICE_MINUTES, {})
+  );
+
+  const [lastScoreByLang, setLastScoreByLang] = useState<Record<string, number>>(() =>
+    readJson<Record<string, number>>(STORAGE_KEYS.LAST_SCORES, {})
   );
 
   useEffect(() => {
@@ -168,6 +178,22 @@ export function useGalaxyState() {
     }
   }, [studySchedules]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.PRACTICE_MINUTES, JSON.stringify(practiceMinutesByLang));
+    } catch {
+      // ignore storage errors
+    }
+  }, [practiceMinutesByLang]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.LAST_SCORES, JSON.stringify(lastScoreByLang));
+    } catch {
+      // ignore storage errors
+    }
+  }, [lastScoreByLang]);
+
   const activeLanguage: LanguageItem = useMemo(
     () => LANGUAGES.find((l) => l.code === selectedLangCode) || LANGUAGES[0],
     [selectedLangCode]
@@ -190,6 +216,21 @@ export function useGalaxyState() {
   const completedForLanguage = useMemo(
     () => completedNodes[activeLanguage.code] || [],
     [completedNodes, activeLanguage.code]
+  );
+
+  const totalPracticeMinutes = useMemo(
+    () => Object.values(practiceMinutesByLang).reduce((sum, mins) => sum + (mins || 0), 0),
+    [practiceMinutesByLang]
+  );
+
+  const activeLangPracticeMinutes = useMemo(
+    () => practiceMinutesByLang[activeLanguage.code] || 0,
+    [practiceMinutesByLang, activeLanguage.code]
+  );
+
+  const lastScore = useMemo(
+    () => lastScoreByLang[activeLanguage.code] || 0,
+    [lastScoreByLang, activeLanguage.code]
   );
 
   const hasSavedSchedule = useMemo(
@@ -217,7 +258,12 @@ export function useGalaxyState() {
   }, []);
 
   const addXpAndCompleteNode = useCallback(
-    (nodeId: string | null, earnedXp: number) => {
+    (
+      nodeId: string | null,
+      earnedXp: number,
+      practiceMinutes = 2,
+      score?: number
+    ) => {
       setXp((prev) => prev + earnedXp);
       const todayIdx = new Date().getDay();
       setWeekStreak((prev) => {
@@ -227,6 +273,20 @@ export function useGalaxyState() {
         setStreak((s) => s + 1);
         return next;
       });
+
+      const safeMinutes = Math.max(1, Math.round(practiceMinutes));
+      setPracticeMinutesByLang((prev) => ({
+        ...prev,
+        [activeLanguage.code]: (prev[activeLanguage.code] || 0) + safeMinutes,
+      }));
+
+      if (typeof score === "number") {
+        const clampedScore = Math.max(0, Math.min(100, Math.round(score)));
+        setLastScoreByLang((prev) => ({
+          ...prev,
+          [activeLanguage.code]: clampedScore,
+        }));
+      }
 
       if (nodeId) {
         setCompletedNodes((prev) => {
@@ -246,6 +306,54 @@ export function useGalaxyState() {
     setGalaxyPass(pass);
     setTrialUsed(true);
   }, []);
+
+  const mergeCloudProgress = useCallback(
+    (cloudData: {
+      xp?: number;
+      streak?: number;
+      completedByLang?: Record<string, string[]>;
+      minutesByLang?: Record<string, number>;
+      scoresByLang?: Record<string, number>;
+    }) => {
+      if (typeof cloudData.xp === "number" && cloudData.xp > xp) {
+        setXp(cloudData.xp);
+      }
+      if (typeof cloudData.streak === "number" && cloudData.streak > streak) {
+        setStreak(cloudData.streak);
+      }
+      if (cloudData.completedByLang) {
+        setCompletedNodes((prev) => {
+          const next = { ...prev };
+          for (const [langCode, nodes] of Object.entries(cloudData.completedByLang || {})) {
+            const existing = next[langCode] || [];
+            next[langCode] = Array.from(new Set([...existing, ...nodes]));
+          }
+          return next;
+        });
+      }
+      if (cloudData.minutesByLang) {
+        setPracticeMinutesByLang((prev) => {
+          const next = { ...prev };
+          for (const [langCode, mins] of Object.entries(cloudData.minutesByLang || {})) {
+            next[langCode] = Math.max(next[langCode] || 0, mins);
+          }
+          return next;
+        });
+      }
+      if (cloudData.scoresByLang) {
+        setLastScoreByLang((prev) => {
+          const next = { ...prev };
+          for (const [langCode, sc] of Object.entries(cloudData.scoresByLang || {})) {
+            if (sc > 0 && !(next[langCode] > 0)) {
+              next[langCode] = sc;
+            }
+          }
+          return next;
+        });
+      }
+    },
+    [xp, streak]
+  );
 
   const setDemoState = useCallback(
     (state: DemoModeState) => {
@@ -290,7 +398,13 @@ export function useGalaxyState() {
     xp,
     streak,
     weekStreak,
+    completedNodes,
     completedForLanguage,
+    practiceMinutesByLang,
+    lastScoreByLang,
+    totalPracticeMinutes,
+    activeLangPracticeMinutes,
+    lastScore,
     activeSchedule,
     hasSavedSchedule,
     saveStudySchedule,
@@ -298,6 +412,7 @@ export function useGalaxyState() {
     markTrialUsed,
     addXpAndCompleteNode,
     activatePass,
+    mergeCloudProgress,
     setDemoState,
   };
 }

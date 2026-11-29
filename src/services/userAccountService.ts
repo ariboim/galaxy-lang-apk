@@ -1,0 +1,465 @@
+import {
+  createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User,
+} from "firebase/auth";
+import {
+  collection,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  type Unsubscribe,
+} from "firebase/firestore";
+import { JOURNEY_UNITS } from "../data/languages";
+import { auth, db, handleFirestoreError, OperationType } from "../lib/firebase";
+import type {
+  DifficultyLevel,
+  GalaxyPass,
+  LanguageItem,
+  LanguageProgressDoc,
+  SubscriptionTier,
+  UserProfileDoc,
+  WelcomeEmailResult,
+} from "../types";
+
+export const TOTAL_CURRICULUM_MODULES = JOURNEY_UNITS.reduce(
+  (sum, unit) => sum + unit.nodes.length,
+  0
+);
+
+export function deriveSubscriptionTier(
+  pass: GalaxyPass | null,
+  activeLangCode: string
+): SubscriptionTier {
+  if (!pass || !pass.active || pass.expiresAt <= Date.now()) {
+    return "Free";
+  }
+  if (pass.languageCode !== activeLangCode) {
+    return "Free";
+  }
+  if (pass.planId === "90_days" || pass.planId === "180_days" || pass.planId === "365_days") {
+    return "Premium";
+  }
+  return "Pro";
+}
+
+export function mapFirebaseAuthError(error: unknown): string {
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code?: unknown }).code)
+      : "";
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+
+  if (code === "auth/email-already-in-use") {
+    return "Email ini sudah terdaftar. Silakan masuk menggunakan tab Login.";
+  }
+  if (code === "auth/invalid-email") {
+    return "Format email tidak valid. Periksa kembali alamat email Anda.";
+  }
+  if (code === "auth/weak-password") {
+    return "Kata sandi terlalu lemah. Gunakan minimal 6 karakter.";
+  }
+  if (
+    code === "auth/invalid-credential" ||
+    code === "auth/wrong-password" ||
+    code === "auth/user-not-found"
+  ) {
+    return "Email atau kata sandi tidak sesuai. Periksa kembali kredensial Anda.";
+  }
+  if (code === "auth/too-many-requests") {
+    return "Terlalu banyak percobaan login. Tunggu beberapa saat sebelum mencoba lagi.";
+  }
+  if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+    return "Login Google dibatalkan sebelum selesai.";
+  }
+  if (code === "auth/operation-not-allowed") {
+    return "Metode login Email/Password belum diaktifkan di Firebase Console (Authentication > Sign-in method > Email/Password). Anda juga bisa langsung masuk menggunakan tombol Google di bawah.";
+  }
+  if (code === "auth/network-request-failed") {
+    return "Koneksi internet bermasalah. Periksa jaringan Anda lalu coba lagi.";
+  }
+  return msg || "Terjadi kendala autentikasi. Silakan coba lagi.";
+}
+
+export async function triggerWelcomeEmail(
+  user: User,
+  fullName: string
+): Promise<WelcomeEmailResult> {
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch("/api/auth/welcome-email", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ fullName }),
+    });
+    if (!res.ok) {
+      return {
+        sent: false,
+        configured: false,
+        subject: "Registrasi Sukses",
+        message: "Email verifikasi Firebase telah dikirim ke kotak masuk Anda.",
+      };
+    }
+    return (await res.json()) as WelcomeEmailResult;
+  } catch {
+    return {
+      sent: false,
+      configured: false,
+      subject: "Registrasi Sukses",
+      message: "Email verifikasi Firebase telah dikirim ke kotak masuk Anda.",
+    };
+  }
+}
+
+export async function registerWithEmailPassword(params: {
+  fullName: string;
+  email: string;
+  password: string;
+}): Promise<{ user: User; welcomeEmail: WelcomeEmailResult }> {
+  const cleanName = params.fullName.trim();
+  const cleanEmail = params.email.trim();
+
+  const credential = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
+  await updateProfile(credential.user, { displayName: cleanName });
+
+  try {
+    await sendEmailVerification(credential.user);
+  } catch {
+    // Verification link might fail if rate-limited; proceed to welcome email check
+  }
+
+  const welcomeEmail = await triggerWelcomeEmail(credential.user, cleanName);
+  return { user: credential.user, welcomeEmail };
+}
+
+export async function loginWithEmailPassword(params: {
+  email: string;
+  password: string;
+}): Promise<User> {
+  const credential = await signInWithEmailAndPassword(
+    auth,
+    params.email.trim(),
+    params.password
+  );
+  return credential.user;
+}
+
+export async function loginWithGoogleAccount(): Promise<{
+  user: User;
+  isNewOrWelcomeSent: boolean;
+}> {
+  const provider = new GoogleAuthProvider();
+  const credential = await signInWithPopup(auth, provider);
+  return {
+    user: credential.user,
+    isNewOrWelcomeSent: false,
+  };
+}
+
+export async function resendVerificationEmail(user: User): Promise<void> {
+  await sendEmailVerification(user);
+}
+
+export async function logoutUserAccount(): Promise<void> {
+  await signOut(auth);
+}
+
+export async function ensureUserProfileDocument(params: {
+  user: User;
+  activeLanguage: LanguageItem;
+  level: DifficultyLevel;
+  xp: number;
+  streak: number;
+  completedNodeIds: string[];
+  galaxyPass: GalaxyPass | null;
+  totalPracticeMinutes?: number;
+  lastScore?: number;
+}): Promise<UserProfileDoc | null> {
+  const { user, activeLanguage, level, xp, streak, completedNodeIds, galaxyPass } = params;
+  if (!user.emailVerified || !user.email) {
+    return null;
+  }
+
+  const userPath = `users/${user.uid}`;
+  const userRef = doc(db, "users", user.uid);
+
+  let existingSnap;
+  try {
+    existingSnap = await getDoc(userRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, userPath);
+  }
+
+  if (existingSnap.exists()) {
+    return existingSnap.data() as UserProfileDoc;
+  }
+
+  const safeFullName =
+    user.displayName && user.displayName.trim().length >= 2
+      ? user.displayName.trim().slice(0, 100)
+      : (user.email.split("@")[0] || "Pembelajar Galaxy").slice(0, 100);
+
+  const boundedCompleted = completedNodeIds.slice(0, 50);
+  const modulesCompleted = boundedCompleted.length;
+  const totalModules = Math.max(1, TOTAL_CURRICULUM_MODULES);
+  const progressPercentage = Math.min(
+    100,
+    Math.round((modulesCompleted / totalModules) * 100)
+  );
+  const tier = deriveSubscriptionTier(galaxyPass, activeLanguage.code);
+
+  const payload: Record<string, unknown> = {
+    uid: user.uid,
+    fullName: safeFullName,
+    email: user.email,
+    subscriptionTier: tier,
+    activeLanguageCode: activeLanguage.code,
+    activeLanguageName: activeLanguage.name,
+    languageLevel: level,
+    modulesCompleted,
+    totalModules,
+    progressPercentage,
+    totalPracticeMinutes: Math.max(0, Math.round(params.totalPracticeMinutes ?? 0)),
+    lastScore: Math.max(0, Math.min(100, Math.round(params.lastScore ?? 0))),
+    xp: Math.max(0, Math.round(xp)),
+    streak: Math.max(0, Math.round(streak)),
+    welcomeEmailSent: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (galaxyPass && galaxyPass.active && galaxyPass.expiresAt > Date.now()) {
+    payload.subscriptionPlanLabel = (galaxyPass.planLabel || "Galaxy Pass").slice(0, 80);
+    payload.subscriptionExpiresAt = galaxyPass.expiresAt;
+  }
+
+  try {
+    await setDoc(userRef, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, userPath);
+  }
+
+  const isPasswordAccount = user.providerData?.some((p) => p.providerId === "password");
+  if (!isPasswordAccount) {
+    void triggerWelcomeEmail(user, safeFullName);
+  }
+
+  // Seed initial per-language progress doc so subcollection matches immediately
+  const langPath = `users/${user.uid}/languageProgress/${activeLanguage.code}`;
+  const langRef = doc(db, "users", user.uid, "languageProgress", activeLanguage.code);
+  try {
+    await setDoc(langRef, {
+      userId: user.uid,
+      languageCode: activeLanguage.code,
+      languageName: activeLanguage.name,
+      languageLevel: level,
+      completedNodeIds: boundedCompleted,
+      modulesCompleted,
+      totalModules,
+      progressPercentage,
+      practiceMinutes: Math.max(0, Math.round(params.totalPracticeMinutes ?? 0)),
+      lastScore: Math.max(0, Math.min(100, Math.round(params.lastScore ?? 0))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, langPath);
+  }
+
+  return payload as unknown as UserProfileDoc;
+}
+
+export function subscribeToUserAccount(
+  uid: string,
+  onProfile: (profile: UserProfileDoc | null) => void,
+  onLanguages: (items: LanguageProgressDoc[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const userPath = `users/${uid}`;
+  const langColPath = `users/${uid}/languageProgress`;
+
+  const unsubProfile: Unsubscribe = onSnapshot(
+    doc(db, "users", uid),
+    (snapshot) => {
+      onProfile(snapshot.exists() ? (snapshot.data() as UserProfileDoc) : null);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, userPath);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+
+  const languageProgressQuery = query(
+    collection(db, "users", uid, "languageProgress"),
+    where("userId", "==", uid)
+  );
+
+  const unsubLanguages: Unsubscribe = onSnapshot(
+    languageProgressQuery,
+    (snapshot) => {
+      const items: LanguageProgressDoc[] = snapshot.docs.map(
+        (d) => d.data() as LanguageProgressDoc
+      );
+      items.sort((a, b) => b.progressPercentage - a.progressPercentage);
+      onLanguages(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, langColPath);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+
+  return () => {
+    unsubProfile();
+    unsubLanguages();
+  };
+}
+
+export async function syncUserProgressToFirestore(params: {
+  uid: string;
+  activeLanguage: LanguageItem;
+  level: DifficultyLevel;
+  completedNodeIds: string[];
+  totalPracticeMinutes: number;
+  languagePracticeMinutes: number;
+  lastScore: number;
+  xp: number;
+  streak: number;
+}): Promise<void> {
+  const {
+    uid,
+    activeLanguage,
+    level,
+    completedNodeIds,
+    totalPracticeMinutes,
+    languagePracticeMinutes,
+    lastScore,
+    xp,
+    streak,
+  } = params;
+
+  const boundedCompleted = completedNodeIds.slice(0, 50);
+  const modulesCompleted = boundedCompleted.length;
+  const totalModules = Math.max(1, TOTAL_CURRICULUM_MODULES);
+  const progressPercentage = Math.min(
+    100,
+    Math.round((modulesCompleted / totalModules) * 100)
+  );
+  const clampedScore = Math.max(0, Math.min(100, Math.round(lastScore)));
+
+  const userPath = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, "users", uid), {
+      activeLanguageCode: activeLanguage.code,
+      activeLanguageName: activeLanguage.name,
+      languageLevel: level,
+      modulesCompleted,
+      totalModules,
+      progressPercentage,
+      totalPracticeMinutes: Math.max(0, Math.round(totalPracticeMinutes)),
+      lastScore: clampedScore,
+      xp: Math.max(0, Math.round(xp)),
+      streak: Math.max(0, Math.round(streak)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+
+  const langPath = `users/${uid}/languageProgress/${activeLanguage.code}`;
+  const langRef = doc(db, "users", uid, "languageProgress", activeLanguage.code);
+  try {
+    const langSnap = await getDoc(langRef);
+    if (langSnap.exists()) {
+      await updateDoc(langRef, {
+        languageName: activeLanguage.name,
+        languageLevel: level,
+        completedNodeIds: boundedCompleted,
+        modulesCompleted,
+        totalModules,
+        progressPercentage,
+        practiceMinutes: Math.max(0, Math.round(languagePracticeMinutes)),
+        lastScore: clampedScore,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(langRef, {
+        userId: uid,
+        languageCode: activeLanguage.code,
+        languageName: activeLanguage.name,
+        languageLevel: level,
+        completedNodeIds: boundedCompleted,
+        modulesCompleted,
+        totalModules,
+        progressPercentage,
+        practiceMinutes: Math.max(0, Math.round(languagePracticeMinutes)),
+        lastScore: clampedScore,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, langPath);
+  }
+}
+
+export async function syncSubscriptionToFirestore(params: {
+  uid: string;
+  pass: GalaxyPass | null;
+  activeLangCode: string;
+}): Promise<void> {
+  const { uid, pass, activeLangCode } = params;
+  const tier = deriveSubscriptionTier(pass, activeLangCode);
+  const userPath = `users/${uid}`;
+
+  try {
+    await updateDoc(doc(db, "users", uid), {
+      subscriptionTier: tier,
+      subscriptionPlanLabel:
+        tier === "Free" ? "Free Plan" : (pass?.planLabel || "Galaxy Pass").slice(0, 80),
+      subscriptionExpiresAt:
+        tier === "Free" ? 0 : Math.max(0, Math.round(pass?.expiresAt ?? 0)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}
+
+export async function updateFullNameInFirestore(uid: string, fullName: string): Promise<void> {
+  const cleanName = fullName.trim().slice(0, 100);
+  if (cleanName.length < 2) {
+    throw new Error("Nama lengkap minimal 2 karakter.");
+  }
+
+  if (auth.currentUser) {
+    await updateProfile(auth.currentUser, { displayName: cleanName });
+  }
+
+  const userPath = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, "users", uid), {
+      fullName: cleanName,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}

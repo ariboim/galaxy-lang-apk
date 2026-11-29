@@ -1,0 +1,212 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Personal Galaxy learner profile, active subscription tier, and aggregated learning progress.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the learner."
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Full display name of the learner."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 200,
+          "description": "Verified email address of the learner."
+        },
+        "subscriptionTier": {
+          "type": "string",
+          "enum": ["Free", "Pro", "Premium"],
+          "description": "Active subscription tier badge."
+        },
+        "subscriptionPlanLabel": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Human-readable subscription duration label."
+        },
+        "subscriptionExpiresAt": {
+          "type": "number",
+          "description": "Unix epoch millisecond expiration timestamp of the active pass."
+        },
+        "activeLanguageCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 12,
+          "pattern": "^[a-z\\-]+$",
+          "description": "Currently selected language code."
+        },
+        "activeLanguageName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Currently selected language name."
+        },
+        "languageLevel": {
+          "type": "string",
+          "enum": ["beginner", "intermediate", "advanced"],
+          "description": "Current proficiency track."
+        },
+        "modulesCompleted": {
+          "type": "number",
+          "description": "Completed module count in active language."
+        },
+        "totalModules": {
+          "type": "number",
+          "description": "Total available modules in active language."
+        },
+        "progressPercentage": {
+          "type": "number",
+          "description": "Percentage (0-100) of modules completed."
+        },
+        "totalPracticeMinutes": {
+          "type": "number",
+          "description": "Total accumulated practice minutes across sessions."
+        },
+        "lastScore": {
+          "type": "number",
+          "description": "Most recent practice exercise score (0-100)."
+        },
+        "xp": {
+          "type": "number",
+          "description": "Total earned experience points."
+        },
+        "streak": {
+          "type": "number",
+          "description": "Current daily streak count."
+        },
+        "welcomeEmailSent": {
+          "type": "boolean",
+          "description": "Indicates whether the welcome email trigger has been recorded."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "fullName",
+        "email",
+        "subscriptionTier",
+        "activeLanguageCode",
+        "activeLanguageName",
+        "languageLevel",
+        "modulesCompleted",
+        "totalModules",
+        "progressPercentage",
+        "totalPracticeMinutes",
+        "lastScore",
+        "xp",
+        "streak",
+        "welcomeEmailSent",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LanguageProgress": {
+      "title": "LanguageProgress",
+      "description": "Per-language module completion, practice minutes, and latest score owned by a learner.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "languageCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 12,
+          "pattern": "^[a-z\\-]+$",
+          "description": "Language ISO code."
+        },
+        "languageName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Language name."
+        },
+        "languageLevel": {
+          "type": "string",
+          "enum": ["beginner", "intermediate", "advanced"],
+          "description": "Proficiency track for this language."
+        },
+        "completedNodeIds": {
+          "type": "array",
+          "description": "Completed node IDs (bounded list <= 50)."
+        },
+        "modulesCompleted": {
+          "type": "number",
+          "description": "Count of completed modules in this language."
+        },
+        "totalModules": {
+          "type": "number",
+          "description": "Total curriculum modules."
+        },
+        "progressPercentage": {
+          "type": "number",
+          "description": "Completion percentage (0-100)."
+        },
+        "practiceMinutes": {
+          "type": "number",
+          "description": "Practice minutes accumulated in this language."
+        },
+        "lastScore": {
+          "type": "number",
+          "description": "Last practice score (0-100) for this language."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "languageCode",
+        "languageName",
+        "languageLevel",
+        "completedNodeIds",
+        "modulesCompleted",
+        "totalModules",
+        "progressPercentage",
+        "practiceMinutes",
+        "lastScore",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private learner profile, subscription badge status, and overall dashboard stats isolated per authenticated user."
+    },
+    "/users/{userId}/languageProgress/{languageCode}": {
+      "schema": {
+        "$ref": "#/entities/LanguageProgress"
+      },
+      "description": "Per-language learning progress subcollection owned by the parent user document."
+    }
+  }
+}
