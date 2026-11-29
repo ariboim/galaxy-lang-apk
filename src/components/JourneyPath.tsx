@@ -25,9 +25,11 @@ interface JourneyPathProps {
   completedNodeIds: string[];
   isTrialAvailable: boolean;
   isPaywalled: boolean;
+  requiresRegistration: boolean;
   hasActivePass: boolean;
   onSelectNode: (node: JourneyNode) => void;
   onOpenPaywall: () => void;
+  onRequireRegistration: () => void;
   onOpenLanguagePicker: () => void;
   schedule: StudySchedule;
   hasSavedSchedule: boolean;
@@ -47,9 +49,11 @@ export function JourneyPath({
   completedNodeIds,
   isTrialAvailable,
   isPaywalled,
+  requiresRegistration,
   hasActivePass,
   onSelectNode,
   onOpenPaywall,
+  onRequireRegistration,
   onOpenLanguagePicker,
   schedule,
   hasSavedSchedule,
@@ -102,9 +106,11 @@ export function JourneyPath({
                 <span>
                   {hasActivePass
                     ? "Galaxy Pass Active"
-                    : isTrialAvailable
-                      ? "1 Free Trial Ready"
-                      : "Trial Completed"}
+                    : requiresRegistration
+                      ? "Daftar Akun untuk Free Trial"
+                      : isTrialAvailable
+                        ? "1 Free Trial Ready"
+                        : "Trial Completed"}
                 </span>
               </div>
 
@@ -172,14 +178,24 @@ export function JourneyPath({
               )}
             </button>
 
-            {isPaywalled && (
+            {requiresRegistration ? (
               <button
                 type="button"
-                onClick={onOpenPaywall}
+                onClick={onRequireRegistration}
                 className="px-4 py-2 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold border-b-2 border-sky-700 transition-all cursor-pointer whitespace-nowrap shrink-0"
               >
-                Unlock {language.name} · Mulai Rp 150.000
+                Daftar Akun · Gratis 1x Trial
               </button>
+            ) : (
+              isPaywalled && (
+                <button
+                  type="button"
+                  onClick={onOpenPaywall}
+                  className="px-4 py-2 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold border-b-2 border-sky-700 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Unlock {language.name} · Mulai Rp 150.000
+                </button>
+              )
             )}
           </div>
         </div>
@@ -222,7 +238,20 @@ export function JourneyPath({
             <div className="flex flex-col items-center gap-6 py-2">
               {visibleNodes.map((node, idx) => {
                 const isCompleted = completedNodeIds.includes(node.id);
+                const lockedByRegistration = requiresRegistration;
                 const lockedByPaywall = isPaywalled && !isCompleted;
+                const isLocked = lockedByRegistration || lockedByPaywall;
+                const handleNodeClick = () => {
+                  if (lockedByRegistration) {
+                    onRequireRegistration();
+                    return;
+                  }
+                  if (lockedByPaywall) {
+                    onOpenPaywall();
+                    return;
+                  }
+                  onSelectNode(node);
+                };
                 const offsetClass =
                   node.offset === "left"
                     ? "-translate-x-8 sm:-translate-x-14"
@@ -242,18 +271,20 @@ export function JourneyPath({
                   >
                     {isCurrentNext && (
                       <div className="mb-2 px-3 py-1 rounded-full bg-white border-2 border-sky-400 text-sky-700 text-xs font-extrabold shadow-xs">
-                        {isTrialAvailable ? "Start Free Trial" : "Start Here"}
+                        {requiresRegistration
+                          ? "Daftar untuk Free Trial"
+                          : isTrialAvailable
+                            ? "Start Free Trial"
+                            : "Start Here"}
                       </div>
                     )}
 
                     {node.kind === "chest" ? (
                       <button
                         type="button"
-                        onClick={() =>
-                          lockedByPaywall ? onOpenPaywall() : onSelectNode(node)
-                        }
+                        onClick={handleNodeClick}
                         className={`group relative w-24 h-24 rounded-3xl border-2 flex items-center justify-center transition-all cursor-pointer ${
-                          lockedByPaywall
+                          isLocked
                             ? "bg-slate-100 border-slate-300 opacity-75"
                             : isCompleted
                               ? "bg-amber-50 border-amber-400"
@@ -272,7 +303,7 @@ export function JourneyPath({
                         ) : (
                           <Sparkles className="w-8 h-8 text-amber-500" />
                         )}
-                        {lockedByPaywall && (
+                        {isLocked && (
                           <span className="absolute -top-2 -right-2 w-7 h-7 rounded-full bg-slate-800 text-white flex items-center justify-center">
                             <Lock className="w-3.5 h-3.5" />
                           </span>
@@ -281,11 +312,9 @@ export function JourneyPath({
                     ) : (
                       <button
                         type="button"
-                        onClick={() =>
-                          lockedByPaywall ? onOpenPaywall() : onSelectNode(node)
-                        }
+                        onClick={handleNodeClick}
                         className={`relative w-20 h-20 rounded-full flex items-center justify-center border-b-4 transition-all active:translate-y-0.5 cursor-pointer ${
-                          lockedByPaywall
+                          isLocked
                             ? "bg-slate-200 border-slate-300 text-slate-500 hover:bg-slate-300"
                             : isCompleted
                               ? "bg-emerald-500 border-emerald-700 text-white hover:bg-emerald-600"
@@ -295,7 +324,7 @@ export function JourneyPath({
                         }`}
                         aria-label={node.title}
                       >
-                        {lockedByPaywall ? (
+                        {isLocked ? (
                           <Lock className="w-7 h-7" />
                         ) : isCompleted ? (
                           <Check className="w-8 h-8 stroke-[3]" />

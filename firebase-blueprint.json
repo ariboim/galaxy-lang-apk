@@ -85,6 +85,10 @@
           "type": "number",
           "description": "Current daily streak count."
         },
+        "trialUsed": {
+          "type": "boolean",
+          "description": "Indicates whether the registered user has already consumed their 1x free trial."
+        },
         "welcomeEmailSent": {
           "type": "boolean",
           "description": "Indicates whether the welcome email trigger has been recorded."

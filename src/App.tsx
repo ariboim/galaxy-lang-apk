@@ -38,6 +38,7 @@ import {
   logoutUserAccount,
   subscribeToUserAccount,
   syncSubscriptionToFirestore,
+  syncTrialUsedToFirestore,
   syncUserProgressToFirestore,
 } from "./services/userAccountService";
 import type {
@@ -63,6 +64,7 @@ export default function App() {
     setSelectedLangCode,
     level,
     setLevel,
+    trialUsed,
     hasActivePass,
     isTrialAvailable,
     isPaywalled,
@@ -182,6 +184,13 @@ export default function App() {
           user.uid,
           (profile) => {
             setUserProfile(profile);
+            if (profile) {
+              mergeCloudProgress({
+                trialUsed: typeof profile.trialUsed === "boolean" ? profile.trialUsed : undefined,
+                xp: typeof profile.xp === "number" ? profile.xp : undefined,
+                streak: typeof profile.streak === "number" ? profile.streak : undefined,
+              });
+            }
             setDashboardLoading(false);
           },
           (items) => {
@@ -271,6 +280,24 @@ export default function App() {
   };
 
   const isVerifiedAuthenticated = Boolean(authUser && emailVerifiedFlag);
+  const isRegistered = isVerifiedAuthenticated;
+  const effectiveTrialUsed = isRegistered
+    ? typeof userProfile?.trialUsed === "boolean"
+      ? userProfile.trialUsed
+      : trialUsed
+    : true;
+  const requiresRegistration = !isRegistered && !hasActivePass;
+  const effectiveIsTrialAvailable = isRegistered && !effectiveTrialUsed && !hasActivePass;
+  const effectiveIsPaywalled = isRegistered && effectiveTrialUsed && !hasActivePass;
+
+  const handleMarkTrialUsed = useCallback(() => {
+    markTrialUsed();
+    if (authUser && emailVerifiedFlag) {
+      void syncTrialUsedToFirestore(authUser.uid, true).catch((err) => {
+        console.error("Trial status cloud sync warning:", err);
+      });
+    }
+  }, [authUser, emailVerifiedFlag, markTrialUsed]);
 
   const pushProgressToCloud = useCallback(
     (overrides?: {
@@ -423,15 +450,20 @@ export default function App() {
   ]);
 
   const handleSelectJourneyNode = (node: JourneyNode) => {
-    if (isPaywalled && !completedForLanguage.includes(node.id)) {
+    if (requiresRegistration) {
+      setActiveTab("dashboard");
+      return;
+    }
+
+    if (effectiveIsPaywalled && !completedForLanguage.includes(node.id)) {
       setCheckoutOpen(true);
       return;
     }
 
     if (node.kind === "chest") {
       addXpAndCompleteNode(node.id, node.xpReward, 1, 100);
-      if (isTrialAvailable && !hasActivePass) {
-        markTrialUsed();
+      if (effectiveIsTrialAvailable && !hasActivePass) {
+        handleMarkTrialUsed();
       }
       const nextCompleted = completedForLanguage.includes(node.id)
         ? completedForLanguage
@@ -464,8 +496,8 @@ export default function App() {
     score = 100
   ) => {
     addXpAndCompleteNode(nodeId, earnedXp, practiceMinutes, score);
-    if (isTrialAvailable && !hasActivePass) {
-      markTrialUsed();
+    if (effectiveIsTrialAvailable && !hasActivePass) {
+      handleMarkTrialUsed();
     }
     const nextCompleted = completedForLanguage.includes(nodeId)
       ? completedForLanguage
@@ -575,13 +607,17 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setCheckoutOpen(true)}
+                onClick={() =>
+                  requiresRegistration ? setActiveTab("dashboard") : setCheckoutOpen(true)
+                }
                 className={`h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-2xl text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-all cursor-pointer ${
                   hasActivePass
                     ? "bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
-                    : isTrialAvailable
-                      ? "bg-sky-50 text-sky-700 border border-sky-200 hover:bg-sky-100"
-                      : "bg-sky-500 text-white border-b-2 border-sky-700 hover:bg-sky-600"
+                    : requiresRegistration
+                      ? "bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100"
+                      : effectiveIsTrialAvailable
+                        ? "bg-sky-50 text-sky-700 border border-sky-200 hover:bg-sky-100"
+                        : "bg-sky-500 text-white border-b-2 border-sky-700 hover:bg-sky-600"
                 }`}
               >
                 {hasActivePass ? (
@@ -590,7 +626,13 @@ export default function App() {
                     <span className="hidden md:inline">Galaxy Pass</span>
                     <span className="md:hidden">Active</span>
                   </>
-                ) : isTrialAvailable ? (
+                ) : requiresRegistration ? (
+                  <>
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Daftar · Free Trial</span>
+                    <span className="sm:hidden">Daftar</span>
+                  </>
+                ) : effectiveIsTrialAvailable ? (
                   <>
                     <Clock className="w-3.5 h-3.5 shrink-0" />
                     <span className="hidden sm:inline">1 Free Trial</span>
@@ -675,10 +717,29 @@ export default function App() {
                     View Pass Details
                   </button>
                 </>
+              ) : requiresRegistration ? (
+                <>
+                  <p className="text-xs font-bold text-amber-700">
+                    Registrasi Diperlukan
+                  </p>
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    Daftar Akun untuk Free Trial
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Buat dan verifikasi akun Galaxy terlebih dahulu untuk membuka 1x Free Trial belajar {activeLanguage.name}.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("dashboard")}
+                    className="w-full py-2.5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold border-b-4 border-sky-700 active:translate-y-0.5 transition-all cursor-pointer"
+                  >
+                    Daftar / Masuk Sekarang
+                  </button>
+                </>
               ) : (
                 <>
                   <p className="text-xs font-bold text-sky-700">
-                    {isTrialAvailable ? "1x Free Trial Available" : "Free Trial Completed"}
+                    {effectiveIsTrialAvailable ? "1x Free Trial Available" : "Free Trial Completed"}
                   </p>
                   <h3 className="text-base font-extrabold text-slate-900">
                     Galaxy Pass
@@ -692,7 +753,7 @@ export default function App() {
                     onClick={() => setCheckoutOpen(true)}
                     className="w-full py-2.5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold border-b-4 border-sky-700 active:translate-y-0.5 transition-all cursor-pointer"
                   >
-                    {isTrialAvailable ? "Lihat Paket Berlangganan" : "Berlangganan · Mulai Rp 150.000"}
+                    {effectiveIsTrialAvailable ? "Lihat Paket Berlangganan" : "Berlangganan · Mulai Rp 150.000"}
                   </button>
                 </>
               )}
@@ -766,11 +827,13 @@ export default function App() {
                 level={level}
                 onChangeLevel={handleChangeLevel}
                 completedNodeIds={completedForLanguage}
-                isTrialAvailable={isTrialAvailable}
-                isPaywalled={isPaywalled}
+                isTrialAvailable={effectiveIsTrialAvailable}
+                isPaywalled={effectiveIsPaywalled}
+                requiresRegistration={requiresRegistration}
                 hasActivePass={hasActivePass}
                 onSelectNode={handleSelectJourneyNode}
                 onOpenPaywall={() => setCheckoutOpen(true)}
+                onRequireRegistration={() => setActiveTab("dashboard")}
                 onOpenLanguagePicker={() => setLanguageModalOpen(true)}
                 schedule={activeSchedule}
                 hasSavedSchedule={hasSavedSchedule}
@@ -786,12 +849,14 @@ export default function App() {
                 language={activeLanguage}
                 level={level}
                 initialScenario={tutorScenario}
-                isTrialAvailable={isTrialAvailable}
-                isPaywalled={isPaywalled}
+                isTrialAvailable={effectiveIsTrialAvailable}
+                isPaywalled={effectiveIsPaywalled}
+                requiresRegistration={requiresRegistration}
                 hasActivePass={hasActivePass}
-                onConsumeTrial={markTrialUsed}
+                onConsumeTrial={handleMarkTrialUsed}
                 onAwardXp={handleTutorXpAwarded}
                 onOpenPaywall={() => setCheckoutOpen(true)}
+                onRequireRegistration={() => setActiveTab("dashboard")}
               />
             )}
 
@@ -902,22 +967,22 @@ export default function App() {
           onSaveSchedule={saveStudySchedule}
         />
 
-        {activeLessonNode && activeLessonNode.kind.startsWith("basics-") && (
+        {!requiresRegistration && activeLessonNode && activeLessonNode.kind.startsWith("basics-") && (
           <BasicFoundationModal
             node={activeLessonNode}
             language={activeLanguage}
-            isTrialSession={isTrialAvailable && !hasActivePass}
+            isTrialSession={effectiveIsTrialAvailable && !hasActivePass}
             onClose={() => setActiveLessonNode(null)}
             onComplete={handleLessonComplete}
           />
         )}
 
-        {activeLessonNode && !activeLessonNode.kind.startsWith("basics-") && (
+        {!requiresRegistration && activeLessonNode && !activeLessonNode.kind.startsWith("basics-") && (
           <LessonPracticeModal
             node={activeLessonNode}
             language={activeLanguage}
             level={level}
-            isTrialSession={isTrialAvailable && !hasActivePass}
+            isTrialSession={effectiveIsTrialAvailable && !hasActivePass}
             onClose={() => setActiveLessonNode(null)}
             onComplete={handleLessonComplete}
           />

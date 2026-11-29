@@ -311,10 +311,14 @@ export function useGalaxyState() {
     (cloudData: {
       xp?: number;
       streak?: number;
+      trialUsed?: boolean;
       completedByLang?: Record<string, string[]>;
       minutesByLang?: Record<string, number>;
       scoresByLang?: Record<string, number>;
     }) => {
+      if (typeof cloudData.trialUsed === "boolean") {
+        setTrialUsed(cloudData.trialUsed);
+      }
       if (typeof cloudData.xp === "number" && cloudData.xp > xp) {
         setXp(cloudData.xp);
       }

@@ -201,6 +201,7 @@ export interface UserProfileDoc {
   lastScore: number;
   xp: number;
   streak: number;
+  trialUsed?: boolean;
   welcomeEmailSent: boolean;
 }
 

@@ -67,6 +67,7 @@ service cloud.firestore {
         'lastScore',
         'xp',
         'streak',
+        'trialUsed',
         'welcomeEmailSent',
         'createdAt',
         'updatedAt'
@@ -111,6 +112,7 @@ service cloud.firestore {
       && data.streak is number
       && data.streak >= 0
       && data.streak <= 10000
+      && (!('trialUsed' in data) || data.trialUsed is bool)
       && data.welcomeEmailSent is bool
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -205,8 +207,10 @@ service cloud.firestore {
             'lastScore',
             'xp',
             'streak',
+            'trialUsed',
             'updatedAt'
           ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['trialUsed', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'subscriptionTier',
             'subscriptionPlanLabel',

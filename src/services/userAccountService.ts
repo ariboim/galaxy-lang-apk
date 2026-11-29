@@ -236,6 +236,7 @@ export async function ensureUserProfileDocument(params: {
     lastScore: Math.max(0, Math.min(100, Math.round(params.lastScore ?? 0))),
     xp: Math.max(0, Math.round(xp)),
     streak: Math.max(0, Math.round(streak)),
+    trialUsed: false,
     welcomeEmailSent: true,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -436,6 +437,21 @@ export async function syncSubscriptionToFirestore(params: {
         tier === "Free" ? "Free Plan" : (pass?.planLabel || "Galaxy Pass").slice(0, 80),
       subscriptionExpiresAt:
         tier === "Free" ? 0 : Math.max(0, Math.round(pass?.expiresAt ?? 0)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}
+
+export async function syncTrialUsedToFirestore(
+  uid: string,
+  trialUsed: boolean
+): Promise<void> {
+  const userPath = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, "users", uid), {
+      trialUsed,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

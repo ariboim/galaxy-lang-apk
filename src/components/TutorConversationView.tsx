@@ -29,10 +29,12 @@ interface TutorConversationViewProps {
   initialScenario?: { title: string; context: string } | null;
   isTrialAvailable: boolean;
   isPaywalled: boolean;
+  requiresRegistration: boolean;
   hasActivePass: boolean;
   onConsumeTrial: () => void;
   onAwardXp: (xp: number) => void;
   onOpenPaywall: () => void;
+  onRequireRegistration: () => void;
 }
 
 const SCENARIOS = [
@@ -64,10 +66,12 @@ export function TutorConversationView({
   initialScenario,
   isTrialAvailable,
   isPaywalled,
+  requiresRegistration,
   hasActivePass,
   onConsumeTrial,
   onAwardXp,
   onOpenPaywall,
+  onRequireRegistration,
 }: TutorConversationViewProps) {
   const [selectedScenario, setSelectedScenario] = useState(
     () => initialScenario || SCENARIOS[0]
@@ -98,7 +102,7 @@ export function TutorConversationView({
   }, [initialScenario]);
 
   const startConversation = useCallback(async () => {
-    if (isPaywalled) return;
+    if (isPaywalled || requiresRegistration) return;
 
     setLoadingStart(true);
     setError(null);
@@ -137,7 +141,7 @@ export function TutorConversationView({
     } finally {
       setLoadingStart(false);
     }
-  }, [isPaywalled, language.greeting, language.greetingId, language.name, language.nativeName, level, selectedScenario]);
+  }, [isPaywalled, requiresRegistration, language.greeting, language.greetingId, language.name, language.nativeName, level, selectedScenario]);
 
   useEffect(() => {
     startConversation();
@@ -153,6 +157,11 @@ export function TutorConversationView({
   const sendMessage = async (textOverride?: string) => {
     const text = (textOverride ?? inputText).trim();
     if (!text || sending) return;
+
+    if (requiresRegistration) {
+      onRequireRegistration();
+      return;
+    }
 
     if (isPaywalled) {
       onOpenPaywall();
@@ -320,7 +329,7 @@ export function TutorConversationView({
           <button
             type="button"
             onClick={startConversation}
-            disabled={loadingStart || isPaywalled}
+            disabled={loadingStart || isPaywalled || requiresRegistration}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingStart ? "animate-spin" : ""}`} />
@@ -350,8 +359,29 @@ export function TutorConversationView({
         })}
       </div>
 
-      {/* Paywall Lock or Chat Feed */}
-      {isPaywalled ? (
+      {/* Registration Gate, Paywall Lock, or Chat Feed */}
+      {requiresRegistration ? (
+        <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-5">
+          <div className="w-16 h-16 rounded-3xl bg-sky-100 text-sky-600 flex items-center justify-center">
+            <Lock className="w-8 h-8" />
+          </div>
+          <div className="max-w-md space-y-2">
+            <h3 className="text-2xl font-extrabold text-slate-900">
+              Daftar Akun untuk Free Trial AI Tutor
+            </h3>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Pengguna wajib mendaftar dan memverifikasi akun terlebih dahulu sebelum memulai 1x Free Trial latihan bicara AI Tutor {language.name}.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onRequireRegistration}
+            className="px-7 py-3.5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white font-bold text-sm border-b-4 border-sky-700 active:translate-y-0.5 transition-all cursor-pointer"
+          >
+            Daftar / Masuk Sekarang
+          </button>
+        </div>
+      ) : isPaywalled ? (
         <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-5">
           <div className="w-16 h-16 rounded-3xl bg-sky-100 text-sky-600 flex items-center justify-center">
             <Lock className="w-8 h-8" />
