@@ -743,6 +743,15 @@ Include:
     }
   });
 
+  app.get("/.well-known/assetlinks.json", (_req, res, next) => {
+    const assetLinksPath = path.resolve(__dirname, "public/.well-known/assetlinks.json");
+    if (fs.existsSync(assetLinksPath)) {
+      res.type("application/json").sendFile(assetLinksPath);
+      return;
+    }
+    next();
+  });
+
   app.get("/assets/aistudio/logogalaxy_d6c403e6", (_req, res, next) => {
     const logoPath = path.resolve(__dirname, "public/assets/aistudio/logogalaxy_d6c403e6");
     if (fs.existsSync(logoPath)) {

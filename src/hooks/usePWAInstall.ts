@@ -11,10 +11,12 @@ export function usePWAInstall() {
   const [isIOS, setIsIOS] = useState(false);
 
   useEffect(() => {
-    const mediaQuery = window.matchMedia("(display-mode: standalone)");
+    const standaloneQuery = window.matchMedia("(display-mode: standalone)");
+    const fullscreenQuery = window.matchMedia("(display-mode: fullscreen)");
     const updateStandalone = () => {
       const isStandalone =
-        mediaQuery.matches ||
+        standaloneQuery.matches ||
+        fullscreenQuery.matches ||
         (window.navigator as unknown as { standalone?: boolean }).standalone === true;
       setIsInstalled(isStandalone);
     };
@@ -34,12 +36,14 @@ export function usePWAInstall() {
       setDeferredPrompt(null);
     };
 
-    mediaQuery.addEventListener?.("change", updateStandalone);
+    standaloneQuery.addEventListener?.("change", updateStandalone);
+    fullscreenQuery.addEventListener?.("change", updateStandalone);
     window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
     window.addEventListener("appinstalled", handleAppInstalled);
 
     return () => {
-      mediaQuery.removeEventListener?.("change", updateStandalone);
+      standaloneQuery.removeEventListener?.("change", updateStandalone);
+      fullscreenQuery.removeEventListener?.("change", updateStandalone);
       window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
       window.removeEventListener("appinstalled", handleAppInstalled);
     };
