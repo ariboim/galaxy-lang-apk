@@ -1,3 +1,5 @@
+import { buildApiUrl } from "../lib/api";
+
 export interface SpeakOptions {
   onLoading?: () => void;
   onError?: (message: string) => void;
@@ -141,7 +143,7 @@ async function fetchTtsWav(text: string, speechLang: string): Promise<ArrayBuffe
   if (existing) return existing;
 
   const promise = (async () => {
-    const res = await fetch("/api/tts", {
+    const res = await fetch(buildApiUrl("/api/tts"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, speechLang }),
@@ -444,7 +446,9 @@ export function speakNativeText(
     let settled = false;
     const targetUrl =
       cachedBlobUrl ||
-      `/api/tts?text=${encodeURIComponent(cleanText)}&speechLang=${encodeURIComponent(speechLang)}`;
+      buildApiUrl(
+        `/api/tts?text=${encodeURIComponent(cleanText)}&speechLang=${encodeURIComponent(speechLang)}`
+      );
 
     if (cachedBlobUrl) {
       onStart?.();

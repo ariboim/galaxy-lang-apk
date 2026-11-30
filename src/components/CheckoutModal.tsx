@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Calendar, CheckCircle2, Clock, ExternalLink, Lock, ShieldCheck, X } from "lucide-react";
+import { buildApiUrl } from "../lib/api";
 import type { GalaxyPass, LanguageItem, SubscriptionPlanId } from "../types";
 
 interface CheckoutModalProps {
@@ -115,7 +116,7 @@ export function CheckoutModal({
     setProcessing(true);
     setError(null);
     try {
-      const res = await fetch("/api/checkout/confirm", {
+      const res = await fetch(buildApiUrl("/api/checkout/confirm"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

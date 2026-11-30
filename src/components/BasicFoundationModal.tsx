@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { CURATED_BASIC_FOUNDATIONS } from "../data/basicFoundations";
 import { KANJI_FOUNDATIONS } from "../data/kanjiFoundations";
+import { buildApiUrl } from "../lib/api";
 import type {
   BasicFoundationPack,
   JourneyNode,
@@ -226,7 +227,7 @@ export function BasicFoundationModal({
       }
 
       try {
-        const res = await fetch("/api/tutor/basic-lesson", {
+        const res = await fetch(buildApiUrl("/api/tutor/basic-lesson"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -342,7 +343,7 @@ export function BasicFoundationModal({
     setLoadingExplain(true);
     setExplainError(null);
     try {
-      const res = await fetch("/api/tutor/explain-mistake", {
+      const res = await fetch(buildApiUrl("/api/tutor/explain-mistake"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

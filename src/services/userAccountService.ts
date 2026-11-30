@@ -23,6 +23,7 @@ import {
   type Unsubscribe,
 } from "firebase/firestore";
 import { JOURNEY_UNITS } from "../data/languages";
+import { buildApiUrl } from "../lib/api";
 import {
   auth,
   db,
@@ -148,42 +149,84 @@ export function generateActivationToken(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function parseJsonObjectSafe(rawText: string): Record<string, unknown> {
+  if (!rawText) return {};
+  try {
+    const parsed = JSON.parse(rawText);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function formatEmailHttpError(
+  status: number,
+  endpoint: string,
+  parsed: Partial<WelcomeEmailResult>,
+  rawText: string
+): string {
+  if (typeof parsed.error === "string" && parsed.error.trim()) {
+    return parsed.error.trim();
+  }
+  if (typeof parsed.message === "string" && parsed.message.trim()) {
+    return parsed.message.trim();
+  }
+  if (status === 405) {
+    return `Server email mengembalikan status 405 (Method Not Allowed) pada POST ${endpoint}. Pastikan Cloudflare Pages Functions (/functions${endpoint}.ts) ikut ter-deploy atau set VITE_API_BASE_URL ke URL backend API yang aktif.`;
+  }
+  if (status === 404) {
+    return `Endpoint pengiriman email (${endpoint}) tidak ditemukan (status 404).`;
+  }
+  const snippet = rawText.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
+  return snippet
+    ? `Server email mengembalikan status ${status}: ${snippet}`
+    : `Server email mengembalikan status ${status}.`;
+}
+
 export async function triggerActivationEmail(
   user: User,
   fullName: string,
   activationToken: string
 ): Promise<WelcomeEmailResult> {
+  const endpoint = buildApiUrl("/api/auth/activation-email");
   try {
     const idToken = await user.getIdToken();
-    const res = await fetch("/api/auth/activation-email", {
+    const res = await fetch(endpoint, {
       method: "POST",
       headers: {
+        Accept: "application/json",
         "Content-Type": "application/json",
         Authorization: `Bearer ${idToken}`,
       },
       body: JSON.stringify({ fullName, activationToken }),
     });
 
-    const data = (await res.json().catch(() => ({}))) as Partial<WelcomeEmailResult>;
+    const rawText = await res.text().catch(() => "");
+    const data = parseJsonObjectSafe(rawText) as Partial<WelcomeEmailResult>;
+
     if (!res.ok || !data.sent) {
+      const errorDetail = formatEmailHttpError(
+        res.status,
+        "/api/auth/activation-email",
+        data,
+        rawText
+      );
       console.error("[Email Activation] Dispatch failed:", {
+        endpoint,
+        method: "POST",
         status: res.status,
+        statusText: res.statusText,
         email: user.email,
         data,
+        rawBodyPreview: rawText.slice(0, 200),
       });
       return {
         sent: false,
         configured: Boolean(data.configured),
         subject: data.subject || "Aktivasi Akun Superlingo Anda",
         from: data.from,
-        error:
-          data.error ||
-          data.message ||
-          `Server email mengembalikan status ${res.status}.`,
-        message:
-          data.message ||
-          data.error ||
-          `Gagal mengirim email aktivasi (status ${res.status}).`,
+        error: errorDetail,
+        message: errorDetail,
       };
     }
 
@@ -200,17 +243,19 @@ export async function triggerActivationEmail(
   } catch (err) {
     const { code, message } = extractFirebaseErrorDetails(err);
     console.error("[Email Activation] Network or token error:", {
+      endpoint,
       code,
       message,
       email: user.email,
       error: err,
     });
+    const detail = message || "Gagal menghubungi endpoint pengiriman email aktivasi.";
     return {
       sent: false,
       configured: false,
       subject: "Aktivasi Akun Superlingo Anda",
-      error: message || "Gagal menghubungi endpoint pengiriman email aktivasi.",
-      message: `Gagal mengirim email aktivasi: ${message || "kesalahan jaringan."}`,
+      error: detail,
+      message: `Gagal mengirim email aktivasi: ${detail}`,
     };
   }
 }
@@ -219,20 +264,32 @@ export async function triggerWelcomeEmail(
   user: User,
   fullName: string
 ): Promise<WelcomeEmailResult> {
+  const endpoint = buildApiUrl("/api/auth/welcome-email");
   try {
     const idToken = await user.getIdToken();
-    const res = await fetch("/api/auth/welcome-email", {
+    const res = await fetch(endpoint, {
       method: "POST",
       headers: {
+        Accept: "application/json",
         "Content-Type": "application/json",
         Authorization: `Bearer ${idToken}`,
       },
       body: JSON.stringify({ fullName }),
     });
-    const data = (await res.json().catch(() => ({}))) as Partial<WelcomeEmailResult>;
+    const rawText = await res.text().catch(() => "");
+    const data = parseJsonObjectSafe(rawText) as Partial<WelcomeEmailResult>;
     if (!res.ok) {
+      const errorDetail = formatEmailHttpError(
+        res.status,
+        "/api/auth/welcome-email",
+        data,
+        rawText
+      );
       console.error("[Email Welcome] Dispatch failed:", {
+        endpoint,
+        method: "POST",
         status: res.status,
+        statusText: res.statusText,
         email: user.email,
         data,
       });
@@ -240,7 +297,7 @@ export async function triggerWelcomeEmail(
         sent: false,
         configured: Boolean(data.configured),
         subject: "Registrasi Sukses",
-        error: data.error || data.message,
+        error: errorDetail,
         message:
           data.message || "Email verifikasi Firebase telah dikirim ke kotak masuk Anda.",
       };
@@ -248,7 +305,12 @@ export async function triggerWelcomeEmail(
     return data as WelcomeEmailResult;
   } catch (err) {
     const { code, message } = extractFirebaseErrorDetails(err);
-    console.error("[Email Welcome] Network or token error:", { code, message, error: err });
+    console.error("[Email Welcome] Network or token error:", {
+      endpoint,
+      code,
+      message,
+      error: err,
+    });
     return {
       sent: false,
       configured: false,

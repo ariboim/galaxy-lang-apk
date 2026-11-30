@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { CURATED_EXERCISES } from "../data/languages";
+import { buildApiUrl } from "../lib/api";
 import type {
   DifficultyLevel,
   ExerciseItem,
@@ -105,7 +106,7 @@ export function LessonPracticeModal({
       }
 
       try {
-        const res = await fetch("/api/tutor/lesson-pack", {
+        const res = await fetch(buildApiUrl("/api/tutor/lesson-pack"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -197,7 +198,7 @@ export function LessonPracticeModal({
     setLoadingExplain(true);
     setExplainError(null);
     try {
-      const res = await fetch("/api/tutor/explain-mistake", {
+      const res = await fetch(buildApiUrl("/api/tutor/explain-mistake"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

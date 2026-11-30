@@ -233,7 +233,7 @@ export function AuthSection({
   };
 
   const handleCheckGoogleActivation = async () => {
-    if (!onRefreshGoogleActivation) return;
+    if (!onRefreshGoogleActivation || checkingVerify || resending || activatingAccount) return;
     setCheckingVerify(true);
     setErrorMessage(null);
     setInfoMessage(null);
@@ -255,7 +255,7 @@ export function AuthSection({
   };
 
   const handleResendGoogleActivation = async () => {
-    if (!onResendGoogleActivation) return;
+    if (!onResendGoogleActivation || resending || activatingAccount || checkingVerify) return;
     setResending(true);
     setErrorMessage(null);
     setInfoMessage(null);
@@ -264,10 +264,10 @@ export function AuthSection({
       const res = await onResendGoogleActivation();
       if (res?.sent) {
         setInfoMessage(
-          `Email aktivasi baru telah dikirim ke ${pendingGoogleActivationUser?.email || "Gmail Anda"}.`
+          `Pengiriman ulang berhasil! Silakan periksa kotak masuk (atau folder Spam/Promosi) di ${pendingGoogleActivationUser?.email || "Gmail Anda"}.`
         );
-      } else if (res) {
-        setErrorMessage(res.error || res.message || "Gagal mengirim ulang email aktivasi.");
+      } else if (!res) {
+        setErrorMessage("Sesi login tidak ditemukan. Silakan masuk ulang dengan akun Google Anda.");
       }
     } catch (err) {
       const { code, message } = extractFirebaseErrorDetails(err);
@@ -288,7 +288,11 @@ export function AuthSection({
     );
     const emailFailedReason =
       activationEmailResult && !activationEmailResult.sent
-        ? activationEmailResult.error || activationEmailResult.message
+        ? activationEmailResult.error || activationEmailResult.message || null
+        : null;
+    const secondaryError =
+      displayedError && displayedError.trim() !== (emailFailedReason || "").trim()
+        ? displayedError
         : null;
 
     return (
@@ -329,7 +333,10 @@ export function AuthSection({
 
         {emailDispatched && (
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs sm:text-sm text-emerald-900 space-y-1">
-            <p className="font-bold">Email Aktivasi Terkirim</p>
+            <p className="font-bold flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+              <span>Email Aktivasi Terkirim</span>
+            </p>
             <p className="text-emerald-800 leading-relaxed">
               Tautan aktivasi telah dikirim ke{" "}
               <strong>{pendingGoogleActivationUser.email}</strong>
@@ -355,10 +362,10 @@ export function AuthSection({
           </div>
         )}
 
-        {displayedError && (
+        {secondaryError && (
           <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-xs sm:text-sm font-medium text-rose-700 flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{displayedError}</span>
+            <span>{secondaryError}</span>
           </div>
         )}
 
@@ -366,29 +373,29 @@ export function AuthSection({
           <button
             type="button"
             onClick={handleCheckGoogleActivation}
-            disabled={checkingVerify || activatingAccount}
-            className="flex-1 min-h-[44px] px-5 py-3 rounded-2xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-sm font-bold border-b-4 border-sky-700 active:translate-y-0.5 transition-all inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+            disabled={checkingVerify || resending || activatingAccount}
+            className="flex-1 min-h-[44px] px-5 py-3 rounded-2xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-bold border-b-4 border-sky-700 active:translate-y-0.5 transition-all inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
           >
             {checkingVerify ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <RefreshCw className="w-4 h-4" />
             )}
-            <span>Saya Sudah Aktivasi · Periksa Status</span>
+            <span>{checkingVerify ? "Memeriksa Status..." : "Saya Sudah Aktivasi · Periksa Status"}</span>
           </button>
 
           <button
             type="button"
             onClick={handleResendGoogleActivation}
-            disabled={resending || activatingAccount}
-            className="min-h-[44px] px-4 py-3 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+            disabled={resending || activatingAccount || checkingVerify}
+            className="min-h-[44px] px-4 py-3 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed text-slate-700 text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
           >
             {resending ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <Mail className="w-4 h-4" />
             )}
-            <span>Kirim Ulang Email Aktivasi</span>
+            <span>{resending ? "Mengirim Ulang..." : "Kirim Ulang Email Aktivasi"}</span>
           </button>
         </div>
 

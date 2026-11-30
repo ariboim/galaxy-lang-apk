@@ -221,9 +221,6 @@ export default function App() {
         }
         if (activationEmail) {
           setActivationEmailStatus(activationEmail);
-          if (!activationEmail.sent && (activationEmail.error || activationEmail.message)) {
-            setAuthRedirectError(activationEmail.error || activationEmail.message);
-          }
         }
 
         const unsub = subscribeToUserAccount(
@@ -434,8 +431,8 @@ export default function App() {
     if (!current) return null;
     const { result } = await resendGoogleActivationEmail(current, userProfile?.fullName);
     setActivationEmailStatus(result);
-    if (!result.sent && (result.error || result.message)) {
-      setAuthRedirectError(result.error || result.message);
+    if (result.sent) {
+      setAuthRedirectError(null);
     }
     return result;
   };

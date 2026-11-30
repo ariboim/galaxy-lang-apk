@@ -12,6 +12,7 @@ import {
   Send,
   Volume2,
 } from "lucide-react";
+import { buildApiUrl } from "../lib/api";
 import type {
   DifficultyLevel,
   LanguageItem,
@@ -110,7 +111,7 @@ export function TutorConversationView({
     setExpandedMistakes({});
 
     try {
-      const res = await fetch("/api/tutor/scenario-start", {
+      const res = await fetch(buildApiUrl("/api/tutor/scenario-start"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -182,7 +183,7 @@ export function TutorConversationView({
     setError(null);
 
     try {
-      const res = await fetch("/api/tutor/chat", {
+      const res = await fetch(buildApiUrl("/api/tutor/chat"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

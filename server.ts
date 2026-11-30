@@ -159,6 +159,37 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
 
+  app.use("/api", (req, res, next) => {
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+    if (origin) {
+      try {
+        const parsed = new URL(origin);
+        const host = parsed.hostname.toLowerCase();
+        const isAllowed =
+          (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+          (host === "www.superlingo.my.id" ||
+            host === "superlingo.my.id" ||
+            host.endsWith(".pages.dev") ||
+            host.endsWith(".run.app") ||
+            host === "localhost" ||
+            host === "127.0.0.1");
+        if (isAllowed) {
+          res.setHeader("Access-Control-Allow-Origin", `${parsed.protocol}//${parsed.host}`);
+          res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+          res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+          res.setHeader("Vary", "Origin");
+        }
+      } catch {
+        // ignore invalid Origin header
+      }
+    }
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, service: "superlingo-tutor" });
   });
@@ -548,6 +579,15 @@ async function startServer() {
       console.error("Welcome email endpoint error:", error);
       res.status(401).json({ error: "Unauthorized or invalid welcome email request." });
     }
+  });
+
+  app.all("/api/auth/*", (req, res) => {
+    res.status(405).json({
+      sent: false,
+      configured: false,
+      error: `Method ${req.method} tidak diizinkan pada ${req.path}. Gunakan POST.`,
+      message: `Method ${req.method} tidak diizinkan pada endpoint ini.`,
+    });
   });
 
   app.post("/api/tutor/scenario-start", async (req, res) => {
