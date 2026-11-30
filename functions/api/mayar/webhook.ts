@@ -1,21 +1,15 @@
 import {
   constantTimeEqual,
-  forwardMayarWebhookEvent,
   inspectMayarWebhookEvent,
   recordMayarWebhookPayload,
   sendFonnteWhatsAppConfirmation,
   updateSupabaseUserStatusOnPurchase,
-  type DownstreamWebhookEnv,
   type FonnteWebhookEnv,
   type SupabaseActivationEnv,
 } from "../../../shared/mayar";
 
-interface WebhookEnv
-  extends DownstreamWebhookEnv,
-    SupabaseActivationEnv,
-    FonnteWebhookEnv {
+interface WebhookEnv extends SupabaseActivationEnv, FonnteWebhookEnv {
   MAYAR_WEBHOOK_TOKEN?: string;
-  MAYAR_WEBHOOK_SECRET?: string;
 }
 
 interface WebhookContext {
@@ -149,12 +143,8 @@ export async function onRequest(context: WebhookContext): Promise<Response> {
   const payload = parsedResult.payload;
   const inspection = inspectMayarWebhookEvent(payload);
 
-  // 1. Verifikasi Webhook Token Mayar dari Cloudflare Environment Variable: MAYAR_WEBHOOK_TOKEN
-  const configuredToken = (
-    env.MAYAR_WEBHOOK_TOKEN ||
-    env.MAYAR_WEBHOOK_SECRET ||
-    ""
-  ).trim();
+  // 1. Verifikasi Webhook Token Mayar (MAYAR_WEBHOOK_TOKEN)
+  const configuredToken = (env.MAYAR_WEBHOOK_TOKEN || "").trim();
   const incomingToken = extractIncomingToken(request);
   const tokenMatches = configuredToken
     ? Boolean(incomingToken && constantTimeEqual(incomingToken, configuredToken))
@@ -174,44 +164,27 @@ export async function onRequest(context: WebhookContext): Promise<Response> {
   const recorded = isVerifiedTransaction ? recordMayarWebhookPayload(payload) : null;
   const shouldActivatePurchase = isVerifiedTransaction && inspection.isPurchaseSuccess;
 
-  const backgroundTasks: Promise<unknown>[] = [
-    forwardMayarWebhookEvent({
-      env,
-      inspection,
-      recordedPayment: recorded,
-      tokenVerified: tokenMatches,
-      rawPayload: payload,
-    }),
-  ];
-
   if (shouldActivatePurchase) {
-    // 2. Update status user di database Supabase menjadi 'active' / 'premium'
-    //    Menggunakan env.SUPABASE_URL dan env.SUPABASE_SERVICE_ROLE_KEY
-    backgroundTasks.push(
+    const automationTasks = Promise.allSettled([
+      // 2. Update status user di Supabase menjadi 'active' / 'premium'
       updateSupabaseUserStatusOnPurchase({
         env,
         inspection,
         recordedPayment: recorded,
-      })
-    );
-
-    // 3. Kirim pesan WhatsApp ucapan terima kasih & konfirmasi akses via API Fonnte
-    //    Menggunakan env.FONNTE_TOKEN
-    backgroundTasks.push(
+      }),
+      // 3. Kirim pesan WhatsApp konfirmasi akses via Fonnte (FONNTE_TOKEN)
       sendFonnteWhatsAppConfirmation({
         env,
         inspection,
         recordedPayment: recorded,
-      })
-    );
-  }
+      }),
+    ]).catch((err) => {
+      console.error("[Mayar Webhook] Background automation error:", err);
+    });
 
-  const combinedTask = Promise.allSettled(backgroundTasks).catch((err) => {
-    console.error("[Mayar Webhook] Background automation error:", err);
-  });
-
-  if (typeof context.waitUntil === "function") {
-    context.waitUntil(combinedTask);
+    if (typeof context.waitUntil === "function") {
+      context.waitUntil(automationTasks);
+    }
   }
 
   return jsonRes(200, {
@@ -225,8 +198,8 @@ export async function onRequest(context: WebhookContext): Promise<Response> {
     recorded: Boolean(recorded),
     planId: recorded?.planId || null,
     integrationsConfigured: {
-      supabase: Boolean(env.SUPABASE_URL && (env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_API_KEY)),
-      fonnte: Boolean(env.FONNTE_TOKEN || env.FONNTE_API_KEY),
+      supabase: Boolean(env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY),
+      fonnte: Boolean(env.FONNTE_TOKEN),
     },
   });
 }

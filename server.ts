@@ -11,7 +11,6 @@ import firebaseConfig from "./firebase-applet-config.json" with { type: "json" }
 import {
   constantTimeEqual,
   findRecordedWebhookPayment,
-  forwardMayarWebhookEvent,
   getMayarPlan,
   inspectMayarWebhookEvent,
   queryMayarApiForPaidTransaction,
@@ -1069,11 +1068,7 @@ Include:
     }
 
     const inspection = inspectMayarWebhookEvent(payload);
-    const configuredToken = (
-      process.env.MAYAR_WEBHOOK_TOKEN ||
-      process.env.MAYAR_WEBHOOK_SECRET ||
-      ""
-    ).trim();
+    const configuredToken = (process.env.MAYAR_WEBHOOK_TOKEN || "").trim();
 
     const authHeader =
       typeof req.headers.authorization === "string" ? req.headers.authorization : "";
@@ -1115,55 +1110,30 @@ Include:
     const recorded = isVerifiedTransaction ? recordMayarWebhookPayload(payload) : null;
     const shouldActivatePurchase = isVerifiedTransaction && inspection.isPurchaseSuccess;
 
-    const backgroundTasks: Promise<unknown>[] = [
-      forwardMayarWebhookEvent({
-        env: {
-          MAKE_WEBHOOK_URL: process.env.MAKE_WEBHOOK_URL,
-          SUPABASE_WEBHOOK_URL: process.env.SUPABASE_WEBHOOK_URL,
-          SUPABASE_API_KEY: process.env.SUPABASE_API_KEY,
-          SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
-          FORWARD_WEBHOOK_URL: process.env.FORWARD_WEBHOOK_URL,
-          FORWARD_WEBHOOK_SECRET: process.env.FORWARD_WEBHOOK_SECRET,
-        },
-        inspection,
-        recordedPayment: recorded,
-        tokenVerified: tokenMatches,
-        rawPayload: payload,
-      }),
-    ];
-
     if (shouldActivatePurchase) {
-      backgroundTasks.push(
+      void Promise.allSettled([
         updateSupabaseUserStatusOnPurchase({
           env: {
             SUPABASE_URL: process.env.SUPABASE_URL,
             SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
-            SUPABASE_API_KEY: process.env.SUPABASE_API_KEY,
             SUPABASE_USERS_TABLE: process.env.SUPABASE_USERS_TABLE,
             SUPABASE_EMAIL_COLUMN: process.env.SUPABASE_EMAIL_COLUMN,
             SUPABASE_ACTIVE_STATUS: process.env.SUPABASE_ACTIVE_STATUS,
           },
           inspection,
           recordedPayment: recorded,
-        })
-      );
-
-      backgroundTasks.push(
+        }),
         sendFonnteWhatsAppConfirmation({
           env: {
             FONNTE_TOKEN: process.env.FONNTE_TOKEN,
-            FONNTE_API_KEY: process.env.FONNTE_API_KEY,
-            FONNTE_API_URL: process.env.FONNTE_API_URL,
           },
           inspection,
           recordedPayment: recorded,
-        })
-      );
+        }),
+      ]).catch((err) => {
+        console.error("[Mayar Webhook] Background automation error:", err);
+      });
     }
-
-    void Promise.allSettled(backgroundTasks).catch((err) => {
-      console.error("[Mayar Webhook] Background automation error:", err);
-    });
 
     res.status(200).json({
       ok: true,

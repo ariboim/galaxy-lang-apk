@@ -628,154 +628,9 @@ export function isSafeOutboundWebhookUrl(rawUrl: string | undefined | null): str
   }
 }
 
-export interface DownstreamWebhookEnv {
-  MAKE_WEBHOOK_URL?: string;
-  SUPABASE_WEBHOOK_URL?: string;
-  SUPABASE_API_KEY?: string;
-  SUPABASE_SERVICE_ROLE_KEY?: string;
-  FORWARD_WEBHOOK_URL?: string;
-  FORWARD_WEBHOOK_SECRET?: string;
-}
-
-export interface ForwardMayarResult {
-  target: "make" | "supabase" | "custom";
-  ok: boolean;
-  status?: number;
-  error?: string;
-}
-
-export async function forwardMayarWebhookEvent(params: {
-  env: DownstreamWebhookEnv;
-  inspection: MayarWebhookInspection;
-  recordedPayment: VerifiedMayarPayment | null;
-  tokenVerified: boolean;
-  rawPayload: unknown;
-}): Promise<ForwardMayarResult[]> {
-  const { env, inspection, recordedPayment, tokenVerified, rawPayload } = params;
-
-  const targets: Array<{
-    name: "make" | "supabase" | "custom";
-    url: string | null;
-    headers: Record<string, string>;
-  }> = [];
-
-  const makeUrl = isSafeOutboundWebhookUrl(env.MAKE_WEBHOOK_URL);
-  if (makeUrl) {
-    targets.push({
-      name: "make",
-      url: makeUrl,
-      headers: { "Content-Type": "application/json" },
-    });
-  } else if ((env.MAKE_WEBHOOK_URL || "").trim()) {
-    console.warn("[Mayar Webhook] Skipped invalid/non-HTTPS MAKE_WEBHOOK_URL");
-  }
-
-  const supabaseUrl = isSafeOutboundWebhookUrl(env.SUPABASE_WEBHOOK_URL);
-  if (supabaseUrl) {
-    const supabaseKey = (env.SUPABASE_API_KEY || env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    };
-    if (supabaseKey) {
-      headers["apikey"] = supabaseKey;
-      headers["Authorization"] = `Bearer ${supabaseKey}`;
-    }
-    targets.push({ name: "supabase", url: supabaseUrl, headers });
-  } else if ((env.SUPABASE_WEBHOOK_URL || "").trim()) {
-    console.warn("[Mayar Webhook] Skipped invalid/non-HTTPS SUPABASE_WEBHOOK_URL");
-  }
-
-  const customUrl = isSafeOutboundWebhookUrl(env.FORWARD_WEBHOOK_URL);
-  if (customUrl) {
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    };
-    const secret = (env.FORWARD_WEBHOOK_SECRET || "").trim();
-    if (secret) {
-      headers["x-webhook-secret"] = secret;
-    }
-    targets.push({ name: "custom", url: customUrl, headers });
-  } else if ((env.FORWARD_WEBHOOK_URL || "").trim()) {
-    console.warn("[Mayar Webhook] Skipped invalid/non-HTTPS FORWARD_WEBHOOK_URL");
-  }
-
-  if (targets.length === 0) {
-    return [];
-  }
-
-  const envelope = {
-    source: "superlingo-mayar-webhook",
-    receivedAt: new Date().toISOString(),
-    tokenVerified,
-    isTestEvent: inspection.isTestEvent,
-    event: inspection.eventType,
-    transaction: {
-      transactionId: inspection.transactionId || recordedPayment?.transactionId || null,
-      status: inspection.status || null,
-      customerEmail: inspection.customerEmail || null,
-      customerName: inspection.customerName || null,
-      amount: inspection.amount || recordedPayment?.amount || 0,
-      productName: inspection.productName || null,
-      planId: recordedPayment?.planId || null,
-    },
-    payload: rawPayload,
-  };
-
-  const results: ForwardMayarResult[] = [];
-
-  await Promise.all(
-    targets.map(async (target) => {
-      if (!target.url) return;
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000);
-        const response = await fetch(target.url, {
-          method: "POST",
-          headers: target.headers,
-          body: JSON.stringify(envelope),
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-
-        if (!response.ok) {
-          const text = await response.text().catch(() => "");
-          console.error(
-            `[Mayar Webhook] Forwarding to ${target.name} failed with HTTP ${response.status}:`,
-            text.slice(0, 300)
-          );
-          results.push({
-            target: target.name,
-            ok: false,
-            status: response.status,
-            error: `HTTP ${response.status}`,
-          });
-          return;
-        }
-
-        results.push({
-          target: target.name,
-          ok: true,
-          status: response.status,
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error(`[Mayar Webhook] Forwarding to ${target.name} error:`, msg);
-        results.push({
-          target: target.name,
-          ok: false,
-          error: msg,
-        });
-      }
-    })
-  );
-
-  return results;
-}
-
 export interface SupabaseActivationEnv {
   SUPABASE_URL?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
-  SUPABASE_API_KEY?: string;
   SUPABASE_USERS_TABLE?: string;
   SUPABASE_EMAIL_COLUMN?: string;
   SUPABASE_ACTIVE_STATUS?: string;
@@ -804,7 +659,7 @@ export async function updateSupabaseUserStatusOnPurchase(params: {
 }): Promise<SupabaseActivationResult> {
   const { env, inspection, recordedPayment } = params;
   const safeSupabaseUrl = isSafeOutboundWebhookUrl(env.SUPABASE_URL);
-  const serviceKey = (env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_API_KEY || "").trim();
+  const serviceKey = (env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
 
   if (!safeSupabaseUrl || !serviceKey) {
     return {
@@ -936,8 +791,6 @@ export async function updateSupabaseUserStatusOnPurchase(params: {
 
 export interface FonnteWebhookEnv {
   FONNTE_TOKEN?: string;
-  FONNTE_API_KEY?: string;
-  FONNTE_API_URL?: string;
 }
 
 export interface FonnteSendResult {
@@ -953,7 +806,7 @@ export async function sendFonnteWhatsAppConfirmation(params: {
   recordedPayment: VerifiedMayarPayment | null;
 }): Promise<FonnteSendResult> {
   const { env, inspection, recordedPayment } = params;
-  const fonnteToken = (env.FONNTE_TOKEN || env.FONNTE_API_KEY || "").trim();
+  const fonnteToken = (env.FONNTE_TOKEN || "").trim();
   if (!fonnteToken) {
     return {
       ok: false,
@@ -971,8 +824,7 @@ export async function sendFonnteWhatsAppConfirmation(params: {
     };
   }
 
-  const fonnteUrl =
-    isSafeOutboundWebhookUrl(env.FONNTE_API_URL) || "https://api.fonnte.com/send";
+  const fonnteUrl = "https://api.fonnte.com/send";
 
   const planId =
     recordedPayment?.planId ||
