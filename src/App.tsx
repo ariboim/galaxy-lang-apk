@@ -36,7 +36,9 @@ import { auth } from "./lib/firebase";
 import {
   completeGoogleRedirectSignIn,
   ensureUserProfileDocument,
+  extractFirebaseErrorDetails,
   logoutUserAccount,
+  mapFirebaseAuthError,
   subscribeToUserAccount,
   syncSubscriptionToFirestore,
   syncTrialUsedToFirestore,
@@ -114,6 +116,8 @@ export default function App() {
   const [languageProgressList, setLanguageProgressList] = useState<LanguageProgressDoc[]>([]);
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [dashboardError, setDashboardError] = useState<Error | null>(null);
+  const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
+  const [checkingRedirectAuth, setCheckingRedirectAuth] = useState(true);
   const hydratedCloudUidRef = useRef<string | null>(null);
   const unsubFirestoreRef = useRef<(() => void) | null>(null);
 
@@ -230,9 +234,26 @@ export default function App() {
   useEffect(() => {
     let active = true;
 
-    void completeGoogleRedirectSignIn().catch((err) => {
-      console.warn("Google redirect result check:", err);
-    });
+    void completeGoogleRedirectSignIn()
+      .then((redirectUser) => {
+        if (!active) return;
+        if (redirectUser) {
+          setAuthRedirectError(null);
+          setActiveTab("dashboard");
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        const { code, message } = extractFirebaseErrorDetails(err);
+        console.error("[App] Google redirect sign-in failed:", { code, message, error: err });
+        setAuthRedirectError(mapFirebaseAuthError(err));
+        setActiveTab("dashboard");
+      })
+      .finally(() => {
+        if (active) {
+          setCheckingRedirectAuth(false);
+        }
+      });
 
     const unsubAuth = onAuthStateChanged(auth, (user) => {
       if (unsubFirestoreRef.current) {
@@ -909,6 +930,9 @@ export default function App() {
                     pendingVerificationUser={
                       authUser && !emailVerifiedFlag ? authUser : null
                     }
+                    externalError={authRedirectError}
+                    onClearExternalError={() => setAuthRedirectError(null)}
+                    checkingRedirect={checkingRedirectAuth}
                     onVerificationRefreshed={handleVerificationRefreshed}
                     onAuthSuccess={() => setActiveTab("dashboard")}
                   />

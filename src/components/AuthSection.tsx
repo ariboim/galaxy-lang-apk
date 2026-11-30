@@ -16,8 +16,10 @@ import {
 } from "lucide-react";
 import type { WelcomeEmailResult } from "../types";
 import {
+  extractFirebaseErrorDetails,
   loginWithEmailPassword,
   loginWithGoogleAccount,
+  loginWithGoogleRedirect,
   logoutUserAccount,
   mapFirebaseAuthError,
   registerWithEmailPassword,
@@ -26,6 +28,9 @@ import {
 
 interface AuthSectionProps {
   pendingVerificationUser: User | null;
+  externalError?: string | null;
+  onClearExternalError?: () => void;
+  checkingRedirect?: boolean;
   onVerificationRefreshed: () => Promise<void>;
   onAuthSuccess?: () => void;
 }
@@ -36,6 +41,9 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function AuthSection({
   pendingVerificationUser,
+  externalError = null,
+  onClearExternalError,
+  checkingRedirect = false,
   onVerificationRefreshed,
   onAuthSuccess,
 }: AuthSectionProps) {
@@ -47,6 +55,7 @@ export function AuthSection({
 
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
+  const [showGoogleRedirectAction, setShowGoogleRedirectAction] = useState(false);
   const [resending, setResending] = useState(false);
   const [checkingVerify, setCheckingVerify] = useState(false);
 
@@ -54,10 +63,15 @@ export function AuthSection({
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [welcomeStatus, setWelcomeStatus] = useState<WelcomeEmailResult | null>(null);
 
+  const isInIframe = typeof window !== "undefined" && window.self !== window.top;
+  const displayedError = errorMessage || externalError;
+
   const handleModeSwitch = (nextMode: AuthMode) => {
     setMode(nextMode);
     setErrorMessage(null);
     setInfoMessage(null);
+    setShowGoogleRedirectAction(false);
+    onClearExternalError?.();
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -118,14 +132,44 @@ export function AuthSection({
   const handleGoogleLogin = async () => {
     setErrorMessage(null);
     setInfoMessage(null);
+    setShowGoogleRedirectAction(false);
+    onClearExternalError?.();
     setGoogleSubmitting(true);
     try {
-      await loginWithGoogleAccount();
+      const result = await loginWithGoogleAccount();
+      if (result.redirecting) {
+        setInfoMessage(
+          "Mengalihkan ke halaman pemilihan akun Google/Gmail..."
+        );
+        return;
+      }
       onAuthSuccess?.();
     } catch (err) {
-      console.error("Google Sign-In error:", err);
+      const { code, message } = extractFirebaseErrorDetails(err);
+      console.error("[AuthSection] Google login failed:", { code, message, error: err });
       setErrorMessage(mapFirebaseAuthError(err));
+      setShowGoogleRedirectAction(true);
     } finally {
+      setGoogleSubmitting(false);
+    }
+  };
+
+  const handleGoogleRedirectLogin = async () => {
+    setErrorMessage(null);
+    setInfoMessage("Mengalihkan ke halaman pemilihan akun Google...");
+    onClearExternalError?.();
+    setGoogleSubmitting(true);
+    try {
+      await loginWithGoogleRedirect();
+    } catch (err) {
+      const { code, message } = extractFirebaseErrorDetails(err);
+      console.error("[AuthSection] Google redirect login failed:", {
+        code,
+        message,
+        error: err,
+      });
+      setInfoMessage(null);
+      setErrorMessage(mapFirebaseAuthError(err));
       setGoogleSubmitting(false);
     }
   };
@@ -316,16 +360,45 @@ export function AuthSection({
         </button>
       </div>
 
+      {checkingRedirect && (
+        <div className="rounded-2xl border border-sky-200 bg-sky-50 p-3.5 text-xs sm:text-sm font-medium text-sky-800 flex items-center gap-2.5">
+          <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+          <span>Memeriksa status login Google Anda...</span>
+        </div>
+      )}
+
       {infoMessage && (
         <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs sm:text-sm font-medium text-emerald-800">
           {infoMessage}
         </div>
       )}
 
-      {errorMessage && (
-        <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-xs sm:text-sm font-medium text-rose-700 flex items-start gap-2.5">
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span className="leading-relaxed">{errorMessage}</span>
+      {displayedError && (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-xs sm:text-sm font-medium text-rose-700 space-y-2.5">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="leading-relaxed">{displayedError}</span>
+          </div>
+          {showGoogleRedirectAction && !isInIframe && (
+            <button
+              type="button"
+              onClick={handleGoogleRedirectLogin}
+              disabled={googleSubmitting}
+              className="w-full min-h-[40px] px-3.5 py-2 rounded-xl border border-rose-300 bg-white hover:bg-rose-100/60 text-rose-800 text-xs font-bold transition-colors cursor-pointer"
+            >
+              Coba Lanjutkan dengan Google (Mode Redirect Halaman Penuh)
+            </button>
+          )}
+          {showGoogleRedirectAction && isInIframe && typeof window !== "undefined" && (
+            <a
+              href={window.location.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="block w-full text-center min-h-[40px] px-3.5 py-2.5 rounded-xl border border-rose-300 bg-white hover:bg-rose-100/60 text-rose-800 text-xs font-bold transition-colors"
+            >
+              Buka di Tab Browser Penuh untuk Login Google
+            </a>
+          )}
         </div>
       )}
 
@@ -442,10 +515,10 @@ export function AuthSection({
       <button
         type="button"
         onClick={handleGoogleLogin}
-        disabled={submitting || googleSubmitting}
+        disabled={submitting || googleSubmitting || checkingRedirect}
         className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-800 text-sm font-bold inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap"
       >
-        {googleSubmitting ? (
+        {googleSubmitting || checkingRedirect ? (
           <Loader2 className="w-4 h-4 animate-spin text-slate-600" />
         ) : (
           <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -467,7 +540,7 @@ export function AuthSection({
             />
           </svg>
         )}
-        <span>Masuk dengan Google</span>
+        <span>Lanjutkan dengan Google</span>
       </button>
     </section>
   );

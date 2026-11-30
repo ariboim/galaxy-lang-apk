@@ -1,9 +1,48 @@
-import { getApps, initializeApp } from "firebase/app";
+import { getApps, initializeApp, type FirebaseOptions } from "firebase/app";
 import { getAuth } from "firebase/auth";
 import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
 
-export const FIREBASE_AUTH_DOMAIN = firebaseConfig.authDomain;
+function readConfigValue(envVal: unknown, fallbackVal: string): string {
+  if (typeof envVal === "string" && envVal.trim().length > 0) {
+    return envVal.trim();
+  }
+  return fallbackVal;
+}
+
+const env = (import.meta as unknown as { env?: Record<string, unknown> }).env ?? {};
+
+export const resolvedFirebaseConfig: FirebaseOptions & { firestoreDatabaseId: string } = {
+  apiKey: readConfigValue(env.VITE_FIREBASE_API_KEY, firebaseConfig.apiKey),
+  authDomain: readConfigValue(env.VITE_FIREBASE_AUTH_DOMAIN, firebaseConfig.authDomain),
+  projectId: readConfigValue(env.VITE_FIREBASE_PROJECT_ID, firebaseConfig.projectId),
+  appId: readConfigValue(env.VITE_FIREBASE_APP_ID, firebaseConfig.appId),
+  storageBucket: readConfigValue(env.VITE_FIREBASE_STORAGE_BUCKET, firebaseConfig.storageBucket),
+  messagingSenderId: readConfigValue(
+    env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    firebaseConfig.messagingSenderId
+  ),
+  firestoreDatabaseId: readConfigValue(
+    env.VITE_FIREBASE_FIRESTORE_DATABASE_ID,
+    firebaseConfig.firestoreDatabaseId
+  ),
+};
+
+const missingFirebaseKeys = (["apiKey", "authDomain", "projectId", "appId"] as const).filter(
+  (key) => {
+    const val = resolvedFirebaseConfig[key];
+    return typeof val !== "string" || val.trim().length === 0;
+  }
+);
+
+if (missingFirebaseKeys.length > 0) {
+  console.error(
+    "[Firebase Config] Missing required Firebase configuration fields:",
+    missingFirebaseKeys.join(", ")
+  );
+}
+
+export const FIREBASE_AUTH_DOMAIN = String(resolvedFirebaseConfig.authDomain || "");
 export const APP_CANONICAL_URL = "https://www.superlingo.my.id";
 export const AUTH_REDIRECT_CALLBACK_URL = `${APP_CANONICAL_URL}/?tab=dashboard`;
 
@@ -18,11 +57,11 @@ export function getAuthRedirectCallbackUrl(): string {
   return AUTH_REDIRECT_CALLBACK_URL;
 }
 
-const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
+const app = getApps().length > 0 ? getApps()[0] : initializeApp(resolvedFirebaseConfig);
 
 export const auth = getAuth(app);
 auth.useDeviceLanguage();
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId);
 
 export enum OperationType {
   CREATE = "create",

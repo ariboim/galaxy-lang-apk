@@ -61,12 +61,25 @@ export function deriveSubscriptionTier(
   return "Pro";
 }
 
-export function mapFirebaseAuthError(error: unknown): string {
+export function extractFirebaseErrorDetails(error: unknown): {
+  code: string;
+  message: string;
+} {
   const code =
     typeof error === "object" && error !== null && "code" in error
-      ? String((error as { code?: unknown }).code)
+      ? String((error as { code?: unknown }).code || "")
       : "";
-  const msg = error instanceof Error ? error.message : String(error ?? "");
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "object" && error !== null && "message" in error
+        ? String((error as { message?: unknown }).message || "")
+        : String(error ?? "Terjadi kesalahan autentikasi.");
+  return { code, message };
+}
+
+export function mapFirebaseAuthError(error: unknown): string {
+  const { code, message: msg } = extractFirebaseErrorDetails(error);
 
   if (code === "auth/email-already-in-use") {
     return "Email ini sudah terdaftar. Silakan masuk menggunakan tab Login.";
@@ -88,28 +101,39 @@ export function mapFirebaseAuthError(error: unknown): string {
     return "Terlalu banyak percobaan login. Tunggu beberapa saat sebelum mencoba lagi.";
   }
   if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
-    return "Login Google dibatalkan sebelum selesai.";
+    return "Proses login Google dibatalkan atau jendela pemilihan akun ditutup sebelum selesai. Silakan klik 'Lanjutkan dengan Google' lagi.";
   }
   if (code === "auth/popup-blocked") {
-    return "Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini atau buka aplikasi di tab penuh.";
+    return "Popup pemilihan akun Google diblokir oleh browser. Izinkan popup atau gunakan mode alihkan halaman penuh di bawah.";
   }
   if (code === "auth/unauthorized-domain") {
     const host = typeof window !== "undefined" ? window.location.hostname : "domain ini";
-    return `Domain "${host}" belum terdaftar di Firebase Console (Authentication > Settings > Authorized domains). Tambahkan "${host}" agar login Google dapat dibuka.`;
+    return `Domain "${host}" belum terdaftar di Authorized domains Firebase Authentication.`;
   }
   if (code === "auth/account-exists-with-different-credential") {
     return "Email ini sudah terdaftar dengan metode login lain (Email/Password). Silakan masuk menggunakan Email & Password.";
   }
-  if (code === "auth/operation-not-supported-in-this-environment") {
-    return "Lingkungan browser saat ini membatasi popup login Google. Buka aplikasi di tab browser penuh lalu coba lagi.";
+  if (
+    code === "auth/operation-not-supported-in-this-environment" ||
+    code === "auth/web-storage-unsupported"
+  ) {
+    return "Browser atau mode saat ini tidak mendukung popup login Google. Gunakan mode alihkan halaman penuh atau buka di browser utama.";
+  }
+  if (code === "auth/internal-error") {
+    return "Gagal membuka pemilih akun Google (kemungkinan popup atau cookie pihak ketiga diblokir browser). Coba gunakan tombol mode alihkan halaman penuh.";
+  }
+  if (code === "auth/invalid-api-key" || code === "auth/app-not-authorized") {
+    return "Konfigurasi Firebase pada build ini tidak sesuai dengan proyek Firebase. Periksa apiKey dan appId.";
   }
   if (code === "auth/operation-not-allowed") {
     return "Metode login belum diaktifkan di Firebase Console (Authentication > Sign-in method).";
   }
   if (code === "auth/network-request-failed") {
-    return "Koneksi internet bermasalah. Periksa jaringan Anda lalu coba lagi.";
+    return "Koneksi internet bermasalah saat menghubungi Google. Periksa jaringan Anda lalu coba lagi.";
   }
-  return msg || "Terjadi kendala autentikasi. Silakan coba lagi.";
+  return code
+    ? `Kendala autentikasi (${code}): ${msg || "Silakan coba lagi."}`
+    : msg || "Terjadi kendala autentikasi. Silakan coba lagi.";
 }
 
 export async function triggerWelcomeEmail(
@@ -211,7 +235,8 @@ export async function loginWithEmailPassword(params: {
 }
 
 export async function loginWithGoogleAccount(): Promise<{
-  user: User;
+  user: User | null;
+  redirecting: boolean;
   isNewOrWelcomeSent: boolean;
 }> {
   const provider = createGoogleAuthProvider();
@@ -219,27 +244,76 @@ export async function loginWithGoogleAccount(): Promise<{
     const credential = await signInWithPopup(auth, provider);
     return {
       user: credential.user,
+      redirecting: false,
       isNewOrWelcomeSent: false,
     };
   } catch (error) {
-    const code =
-      typeof error === "object" && error !== null && "code" in error
-        ? String((error as { code?: unknown }).code)
-        : "";
+    const { code, message } = extractFirebaseErrorDetails(error);
+    console.error("[Firebase Auth] signInWithPopup error:", {
+      code,
+      message,
+      error,
+    });
+
     const isInIframe = typeof window !== "undefined" && window.self !== window.top;
-    if (code === "auth/popup-blocked" && !isInIframe) {
-      await signInWithRedirect(auth, provider);
-      return new Promise<never>(() => {
-        // Redirecting top-level window to Google OAuth
-      });
+    const shouldFallbackToRedirect =
+      !isInIframe &&
+      (code === "auth/popup-blocked" ||
+        code === "auth/operation-not-supported-in-this-environment" ||
+        code === "auth/web-storage-unsupported" ||
+        code === "auth/internal-error");
+
+    if (shouldFallbackToRedirect) {
+      try {
+        await signInWithRedirect(auth, provider);
+        return {
+          user: null,
+          redirecting: true,
+          isNewOrWelcomeSent: false,
+        };
+      } catch (redirectError) {
+        const redirectDetails = extractFirebaseErrorDetails(redirectError);
+        console.error("[Firebase Auth] signInWithRedirect fallback error:", {
+          code: redirectDetails.code,
+          message: redirectDetails.message,
+          error: redirectError,
+        });
+        throw redirectError;
+      }
     }
+
+    throw error;
+  }
+}
+
+export async function loginWithGoogleRedirect(): Promise<void> {
+  const provider = createGoogleAuthProvider();
+  try {
+    await signInWithRedirect(auth, provider);
+  } catch (error) {
+    const { code, message } = extractFirebaseErrorDetails(error);
+    console.error("[Firebase Auth] signInWithRedirect error:", {
+      code,
+      message,
+      error,
+    });
     throw error;
   }
 }
 
 export async function completeGoogleRedirectSignIn(): Promise<User | null> {
-  const result = await getRedirectResult(auth);
-  return result?.user ?? null;
+  try {
+    const result = await getRedirectResult(auth);
+    return result?.user ?? null;
+  } catch (error) {
+    const { code, message } = extractFirebaseErrorDetails(error);
+    console.error("[Firebase Auth] getRedirectResult error:", {
+      code,
+      message,
+      error,
+    });
+    throw error;
+  }
 }
 
 export async function resendVerificationEmail(user: User): Promise<void> {
