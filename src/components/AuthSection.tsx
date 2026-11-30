@@ -28,10 +28,16 @@ import {
 
 interface AuthSectionProps {
   pendingVerificationUser: User | null;
+  pendingGoogleActivationUser?: User | null;
+  activationEmailResult?: WelcomeEmailResult | null;
+  activationEmailSentFlag?: boolean;
+  activatingAccount?: boolean;
   externalError?: string | null;
   onClearExternalError?: () => void;
   checkingRedirect?: boolean;
   onVerificationRefreshed: () => Promise<void>;
+  onRefreshGoogleActivation?: () => Promise<boolean>;
+  onResendGoogleActivation?: () => Promise<WelcomeEmailResult | null>;
   onAuthSuccess?: () => void;
 }
 
@@ -41,10 +47,16 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function AuthSection({
   pendingVerificationUser,
+  pendingGoogleActivationUser = null,
+  activationEmailResult = null,
+  activationEmailSentFlag = false,
+  activatingAccount = false,
   externalError = null,
   onClearExternalError,
   checkingRedirect = false,
   onVerificationRefreshed,
+  onRefreshGoogleActivation,
+  onResendGoogleActivation,
   onAuthSuccess,
 }: AuthSectionProps) {
   const [mode, setMode] = useState<AuthMode>("signup");
@@ -216,8 +228,186 @@ export function AuthSection({
     setErrorMessage(null);
     setInfoMessage(null);
     setWelcomeStatus(null);
+    onClearExternalError?.();
     await logoutUserAccount();
   };
+
+  const handleCheckGoogleActivation = async () => {
+    if (!onRefreshGoogleActivation) return;
+    setCheckingVerify(true);
+    setErrorMessage(null);
+    setInfoMessage(null);
+    onClearExternalError?.();
+    try {
+      const activated = await onRefreshGoogleActivation();
+      if (!activated) {
+        setInfoMessage(
+          "Status akun masih Menunggu Aktivasi. Silakan buka kotak masuk Gmail Anda dan klik tautan aktivasi di email Superlingo."
+        );
+      }
+    } catch (err) {
+      const { code, message } = extractFirebaseErrorDetails(err);
+      console.error("[AuthSection] Activation status check failed:", { code, message, error: err });
+      setErrorMessage(message || "Gagal memeriksa status aktivasi akun.");
+    } finally {
+      setCheckingVerify(false);
+    }
+  };
+
+  const handleResendGoogleActivation = async () => {
+    if (!onResendGoogleActivation) return;
+    setResending(true);
+    setErrorMessage(null);
+    setInfoMessage(null);
+    onClearExternalError?.();
+    try {
+      const res = await onResendGoogleActivation();
+      if (res?.sent) {
+        setInfoMessage(
+          `Email aktivasi baru telah dikirim ke ${pendingGoogleActivationUser?.email || "Gmail Anda"}.`
+        );
+      } else if (res) {
+        setErrorMessage(res.error || res.message || "Gagal mengirim ulang email aktivasi.");
+      }
+    } catch (err) {
+      const { code, message } = extractFirebaseErrorDetails(err);
+      console.error("[AuthSection] Resend Google activation email failed:", {
+        code,
+        message,
+        error: err,
+      });
+      setErrorMessage(message || "Gagal mengirim ulang email aktivasi.");
+    } finally {
+      setResending(false);
+    }
+  };
+
+  if (pendingGoogleActivationUser) {
+    const emailDispatched = Boolean(
+      activationEmailResult ? activationEmailResult.sent : activationEmailSentFlag
+    );
+    const emailFailedReason =
+      activationEmailResult && !activationEmailResult.sent
+        ? activationEmailResult.error || activationEmailResult.message
+        : null;
+
+    return (
+      <section className="rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 space-y-5 shadow-xs">
+        <div className="flex items-start gap-4">
+          <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+            <Mail className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5 min-w-0">
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-800">
+              Menunggu Aktivasi Akun Google
+            </span>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 text-balance">
+              Aktivasi Akun Superlingo Diperlukan
+            </h1>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Halo{" "}
+              <span className="font-bold text-slate-900">
+                {pendingGoogleActivationUser.displayName || "Pembelajar Superlingo"}
+              </span>
+              , pendaftaran dengan akun Google{" "}
+              <span className="font-semibold text-slate-900">
+                {pendingGoogleActivationUser.email}
+              </span>{" "}
+              telah tercatat. Untuk melanjutkan ke halaman utama{" "}
+              <strong className="text-slate-900">www.superlingo.my.id</strong>, buka email
+              aktivasi di kotak masuk Gmail Anda lalu klik tombol aktivasi.
+            </p>
+          </div>
+        </div>
+
+        {activatingAccount && (
+          <div className="rounded-2xl border border-sky-200 bg-sky-50 p-3.5 text-xs sm:text-sm font-medium text-sky-800 flex items-center gap-2.5">
+            <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+            <span>Mengaktifkan akun Superlingo Anda...</span>
+          </div>
+        )}
+
+        {emailDispatched && (
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs sm:text-sm text-emerald-900 space-y-1">
+            <p className="font-bold">Email Aktivasi Terkirim</p>
+            <p className="text-emerald-800 leading-relaxed">
+              Tautan aktivasi telah dikirim ke{" "}
+              <strong>{pendingGoogleActivationUser.email}</strong>
+              {activationEmailResult?.from ? ` dari ${activationEmailResult.from}` : ""}. Periksa
+              kotak masuk (atau folder Spam/Promosi) lalu klik tombol aktivasi di email tersebut.
+            </p>
+          </div>
+        )}
+
+        {emailFailedReason && (
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs sm:text-sm text-rose-800 space-y-1">
+            <p className="font-bold flex items-center gap-1.5">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>Pengiriman Email Aktivasi Gagal</span>
+            </p>
+            <p className="leading-relaxed">{emailFailedReason}</p>
+          </div>
+        )}
+
+        {infoMessage && (
+          <div className="rounded-2xl border border-sky-200 bg-sky-50 p-3.5 text-xs sm:text-sm font-medium text-sky-900">
+            {infoMessage}
+          </div>
+        )}
+
+        {displayedError && (
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-xs sm:text-sm font-medium text-rose-700 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{displayedError}</span>
+          </div>
+        )}
+
+        <div className="flex flex-col sm:flex-row gap-3 pt-1">
+          <button
+            type="button"
+            onClick={handleCheckGoogleActivation}
+            disabled={checkingVerify || activatingAccount}
+            className="flex-1 min-h-[44px] px-5 py-3 rounded-2xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-sm font-bold border-b-4 border-sky-700 active:translate-y-0.5 transition-all inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+          >
+            {checkingVerify ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <RefreshCw className="w-4 h-4" />
+            )}
+            <span>Saya Sudah Aktivasi · Periksa Status</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleResendGoogleActivation}
+            disabled={resending || activatingAccount}
+            className="min-h-[44px] px-4 py-3 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+          >
+            {resending ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Mail className="w-4 h-4" />
+            )}
+            <span>Kirim Ulang Email Aktivasi</span>
+          </button>
+        </div>
+
+        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-3">
+          <p className="text-xs text-slate-500">
+            Ingin mendaftar atau masuk dengan akun Google lain?
+          </p>
+          <button
+            type="button"
+            onClick={handleSignOutPending}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-rose-600 cursor-pointer whitespace-nowrap"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Keluar / Ganti Akun</span>
+          </button>
+        </div>
+      </section>
+    );
+  }
 
   if (pendingVerificationUser) {
     return (

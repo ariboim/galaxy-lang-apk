@@ -203,6 +203,10 @@ export interface UserProfileDoc {
   streak: number;
   trialUsed?: boolean;
   welcomeEmailSent: boolean;
+  accountActivated?: boolean;
+  activationStatus?: "pending" | "activated";
+  activationToken?: string;
+  activationEmailSent?: boolean;
 }
 
 export interface LanguageProgressDoc {
@@ -223,5 +227,8 @@ export interface WelcomeEmailResult {
   configured: boolean;
   subject: string;
   message: string;
+  error?: string;
+  from?: string;
+  messageId?: string;
 }
 

@@ -69,6 +69,10 @@ service cloud.firestore {
         'streak',
         'trialUsed',
         'welcomeEmailSent',
+        'accountActivated',
+        'activationStatus',
+        'activationToken',
+        'activationEmailSent',
         'createdAt',
         'updatedAt'
       ])
@@ -114,6 +118,10 @@ service cloud.firestore {
       && data.streak <= 10000
       && (!('trialUsed' in data) || data.trialUsed is bool)
       && data.welcomeEmailSent is bool
+      && (!('accountActivated' in data) || data.accountActivated is bool)
+      && (!('activationStatus' in data) || data.activationStatus in ['pending', 'activated'])
+      && (!('activationToken' in data) || (data.activationToken is string && data.activationToken.size() <= 128))
+      && (!('activationEmailSent' in data) || data.activationEmailSent is bool)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -217,7 +225,20 @@ service cloud.firestore {
             'subscriptionExpiresAt',
             'updatedAt'
           ]) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['welcomeEmailSent', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['welcomeEmailSent', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['activationEmailSent', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['activationEmailSent', 'activationToken', 'updatedAt']) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'accountActivated',
+              'activationStatus',
+              'activationToken',
+              'updatedAt'
+            ]) &&
+            incoming().accountActivated == true &&
+            incoming().activationStatus == 'activated' &&
+            incoming().activationToken == ''
+          )
         );
 
       allow delete: if false;

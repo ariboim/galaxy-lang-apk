@@ -163,6 +163,309 @@ async function startServer() {
     res.json({ ok: true, service: "superlingo-tutor" });
   });
 
+  function resolveEmailSenderConfig(): {
+    apiKey: string;
+    fromAddress: string;
+    usingFallbackFrom: boolean;
+  } {
+    const apiKey =
+      process.env.RESEND_API_KEY?.trim() ||
+      process.env.EMAIL_API_KEY?.trim() ||
+      process.env.MAIL_API_KEY?.trim() ||
+      "";
+    const rawFrom =
+      process.env.FROM_EMAIL?.trim() || process.env.RESEND_FROM_EMAIL?.trim() || "";
+    if (rawFrom) {
+      const formattedFrom = rawFrom.includes("<") ? rawFrom : `Superlingo <${rawFrom}>`;
+      return { apiKey, fromAddress: formattedFrom, usingFallbackFrom: false };
+    }
+    return {
+      apiKey,
+      fromAddress: "Superlingo <onboarding@resend.dev>",
+      usingFallbackFrom: true,
+    };
+  }
+
+  function resolveSafeAppBaseUrl(req: express.Request): string {
+    const originHeader = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+    const allowOrigin = (candidate: string): string | null => {
+      if (!candidate || candidate === "MY_APP_URL") return null;
+      try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+        const host = parsed.hostname.toLowerCase();
+        if (
+          host === "www.superlingo.my.id" ||
+          host === "superlingo.my.id" ||
+          host.endsWith(".run.app") ||
+          host === "localhost" ||
+          host === "127.0.0.1"
+        ) {
+          return `${parsed.protocol}//${parsed.host}`;
+        }
+      } catch {
+        return null;
+      }
+      return null;
+    };
+
+    const envUrl = allowOrigin((process.env.APP_URL || "").trim());
+    const reqOriginUrl = allowOrigin(originHeader);
+    if (
+      reqOriginUrl &&
+      (reqOriginUrl.includes("superlingo.my.id") || !envUrl)
+    ) {
+      return reqOriginUrl;
+    }
+    return envUrl || reqOriginUrl || "https://www.superlingo.my.id";
+  }
+
+  async function dispatchEmailViaResend(params: {
+    to: string;
+    subject: string;
+    html: string;
+    text: string;
+    purpose: "activation" | "welcome";
+    uid: string;
+  }) {
+    const { apiKey, fromAddress, usingFallbackFrom } = resolveEmailSenderConfig();
+    if (!apiKey) {
+      console.error(
+        `[Email:${params.purpose}] Missing email API key (RESEND_API_KEY / EMAIL_API_KEY).`
+      );
+      return {
+        statusCode: 500,
+        body: {
+          sent: false,
+          configured: false,
+          from: fromAddress,
+          subject: params.subject,
+          error: "API Key email (RESEND_API_KEY / EMAIL_API_KEY) belum terkonfigurasi di server.",
+          message: "API Key email belum terkonfigurasi di environment server.",
+        },
+      };
+    }
+
+    if (usingFallbackFrom) {
+      console.warn(
+        `[Email:${params.purpose}] FROM_EMAIL / RESEND_FROM_EMAIL tidak ditemukan, memakai fallback: ${fromAddress}`
+      );
+    }
+
+    console.log(`[Email:${params.purpose}] Sending email`, {
+      uid: params.uid,
+      to: params.to,
+      from: fromAddress,
+    });
+
+    try {
+      const resendRes = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: [params.to],
+          subject: params.subject,
+          html: params.html,
+          text: params.text,
+        }),
+      });
+
+      const responseData = (await resendRes.json().catch(() => ({}))) as {
+        id?: string;
+        message?: string;
+        name?: string;
+        error?: { message?: string };
+      };
+
+      if (!resendRes.ok) {
+        const providerMsg =
+          responseData?.message ||
+          responseData?.error?.message ||
+          `HTTP ${resendRes.status}`;
+        console.error(`[Email:${params.purpose}] Provider rejected email:`, {
+          status: resendRes.status,
+          from: fromAddress,
+          to: params.to,
+          providerResponse: responseData,
+        });
+        return {
+          statusCode: 502,
+          body: {
+            sent: false,
+            configured: true,
+            from: fromAddress,
+            subject: params.subject,
+            error: `Provider email menolak pengiriman (${resendRes.status}): ${providerMsg}`,
+            message: `Gagal mengirim email (${resendRes.status}): ${providerMsg}`,
+          },
+        };
+      }
+
+      console.log(`[Email:${params.purpose}] Sent successfully`, {
+        messageId: responseData?.id,
+        to: params.to,
+        from: fromAddress,
+      });
+
+      return {
+        statusCode: 200,
+        body: {
+          sent: true,
+          configured: true,
+          from: fromAddress,
+          messageId: responseData?.id,
+          subject: params.subject,
+          message: `Email "${params.subject}" berhasil dikirim ke ${params.to}.`,
+        },
+      };
+    } catch (networkError) {
+      const errMsg = networkError instanceof Error ? networkError.message : String(networkError);
+      console.error(`[Email:${params.purpose}] Network error contacting email provider:`, {
+        from: fromAddress,
+        to: params.to,
+        error: errMsg,
+      });
+      return {
+        statusCode: 502,
+        body: {
+          sent: false,
+          configured: true,
+          from: fromAddress,
+          subject: params.subject,
+          error: `Gagal menghubungi server pengiriman email: ${errMsg}`,
+          message: `Gagal menghubungi server pengiriman email: ${errMsg}`,
+        },
+      };
+    }
+  }
+
+  app.post("/api/auth/activation-email", async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({
+          sent: false,
+          configured: false,
+          subject: "Aktivasi Akun Superlingo",
+          error: "Unauthorized: Missing Bearer token.",
+          message: "Sesi autentikasi tidak ditemukan.",
+        });
+        return;
+      }
+
+      const idToken = authHeader.slice("Bearer ".length).trim();
+      if (!idToken) {
+        res.status(401).json({
+          sent: false,
+          configured: false,
+          subject: "Aktivasi Akun Superlingo",
+          error: "Unauthorized: Invalid token.",
+          message: "Token autentikasi tidak valid.",
+        });
+        return;
+      }
+
+      const decoded = await firebaseAdminAuth.verifyIdToken(idToken);
+      const email = decoded.email;
+      if (!email) {
+        res.status(400).json({
+          sent: false,
+          configured: false,
+          subject: "Aktivasi Akun Superlingo",
+          error: "Account email is unavailable.",
+          message: "Email akun tidak tersedia.",
+        });
+        return;
+      }
+
+      const activationToken =
+        typeof req.body?.activationToken === "string"
+          ? req.body.activationToken.trim()
+          : "";
+      if (!/^[a-zA-Z0-9_-]{16,128}$/.test(activationToken)) {
+        res.status(400).json({
+          sent: false,
+          configured: false,
+          subject: "Aktivasi Akun Superlingo",
+          error: "Invalid activationToken.",
+          message: "Token aktivasi tidak valid.",
+        });
+        return;
+      }
+
+      const rawName =
+        typeof req.body?.fullName === "string" && req.body.fullName.trim().length >= 2
+          ? req.body.fullName.trim().slice(0, 100)
+          : typeof decoded.name === "string" && decoded.name.trim().length >= 2
+            ? decoded.name.trim().slice(0, 100)
+            : email.split("@")[0] || "Pembelajar Superlingo";
+
+      const safeName = escapeHtml(rawName);
+      const safeEmail = escapeHtml(email);
+      const baseUrl = resolveSafeAppBaseUrl(req);
+      const activationUrl = `${baseUrl}/?tab=dashboard&activateToken=${encodeURIComponent(
+        activationToken
+      )}&uid=${encodeURIComponent(decoded.uid)}`;
+      const subject = "Aktivasi Akun Superlingo Anda";
+
+      const htmlBody = `
+        <div style="font-family:'Plus Jakarta Sans',Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#f8fbff;color:#0f172a;">
+          <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:20px;padding:28px;">
+            <p style="margin:0 0 8px;font-size:13px;font-weight:700;color:#0284c7;">SUPERLINGO · AI LANGUAGE TUTOR</p>
+            <h1 style="margin:0 0 12px;font-size:22px;line-height:1.3;color:#0f172a;">Aktivasi Akun Anda, ${safeName}</h1>
+            <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#334155;">
+              Terima kasih telah mendaftar di <strong>Superlingo</strong> (www.superlingo.my.id) menggunakan akun Google <strong>${safeEmail}</strong>.
+            </p>
+            <div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:14px;padding:16px;margin-bottom:20px;">
+              <p style="margin:0;font-size:14px;line-height:1.6;color:#0369a1;">
+                Akun Anda saat ini masih berstatus <strong>Menunggu Aktivasi</strong>. Klik tombol di bawah ini untuk mengaktifkan akun dan membuka akses penuh ke Superlingo.
+              </p>
+            </div>
+            <a href="${escapeHtml(activationUrl)}" style="display:inline-block;background:#0ea5e9;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 22px;border-radius:12px;">
+              Aktivasi Akun Superlingo Sekarang
+            </a>
+            <p style="margin:20px 0 0;font-size:12px;line-height:1.6;color:#64748b;word-break:break-all;">
+              Jika tombol tidak berfungsi, salin dan buka tautan berikut di browser Anda:<br />
+              ${escapeHtml(activationUrl)}
+            </p>
+          </div>
+        </div>
+      `;
+
+      const textBody = [
+        `Aktivasi Akun Superlingo Anda, ${rawName}`,
+        "",
+        `Terima kasih telah mendaftar di Superlingo (www.superlingo.my.id) menggunakan akun Google (${email}).`,
+        "Akun Anda saat ini masih berstatus Menunggu Aktivasi. Buka tautan berikut untuk mengaktifkan akun Anda:",
+        activationUrl,
+      ].join("\n");
+
+      const result = await dispatchEmailViaResend({
+        to: email,
+        subject,
+        html: htmlBody,
+        text: textBody,
+        purpose: "activation",
+        uid: decoded.uid,
+      });
+      res.status(result.statusCode).json(result.body);
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      console.error("[Email:activation] Endpoint error:", errMsg);
+      res.status(401).json({
+        sent: false,
+        configured: false,
+        subject: "Aktivasi Akun Superlingo",
+        error: `Unauthorized or invalid activation email request: ${errMsg}`,
+        message: "Gagal memverifikasi sesi saat mengirim email aktivasi.",
+      });
+    }
+  });
+
   app.post("/api/auth/welcome-email", async (req, res) => {
     try {
       const authHeader = req.headers.authorization;
@@ -193,8 +496,7 @@ async function startServer() {
 
       const safeName = escapeHtml(rawName);
       const safeEmail = escapeHtml(email);
-      const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";
-      const baseUrl = (process.env.APP_URL || originHeader || "https://www.superlingo.my.id").replace(/\/$/, "");
+      const baseUrl = resolveSafeAppBaseUrl(req);
       const loginUrl = `${baseUrl}/?tab=dashboard`;
       const subject = "Registrasi Sukses";
 
@@ -215,7 +517,7 @@ async function startServer() {
               </ul>
             </div>
             <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#475569;">
-              Masuk ke dashboard Anda kapan saja menggunakan email dan kata sandi yang baru saja Anda buat:
+              Masuk ke dashboard Anda kapan saja menggunakan akun yang baru saja Anda buat:
             </p>
             <a href="${escapeHtml(loginUrl)}" style="display:inline-block;background:#0ea5e9;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 22px;border-radius:12px;">
               Masuk ke Superlingo Sekarang
@@ -230,57 +532,18 @@ async function startServer() {
         `Selamat datang di Superlingo (AI Language Tutor · www.superlingo.my.id). Akun Anda (${email}) telah terdaftar.`,
         "Manfaat Superlingo: AI Tutor 24/7 di 44 bahasa, panduan huruf & cara pengucapan native, serta dashboard progres belajar personal.",
         "",
-        `Masuk ke Superlingo menggunakan email dan kata sandi Anda di: ${loginUrl}`,
+        `Masuk ke Superlingo di: ${loginUrl}`,
       ].join("\n");
 
-      const resendKey = process.env.RESEND_API_KEY?.trim();
-      if (!resendKey) {
-        res.json({
-          sent: false,
-          configured: false,
-          subject,
-          message:
-            "Email verifikasi Firebase telah dikirim. Tambahkan RESEND_API_KEY di Secrets untuk mengirim email sambutan kustom otomatis.",
-        });
-        return;
-      }
-
-      const fromAddress =
-        process.env.RESEND_FROM_EMAIL?.trim() || "Superlingo <onboarding@resend.dev>";
-
-      const resendRes = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${resendKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          from: fromAddress,
-          to: [email],
-          subject,
-          html: htmlBody,
-          text: textBody,
-        }),
-      });
-
-      if (!resendRes.ok) {
-        const errPayload = await resendRes.json().catch(() => ({}));
-        console.error("Resend email error:", errPayload);
-        res.status(502).json({
-          sent: false,
-          configured: true,
-          subject,
-          message: "Gagal mengirim email sambutan melalui provider email.",
-        });
-        return;
-      }
-
-      res.json({
-        sent: true,
-        configured: true,
+      const result = await dispatchEmailViaResend({
+        to: email,
         subject,
-        message: `Email sambutan "${subject}" telah dikirim ke ${email}.`,
+        html: htmlBody,
+        text: textBody,
+        purpose: "welcome",
+        uid: decoded.uid,
       });
+      res.status(result.statusCode).json(result.body);
     } catch (error) {
       console.error("Welcome email endpoint error:", error);
       res.status(401).json({ error: "Unauthorized or invalid welcome email request." });

@@ -136,6 +136,85 @@ export function mapFirebaseAuthError(error: unknown): string {
     : msg || "Terjadi kendala autentikasi. Silakan coba lagi.";
 }
 
+export function generateActivationToken(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function triggerActivationEmail(
+  user: User,
+  fullName: string,
+  activationToken: string
+): Promise<WelcomeEmailResult> {
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch("/api/auth/activation-email", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ fullName, activationToken }),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as Partial<WelcomeEmailResult>;
+    if (!res.ok || !data.sent) {
+      console.error("[Email Activation] Dispatch failed:", {
+        status: res.status,
+        email: user.email,
+        data,
+      });
+      return {
+        sent: false,
+        configured: Boolean(data.configured),
+        subject: data.subject || "Aktivasi Akun Superlingo Anda",
+        from: data.from,
+        error:
+          data.error ||
+          data.message ||
+          `Server email mengembalikan status ${res.status}.`,
+        message:
+          data.message ||
+          data.error ||
+          `Gagal mengirim email aktivasi (status ${res.status}).`,
+      };
+    }
+
+    return {
+      sent: true,
+      configured: true,
+      subject: data.subject || "Aktivasi Akun Superlingo Anda",
+      from: data.from,
+      messageId: data.messageId,
+      message:
+        data.message ||
+        `Email aktivasi telah dikirim ke ${user.email || "alamat email Anda"}.`,
+    };
+  } catch (err) {
+    const { code, message } = extractFirebaseErrorDetails(err);
+    console.error("[Email Activation] Network or token error:", {
+      code,
+      message,
+      email: user.email,
+      error: err,
+    });
+    return {
+      sent: false,
+      configured: false,
+      subject: "Aktivasi Akun Superlingo Anda",
+      error: message || "Gagal menghubungi endpoint pengiriman email aktivasi.",
+      message: `Gagal mengirim email aktivasi: ${message || "kesalahan jaringan."}`,
+    };
+  }
+}
+
 export async function triggerWelcomeEmail(
   user: User,
   fullName: string
@@ -150,20 +229,31 @@ export async function triggerWelcomeEmail(
       },
       body: JSON.stringify({ fullName }),
     });
+    const data = (await res.json().catch(() => ({}))) as Partial<WelcomeEmailResult>;
     if (!res.ok) {
+      console.error("[Email Welcome] Dispatch failed:", {
+        status: res.status,
+        email: user.email,
+        data,
+      });
       return {
         sent: false,
-        configured: false,
+        configured: Boolean(data.configured),
         subject: "Registrasi Sukses",
-        message: "Email verifikasi Firebase telah dikirim ke kotak masuk Anda.",
+        error: data.error || data.message,
+        message:
+          data.message || "Email verifikasi Firebase telah dikirim ke kotak masuk Anda.",
       };
     }
-    return (await res.json()) as WelcomeEmailResult;
-  } catch {
+    return data as WelcomeEmailResult;
+  } catch (err) {
+    const { code, message } = extractFirebaseErrorDetails(err);
+    console.error("[Email Welcome] Network or token error:", { code, message, error: err });
     return {
       sent: false,
       configured: false,
       subject: "Registrasi Sukses",
+      error: message,
       message: "Email verifikasi Firebase telah dikirim ke kotak masuk Anda.",
     };
   }
@@ -334,10 +424,10 @@ export async function ensureUserProfileDocument(params: {
   galaxyPass: GalaxyPass | null;
   totalPracticeMinutes?: number;
   lastScore?: number;
-}): Promise<UserProfileDoc | null> {
+}): Promise<{ profile: UserProfileDoc | null; activationEmail: WelcomeEmailResult | null }> {
   const { user, activeLanguage, level, xp, streak, completedNodeIds, galaxyPass } = params;
   if (!user.emailVerified || !user.email) {
-    return null;
+    return { profile: null, activationEmail: null };
   }
 
   const userPath = `users/${user.uid}`;
@@ -351,7 +441,47 @@ export async function ensureUserProfileDocument(params: {
   }
 
   if (existingSnap.exists()) {
-    return existingSnap.data() as UserProfileDoc;
+    const existingProfile = existingSnap.data() as UserProfileDoc;
+    if (existingProfile.accountActivated === false && !existingProfile.activationEmailSent) {
+      let token = existingProfile.activationToken || "";
+      if (token.length < 16) {
+        token = generateActivationToken();
+        try {
+          await updateDoc(userRef, {
+            activationToken: token,
+            activationEmailSent: false,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, userPath);
+        }
+      }
+      const activationEmail = await triggerActivationEmail(
+        user,
+        existingProfile.fullName,
+        token
+      );
+      if (activationEmail.sent) {
+        try {
+          await updateDoc(userRef, {
+            activationEmailSent: true,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, userPath);
+        }
+      }
+      return {
+        profile: {
+          ...existingProfile,
+          activationToken: token,
+          activationEmailSent: activationEmail.sent,
+        },
+        activationEmail,
+      };
+    }
+
+    return { profile: existingProfile, activationEmail: null };
   }
 
   const safeFullName =
@@ -367,6 +497,10 @@ export async function ensureUserProfileDocument(params: {
     Math.round((modulesCompleted / totalModules) * 100)
   );
   const tier = deriveSubscriptionTier(galaxyPass, activeLanguage.code);
+
+  const isPasswordAccount = user.providerData?.some((p) => p.providerId === "password");
+  const requiresPostSignupActivation = !isPasswordAccount;
+  const activationToken = requiresPostSignupActivation ? generateActivationToken() : "";
 
   const payload: Record<string, unknown> = {
     uid: user.uid,
@@ -384,7 +518,11 @@ export async function ensureUserProfileDocument(params: {
     xp: Math.max(0, Math.round(xp)),
     streak: Math.max(0, Math.round(streak)),
     trialUsed: false,
-    welcomeEmailSent: true,
+    welcomeEmailSent: !requiresPostSignupActivation,
+    accountActivated: !requiresPostSignupActivation,
+    activationStatus: requiresPostSignupActivation ? "pending" : "activated",
+    activationToken,
+    activationEmailSent: !requiresPostSignupActivation,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -398,11 +536,6 @@ export async function ensureUserProfileDocument(params: {
     await setDoc(userRef, payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, userPath);
-  }
-
-  const isPasswordAccount = user.providerData?.some((p) => p.providerId === "password");
-  if (!isPasswordAccount) {
-    void triggerWelcomeEmail(user, safeFullName);
   }
 
   // Seed initial per-language progress doc so subcollection matches immediately
@@ -426,7 +559,114 @@ export async function ensureUserProfileDocument(params: {
     handleFirestoreError(error, OperationType.CREATE, langPath);
   }
 
-  return payload as unknown as UserProfileDoc;
+  let activationEmail: WelcomeEmailResult | null = null;
+  if (requiresPostSignupActivation) {
+    activationEmail = await triggerActivationEmail(user, safeFullName, activationToken);
+    if (activationEmail.sent) {
+      try {
+        await updateDoc(userRef, {
+          activationEmailSent: true,
+          updatedAt: serverTimestamp(),
+        });
+        payload.activationEmailSent = true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, userPath);
+      }
+    }
+  }
+
+  return {
+    profile: payload as unknown as UserProfileDoc,
+    activationEmail,
+  };
+}
+
+export async function resendGoogleActivationEmail(
+  user: User,
+  fullName?: string
+): Promise<{ token: string; result: WelcomeEmailResult }> {
+  const userPath = `users/${user.uid}`;
+  const userRef = doc(db, "users", user.uid);
+  const newToken = generateActivationToken();
+
+  try {
+    await updateDoc(userRef, {
+      activationToken: newToken,
+      activationEmailSent: false,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+
+  const resolvedName =
+    fullName?.trim() ||
+    user.displayName?.trim() ||
+    user.email?.split("@")[0] ||
+    "Pembelajar Superlingo";
+
+  const result = await triggerActivationEmail(user, resolvedName, newToken);
+  if (result.sent) {
+    try {
+      await updateDoc(userRef, {
+        activationEmailSent: true,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, userPath);
+    }
+  }
+
+  return { token: newToken, result };
+}
+
+export async function activateGoogleUserAccount(
+  uid: string,
+  tokenFromLink: string,
+  knownExpectedToken?: string
+): Promise<void> {
+  const cleanToken = tokenFromLink.trim();
+  if (!cleanToken) {
+    throw new Error("Token aktivasi tidak ditemukan di tautan.");
+  }
+
+  const userPath = `users/${uid}`;
+  const userRef = doc(db, "users", uid);
+  let expectedToken = knownExpectedToken;
+
+  if (expectedToken === undefined) {
+    let snap;
+    try {
+      snap = await getDoc(userRef);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, userPath);
+    }
+    if (!snap.exists()) {
+      throw new Error("Profil pengguna tidak ditemukan untuk aktivasi.");
+    }
+    const data = snap.data() as UserProfileDoc;
+    if (data.accountActivated !== false) {
+      return;
+    }
+    expectedToken = data.activationToken || "";
+  }
+
+  if (!expectedToken || expectedToken !== cleanToken) {
+    throw new Error(
+      "Tautan aktivasi tidak valid atau sudah kedaluwarsa. Klik 'Kirim Ulang Email Aktivasi' untuk mendapatkan tautan terbaru."
+    );
+  }
+
+  try {
+    await updateDoc(userRef, {
+      accountActivated: true,
+      activationStatus: "activated",
+      activationToken: "",
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
 }
 
 export function subscribeToUserAccount(

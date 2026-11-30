@@ -93,6 +93,24 @@
           "type": "boolean",
           "description": "Indicates whether the welcome email trigger has been recorded."
         },
+        "accountActivated": {
+          "type": "boolean",
+          "description": "Indicates whether the user account has completed post-registration email activation."
+        },
+        "activationStatus": {
+          "type": "string",
+          "enum": ["pending", "activated"],
+          "description": "Current activation state of the user account."
+        },
+        "activationToken": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "One-time activation token for pending accounts, cleared once activated."
+        },
+        "activationEmailSent": {
+          "type": "boolean",
+          "description": "Indicates whether the activation email was successfully dispatched."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
