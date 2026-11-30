@@ -5,19 +5,15 @@ import type { DemoModeState } from "../types";
 interface DemoControlsProps {
   currentState: DemoModeState;
   onSelectState: (state: DemoModeState) => void;
-  onOpenPaywall: () => void;
 }
 
 const DEMO_OPTIONS: { id: DemoModeState; label: string }[] = [
-  { id: "trial_available", label: "Trial Available" },
-  { id: "trial_expired", label: "Trial Expired (Paywall)" },
-  { id: "active_pass", label: "Active 30-Day Pass" },
+  { id: "trial_available", label: "Free Trial Available" },
 ];
 
 export function DemoControls({
   currentState,
   onSelectState,
-  onOpenPaywall,
 }: DemoControlsProps) {
   const [expanded, setExpanded] = useState(false);
 
@@ -46,12 +42,7 @@ export function DemoControls({
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => {
-                    onSelectState(opt.id);
-                    if (opt.id === "trial_expired") {
-                      onOpenPaywall();
-                    }
-                  }}
+                  onClick={() => onSelectState(opt.id)}
                   className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
                     active
                       ? "bg-sky-500 text-white"

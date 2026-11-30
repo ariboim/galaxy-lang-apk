@@ -111,6 +111,41 @@
           "type": "boolean",
           "description": "Indicates whether the activation email was successfully dispatched."
         },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["free_trial", "trial_used", "active_paid", "expired"],
+          "description": "Lifecycle account & access status prepared for automated Mayar activation."
+        },
+        "subscriptionStatus": {
+          "type": "string",
+          "enum": ["free_trial", "inactive", "active", "expired"],
+          "description": "Current subscription billing status."
+        },
+        "paymentProvider": {
+          "type": "string",
+          "enum": ["none", "mayar"],
+          "description": "Payment provider managing automated paid subscription activation."
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["unpaid", "pending", "paid", "expired"],
+          "description": "Latest payment transaction status."
+        },
+        "mayarOrderRef": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Order or invoice reference associated with Mayar payment."
+        },
+        "mayarTransactionId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Mayar transaction ID for automated webhook reconciliation."
+        },
+        "mayarCustomerId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Mayar customer identifier associated with this learner."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

@@ -23,7 +23,7 @@ service cloud.firestore {
     }
 
     function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null;
     }
 
     function isOwner(userId) {
@@ -73,6 +73,13 @@ service cloud.firestore {
         'activationStatus',
         'activationToken',
         'activationEmailSent',
+        'accountStatus',
+        'subscriptionStatus',
+        'paymentProvider',
+        'paymentStatus',
+        'mayarOrderRef',
+        'mayarTransactionId',
+        'mayarCustomerId',
         'createdAt',
         'updatedAt'
       ])
@@ -122,6 +129,13 @@ service cloud.firestore {
       && (!('activationStatus' in data) || data.activationStatus in ['pending', 'activated'])
       && (!('activationToken' in data) || (data.activationToken is string && data.activationToken.size() <= 128))
       && (!('activationEmailSent' in data) || data.activationEmailSent is bool)
+      && (!('accountStatus' in data) || data.accountStatus in ['free_trial', 'trial_used', 'active_paid', 'expired'])
+      && (!('subscriptionStatus' in data) || data.subscriptionStatus in ['free_trial', 'inactive', 'active', 'expired'])
+      && (!('paymentProvider' in data) || data.paymentProvider in ['none', 'mayar'])
+      && (!('paymentStatus' in data) || data.paymentStatus in ['unpaid', 'pending', 'paid', 'expired'])
+      && (!('mayarOrderRef' in data) || (data.mayarOrderRef is string && data.mayarOrderRef.size() <= 100))
+      && (!('mayarTransactionId' in data) || (data.mayarTransactionId is string && data.mayarTransactionId.size() <= 128))
+      && (!('mayarCustomerId' in data) || (data.mayarCustomerId is string && data.mayarCustomerId.size() <= 128))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -220,9 +234,28 @@ service cloud.firestore {
           ]) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['trialUsed', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly([
+            'trialUsed',
+            'accountStatus',
+            'subscriptionStatus',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
             'subscriptionTier',
             'subscriptionPlanLabel',
             'subscriptionExpiresAt',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'subscriptionTier',
+            'subscriptionPlanLabel',
+            'subscriptionExpiresAt',
+            'accountStatus',
+            'subscriptionStatus',
+            'paymentProvider',
+            'paymentStatus',
+            'mayarOrderRef',
+            'mayarTransactionId',
+            'mayarCustomerId',
             'updatedAt'
           ]) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['welcomeEmailSent', 'updatedAt']) ||

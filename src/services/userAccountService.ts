@@ -2,7 +2,6 @@ import {
   createUserWithEmailAndPassword,
   getRedirectResult,
   GoogleAuthProvider,
-  sendEmailVerification,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
@@ -23,11 +22,9 @@ import {
   type Unsubscribe,
 } from "firebase/firestore";
 import { JOURNEY_UNITS } from "../data/languages";
-import { buildApiUrl } from "../lib/api";
 import {
   auth,
   db,
-  getAuthRedirectCallbackUrl,
   handleFirestoreError,
   OperationType,
 } from "../lib/firebase";
@@ -38,7 +35,6 @@ import type {
   LanguageProgressDoc,
   SubscriptionTier,
   UserProfileDoc,
-  WelcomeEmailResult,
 } from "../types";
 
 export const TOTAL_CURRICULUM_MODULES = JOURNEY_UNITS.reduce(
@@ -137,196 +133,6 @@ export function mapFirebaseAuthError(error: unknown): string {
     : msg || "Terjadi kendala autentikasi. Silakan coba lagi.";
 }
 
-export function generateActivationToken(): string {
-  const bytes = new Uint8Array(16);
-  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i += 1) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function parseJsonObjectSafe(rawText: string): Record<string, unknown> {
-  if (!rawText) return {};
-  try {
-    const parsed = JSON.parse(rawText);
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function formatEmailHttpError(
-  status: number,
-  endpoint: string,
-  parsed: Partial<WelcomeEmailResult>,
-  rawText: string
-): string {
-  const rawServerMsg =
-    (typeof parsed.error === "string" && parsed.error.trim()) ||
-    (typeof parsed.message === "string" && parsed.message.trim()) ||
-    "";
-  if (rawServerMsg) {
-    return rawServerMsg.includes(String(status))
-      ? rawServerMsg
-      : `${rawServerMsg} (HTTP ${status})`;
-  }
-  if (status === 405) {
-    return `Server email mengembalikan status 405 (Method Not Allowed) pada POST ${endpoint}. Pastikan Cloudflare Pages Functions (/functions${endpoint}.ts) ikut ter-deploy atau backend Node/Express aktif.`;
-  }
-  if (status === 522) {
-    return `Server asal tidak merespons (status 522) saat menghubungi ${endpoint}. Pastikan domain aktif (https://www.superlingo.my.id) atau VITE_API_BASE_URL mengarah ke deployment yang benar.`;
-  }
-  if (status === 404) {
-    return `Endpoint pengiriman email (${endpoint}) tidak ditemukan (status 404).`;
-  }
-  const snippet = rawText.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
-  return snippet
-    ? `Server email mengembalikan status ${status}: ${snippet}`
-    : `Server email mengembalikan status ${status}.`;
-}
-
-export async function triggerActivationEmail(
-  user: User,
-  fullName: string,
-  activationToken: string
-): Promise<WelcomeEmailResult> {
-  const endpoint = buildApiUrl("/api/auth/activation-email");
-  try {
-    const idToken = await user.getIdToken();
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify({ fullName, activationToken }),
-    });
-
-    const rawText = await res.text().catch(() => "");
-    const data = parseJsonObjectSafe(rawText) as Partial<WelcomeEmailResult>;
-
-    if (!res.ok || !data.sent) {
-      const errorDetail = formatEmailHttpError(
-        res.status,
-        "/api/auth/activation-email",
-        data,
-        rawText
-      );
-      console.error("[Email Activation] Dispatch failed:", {
-        endpoint,
-        method: "POST",
-        status: res.status,
-        statusText: res.statusText,
-        email: user.email,
-        data,
-        rawBodyPreview: rawText.slice(0, 200),
-      });
-      return {
-        sent: false,
-        configured: Boolean(data.configured),
-        subject: data.subject || "Aktivasi Akun Superlingo Anda",
-        from: data.from,
-        error: errorDetail,
-        message: errorDetail,
-      };
-    }
-
-    return {
-      sent: true,
-      configured: true,
-      subject: data.subject || "Aktivasi Akun Superlingo Anda",
-      from: data.from,
-      messageId: data.messageId,
-      message:
-        data.message ||
-        `Email aktivasi telah dikirim ke ${user.email || "alamat email Anda"}.`,
-    };
-  } catch (err) {
-    const { code, message } = extractFirebaseErrorDetails(err);
-    console.error("[Email Activation] Network or token error:", {
-      endpoint,
-      code,
-      message,
-      email: user.email,
-      error: err,
-    });
-    const detail = message || "Gagal menghubungi endpoint pengiriman email aktivasi.";
-    return {
-      sent: false,
-      configured: false,
-      subject: "Aktivasi Akun Superlingo Anda",
-      error: detail,
-      message: `Gagal mengirim email aktivasi: ${detail}`,
-    };
-  }
-}
-
-export async function triggerWelcomeEmail(
-  user: User,
-  fullName: string
-): Promise<WelcomeEmailResult> {
-  const endpoint = buildApiUrl("/api/auth/welcome-email");
-  try {
-    const idToken = await user.getIdToken();
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify({ fullName }),
-    });
-    const rawText = await res.text().catch(() => "");
-    const data = parseJsonObjectSafe(rawText) as Partial<WelcomeEmailResult>;
-    if (!res.ok) {
-      const errorDetail = formatEmailHttpError(
-        res.status,
-        "/api/auth/welcome-email",
-        data,
-        rawText
-      );
-      console.error("[Email Welcome] Dispatch failed:", {
-        endpoint,
-        method: "POST",
-        status: res.status,
-        statusText: res.statusText,
-        email: user.email,
-        data,
-      });
-      return {
-        sent: false,
-        configured: Boolean(data.configured),
-        subject: "Registrasi Sukses",
-        error: errorDetail,
-        message:
-          data.message || "Email verifikasi Firebase telah dikirim ke kotak masuk Anda.",
-      };
-    }
-    return data as WelcomeEmailResult;
-  } catch (err) {
-    const { code, message } = extractFirebaseErrorDetails(err);
-    console.error("[Email Welcome] Network or token error:", {
-      endpoint,
-      code,
-      message,
-      error: err,
-    });
-    return {
-      sent: false,
-      configured: false,
-      subject: "Registrasi Sukses",
-      error: message,
-      message: "Email verifikasi Firebase telah dikirim ke kotak masuk Anda.",
-    };
-  }
-}
-
 function createGoogleAuthProvider(): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
   provider.addScope("email");
@@ -337,47 +143,18 @@ function createGoogleAuthProvider(): GoogleAuthProvider {
   return provider;
 }
 
-async function sendVerificationWithCustomRedirect(user: User): Promise<void> {
-  try {
-    await sendEmailVerification(user, {
-      url: getAuthRedirectCallbackUrl(),
-      handleCodeInApp: false,
-    });
-  } catch (error) {
-    const code =
-      typeof error === "object" && error !== null && "code" in error
-        ? String((error as { code?: unknown }).code)
-        : "";
-    if (
-      code === "auth/unauthorized-continue-uri" ||
-      code === "auth/invalid-continue-uri"
-    ) {
-      await sendEmailVerification(user);
-      return;
-    }
-    throw error;
-  }
-}
-
 export async function registerWithEmailPassword(params: {
   fullName: string;
   email: string;
   password: string;
-}): Promise<{ user: User; welcomeEmail: WelcomeEmailResult }> {
+}): Promise<{ user: User }> {
   const cleanName = params.fullName.trim();
   const cleanEmail = params.email.trim();
 
   const credential = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
   await updateProfile(credential.user, { displayName: cleanName });
 
-  try {
-    await sendVerificationWithCustomRedirect(credential.user);
-  } catch {
-    // Verification link might fail if rate-limited; proceed to welcome email check
-  }
-
-  const welcomeEmail = await triggerWelcomeEmail(credential.user, cleanName);
-  return { user: credential.user, welcomeEmail };
+  return { user: credential.user };
 }
 
 export async function loginWithEmailPassword(params: {
@@ -474,10 +251,6 @@ export async function completeGoogleRedirectSignIn(): Promise<User | null> {
   }
 }
 
-export async function resendVerificationEmail(user: User): Promise<void> {
-  await sendVerificationWithCustomRedirect(user);
-}
-
 export async function logoutUserAccount(): Promise<void> {
   await signOut(auth);
 }
@@ -492,10 +265,10 @@ export async function ensureUserProfileDocument(params: {
   galaxyPass: GalaxyPass | null;
   totalPracticeMinutes?: number;
   lastScore?: number;
-}): Promise<{ profile: UserProfileDoc | null; activationEmail: WelcomeEmailResult | null }> {
+}): Promise<{ profile: UserProfileDoc | null }> {
   const { user, activeLanguage, level, xp, streak, completedNodeIds, galaxyPass } = params;
-  if (!user.emailVerified || !user.email) {
-    return { profile: null, activationEmail: null };
+  if (!user.email) {
+    return { profile: null };
   }
 
   const userPath = `users/${user.uid}`;
@@ -509,47 +282,7 @@ export async function ensureUserProfileDocument(params: {
   }
 
   if (existingSnap.exists()) {
-    const existingProfile = existingSnap.data() as UserProfileDoc;
-    if (existingProfile.accountActivated === false && !existingProfile.activationEmailSent) {
-      let token = existingProfile.activationToken || "";
-      if (token.length < 16) {
-        token = generateActivationToken();
-        try {
-          await updateDoc(userRef, {
-            activationToken: token,
-            activationEmailSent: false,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (error) {
-          handleFirestoreError(error, OperationType.UPDATE, userPath);
-        }
-      }
-      const activationEmail = await triggerActivationEmail(
-        user,
-        existingProfile.fullName,
-        token
-      );
-      if (activationEmail.sent) {
-        try {
-          await updateDoc(userRef, {
-            activationEmailSent: true,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (error) {
-          handleFirestoreError(error, OperationType.UPDATE, userPath);
-        }
-      }
-      return {
-        profile: {
-          ...existingProfile,
-          activationToken: token,
-          activationEmailSent: activationEmail.sent,
-        },
-        activationEmail,
-      };
-    }
-
-    return { profile: existingProfile, activationEmail: null };
+    return { profile: existingSnap.data() as UserProfileDoc };
   }
 
   const safeFullName =
@@ -565,16 +298,19 @@ export async function ensureUserProfileDocument(params: {
     Math.round((modulesCompleted / totalModules) * 100)
   );
   const tier = deriveSubscriptionTier(galaxyPass, activeLanguage.code);
-
-  const isPasswordAccount = user.providerData?.some((p) => p.providerId === "password");
-  const requiresPostSignupActivation = !isPasswordAccount;
-  const activationToken = requiresPostSignupActivation ? generateActivationToken() : "";
+  const hasPaidPass = tier !== "Free";
 
   const payload: Record<string, unknown> = {
     uid: user.uid,
     fullName: safeFullName,
     email: user.email,
     subscriptionTier: tier,
+    subscriptionPlanLabel: hasPaidPass
+      ? (galaxyPass?.planLabel || "Superlingo Pass").slice(0, 80)
+      : "Free Trial Available",
+    subscriptionExpiresAt: hasPaidPass
+      ? Math.max(0, Math.round(galaxyPass?.expiresAt ?? 0))
+      : 0,
     activeLanguageCode: activeLanguage.code,
     activeLanguageName: activeLanguage.name,
     languageLevel: level,
@@ -586,19 +322,19 @@ export async function ensureUserProfileDocument(params: {
     xp: Math.max(0, Math.round(xp)),
     streak: Math.max(0, Math.round(streak)),
     trialUsed: false,
-    welcomeEmailSent: !requiresPostSignupActivation,
-    accountActivated: !requiresPostSignupActivation,
-    activationStatus: requiresPostSignupActivation ? "pending" : "activated",
-    activationToken,
-    activationEmailSent: !requiresPostSignupActivation,
+    welcomeEmailSent: false,
+    accountActivated: true,
+    activationStatus: "activated",
+    activationToken: "",
+    activationEmailSent: false,
+    accountStatus: hasPaidPass ? "active_paid" : "free_trial",
+    subscriptionStatus: hasPaidPass ? "active" : "free_trial",
+    paymentProvider: hasPaidPass ? "mayar" : "none",
+    paymentStatus: hasPaidPass ? "paid" : "unpaid",
+    mayarOrderRef: hasPaidPass ? (galaxyPass?.orderRef || "").slice(0, 100) : "",
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-
-  if (galaxyPass && galaxyPass.active && galaxyPass.expiresAt > Date.now()) {
-    payload.subscriptionPlanLabel = (galaxyPass.planLabel || "Superlingo Pass").slice(0, 80);
-    payload.subscriptionExpiresAt = galaxyPass.expiresAt;
-  }
 
   try {
     await setDoc(userRef, payload);
@@ -627,114 +363,9 @@ export async function ensureUserProfileDocument(params: {
     handleFirestoreError(error, OperationType.CREATE, langPath);
   }
 
-  let activationEmail: WelcomeEmailResult | null = null;
-  if (requiresPostSignupActivation) {
-    activationEmail = await triggerActivationEmail(user, safeFullName, activationToken);
-    if (activationEmail.sent) {
-      try {
-        await updateDoc(userRef, {
-          activationEmailSent: true,
-          updatedAt: serverTimestamp(),
-        });
-        payload.activationEmailSent = true;
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, userPath);
-      }
-    }
-  }
-
   return {
     profile: payload as unknown as UserProfileDoc,
-    activationEmail,
   };
-}
-
-export async function resendGoogleActivationEmail(
-  user: User,
-  fullName?: string
-): Promise<{ token: string; result: WelcomeEmailResult }> {
-  const userPath = `users/${user.uid}`;
-  const userRef = doc(db, "users", user.uid);
-  const newToken = generateActivationToken();
-
-  try {
-    await updateDoc(userRef, {
-      activationToken: newToken,
-      activationEmailSent: false,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, userPath);
-  }
-
-  const resolvedName =
-    fullName?.trim() ||
-    user.displayName?.trim() ||
-    user.email?.split("@")[0] ||
-    "Pembelajar Superlingo";
-
-  const result = await triggerActivationEmail(user, resolvedName, newToken);
-  if (result.sent) {
-    try {
-      await updateDoc(userRef, {
-        activationEmailSent: true,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, userPath);
-    }
-  }
-
-  return { token: newToken, result };
-}
-
-export async function activateGoogleUserAccount(
-  uid: string,
-  tokenFromLink: string,
-  knownExpectedToken?: string
-): Promise<void> {
-  const cleanToken = tokenFromLink.trim();
-  if (!cleanToken) {
-    throw new Error("Token aktivasi tidak ditemukan di tautan.");
-  }
-
-  const userPath = `users/${uid}`;
-  const userRef = doc(db, "users", uid);
-  let expectedToken = knownExpectedToken;
-
-  if (expectedToken === undefined) {
-    let snap;
-    try {
-      snap = await getDoc(userRef);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, userPath);
-    }
-    if (!snap.exists()) {
-      throw new Error("Profil pengguna tidak ditemukan untuk aktivasi.");
-    }
-    const data = snap.data() as UserProfileDoc;
-    if (data.accountActivated !== false) {
-      return;
-    }
-    expectedToken = data.activationToken || "";
-  }
-
-  if (!expectedToken || expectedToken !== cleanToken) {
-    throw new Error(
-      "Tautan aktivasi tidak valid atau sudah kedaluwarsa. Klik 'Kirim Ulang Email Aktivasi' untuk mendapatkan tautan terbaru."
-    );
-  }
-
-  try {
-    await updateDoc(userRef, {
-      accountActivated: true,
-      activationStatus: "activated",
-      activationToken: "",
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, userPath);
-  }
 }
 
 export function subscribeToUserAccount(
@@ -883,15 +514,21 @@ export async function syncSubscriptionToFirestore(params: {
 }): Promise<void> {
   const { uid, pass, activeLangCode } = params;
   const tier = deriveSubscriptionTier(pass, activeLangCode);
+  const isPaid = tier !== "Free";
   const userPath = `users/${uid}`;
 
   try {
     await updateDoc(doc(db, "users", uid), {
       subscriptionTier: tier,
       subscriptionPlanLabel:
-        tier === "Free" ? "Free Plan" : (pass?.planLabel || "Superlingo Pass").slice(0, 80),
+        !isPaid ? "Free Plan" : (pass?.planLabel || "Superlingo Pass").slice(0, 80),
       subscriptionExpiresAt:
-        tier === "Free" ? 0 : Math.max(0, Math.round(pass?.expiresAt ?? 0)),
+        !isPaid ? 0 : Math.max(0, Math.round(pass?.expiresAt ?? 0)),
+      accountStatus: isPaid ? "active_paid" : "expired",
+      subscriptionStatus: isPaid ? "active" : "expired",
+      paymentProvider: isPaid ? "mayar" : "none",
+      paymentStatus: isPaid ? "paid" : "expired",
+      mayarOrderRef: isPaid ? (pass?.orderRef || "").slice(0, 100) : "",
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -901,12 +538,26 @@ export async function syncSubscriptionToFirestore(params: {
 
 export async function syncTrialUsedToFirestore(
   uid: string,
-  trialUsed: boolean
+  trialUsed: boolean,
+  hasActivePass = false
 ): Promise<void> {
   const userPath = `users/${uid}`;
+  const accountStatus = hasActivePass
+    ? "active_paid"
+    : trialUsed
+      ? "trial_used"
+      : "free_trial";
+  const subscriptionStatus = hasActivePass
+    ? "active"
+    : trialUsed
+      ? "inactive"
+      : "free_trial";
+
   try {
     await updateDoc(doc(db, "users", uid), {
       trialUsed,
+      accountStatus,
+      subscriptionStatus,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

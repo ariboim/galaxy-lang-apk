@@ -207,11 +207,7 @@ export function useGalaxyState() {
   const isTrialAvailable = !trialUsed && !hasActivePass;
   const isPaywalled = trialUsed && !hasActivePass;
 
-  const demoModeState: DemoModeState = useMemo(() => {
-    if (hasActivePass) return "active_pass";
-    if (!trialUsed) return "trial_available";
-    return "trial_expired";
-  }, [hasActivePass, trialUsed]);
+  const demoModeState: DemoModeState = "trial_available";
 
   const completedForLanguage = useMemo(
     () => completedNodes[activeLanguage.code] || [],
@@ -359,34 +355,12 @@ export function useGalaxyState() {
     [xp, streak]
   );
 
-  const setDemoState = useCallback(
-    (state: DemoModeState) => {
-      if (state === "trial_available") {
-        setTrialUsed(false);
-        setGalaxyPass(null);
-      } else if (state === "trial_expired") {
-        setTrialUsed(true);
-        setGalaxyPass(null);
-      } else if (state === "active_pass") {
-        const now = Date.now();
-        setTrialUsed(true);
-        setGalaxyPass({
-          active: true,
-          languageCode: activeLanguage.code,
-          languageName: activeLanguage.name,
-          activatedAt: now,
-          expiresAt: now + 30 * 24 * 60 * 60 * 1000,
-          orderRef: `GLX-DEMO-${activeLanguage.code.toUpperCase()}`,
-          paymentMethod: "Mayar",
-          planId: "30_days",
-          planLabel: "Berlangganan 30 Hari",
-          durationDays: 30,
-          priceIdr: 150000,
-        });
-      }
-    },
-    [activeLanguage.code, activeLanguage.name]
-  );
+  const setDemoState = useCallback((state: DemoModeState) => {
+    if (state === "trial_available") {
+      setTrialUsed(false);
+      setGalaxyPass(null);
+    }
+  }, []);
 
   return {
     activeLanguage,

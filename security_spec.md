@@ -1,7 +1,7 @@
 # Galaxy Firestore Security Specification
 
 ## 1. Data Invariants
-1. **Strict Ownership & PII Isolation**: A `/users/{userId}` document containing `fullName` and `email` can ONLY be read (`get`), created, or updated by the verified authenticated owner (`request.auth.uid == userId && request.auth.token.email_verified == true`). Blanket `list` on `/users` is strictly forbidden.
+1. **Strict Ownership & PII Isolation**: A `/users/{userId}` document containing `fullName` and `email` can ONLY be read (`get`), created, or updated by the authenticated owner (`request.auth != null && request.auth.uid == userId`). Blanket `list` on `/users` is strictly forbidden.
 2. **Master Gate Sync**: Every `/users/{userId}/languageProgress/{languageCode}` document requires its parent `/users/{userId}` document to exist and belong to `request.auth.uid`.
 3. **Immutable Identity & Audit Timestamps**: `uid`, `email`, `userId`, and `createdAt` can never be reassigned after creation. `createdAt` and `updatedAt` must equal `request.time`.
 4. **Type, Enum & Size Boundaries**: All strings enforce `.size()` bounds, enums (`subscriptionTier`, `languageLevel`) enforce exact allowlists, numeric metrics (`progressPercentage`, `lastScore`, `xp`, `streak`, `totalPracticeMinutes`) enforce non-negative upper-bounded ranges, and `completedNodeIds` is bounded to `<= 50` entries.

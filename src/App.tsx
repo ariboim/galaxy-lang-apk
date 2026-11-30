@@ -34,13 +34,11 @@ import { LANGUAGES } from "./data/languages";
 import { useGalaxyState } from "./hooks/useGalaxyState";
 import { auth } from "./lib/firebase";
 import {
-  activateGoogleUserAccount,
   completeGoogleRedirectSignIn,
   ensureUserProfileDocument,
   extractFirebaseErrorDetails,
   logoutUserAccount,
   mapFirebaseAuthError,
-  resendGoogleActivationEmail,
   subscribeToUserAccount,
   syncSubscriptionToFirestore,
   syncTrialUsedToFirestore,
@@ -48,13 +46,13 @@ import {
 } from "./services/userAccountService";
 import type {
   AppTab,
+  DemoModeState,
   DifficultyLevel,
   GalaxyPass,
   JourneyNode,
   LanguageItem,
   LanguageProgressDoc,
   UserProfileDoc,
-  WelcomeEmailResult,
 } from "./types";
 import {
   formatNextSessionLabel,
@@ -114,41 +112,12 @@ export default function App() {
   });
 
   const [authUser, setAuthUser] = useState<User | null>(null);
-  const [emailVerifiedFlag, setEmailVerifiedFlag] = useState(false);
   const [userProfile, setUserProfile] = useState<UserProfileDoc | null>(null);
   const [languageProgressList, setLanguageProgressList] = useState<LanguageProgressDoc[]>([]);
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [dashboardError, setDashboardError] = useState<Error | null>(null);
   const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
   const [checkingRedirectAuth, setCheckingRedirectAuth] = useState(true);
-  const [activationEmailStatus, setActivationEmailStatus] =
-    useState<WelcomeEmailResult | null>(null);
-  const [activatingAccount, setActivatingAccount] = useState(false);
-  const [activationSuccessNotice, setActivationSuccessNotice] = useState<string | null>(null);
-  const [pendingActivationLink, setPendingActivationLink] = useState<{
-    token: string;
-    uid: string | null;
-  } | null>(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const urlToken = params.get("activateToken")?.trim() || "";
-      const urlUid = params.get("uid")?.trim() || null;
-      if (urlToken) {
-        sessionStorage.setItem(
-          "superlingo_pending_activation",
-          JSON.stringify({ token: urlToken, uid: urlUid })
-        );
-        return { token: urlToken, uid: urlUid };
-      }
-      const saved = sessionStorage.getItem("superlingo_pending_activation");
-      if (saved) {
-        return JSON.parse(saved) as { token: string; uid: string | null };
-      }
-    } catch {
-      // ignore URL/storage parsing errors
-    }
-    return null;
-  });
   const hydratedCloudUidRef = useRef<string | null>(null);
   const unsubFirestoreRef = useRef<(() => void) | null>(null);
 
@@ -204,7 +173,7 @@ export default function App() {
       setDashboardError(null);
       try {
         const snap = latestStateRef.current;
-        const { profile: ensuredProfile, activationEmail } = await ensureUserProfileDocument({
+        const { profile: ensuredProfile } = await ensureUserProfileDocument({
           user,
           activeLanguage: snap.activeLanguage,
           level: snap.level,
@@ -218,9 +187,6 @@ export default function App() {
 
         if (ensuredProfile) {
           setUserProfile(ensuredProfile);
-        }
-        if (activationEmail) {
-          setActivationEmailStatus(activationEmail);
         }
 
         const unsub = subscribeToUserAccount(
@@ -303,8 +269,7 @@ export default function App() {
       if (!active) return;
 
       setAuthUser(user);
-      setEmailVerifiedFlag(Boolean(user?.emailVerified));
-      if (user && user.emailVerified) {
+      if (user) {
         void setupVerifiedAccountSession(user, (fn) => {
           if (active) {
             unsubFirestoreRef.current = fn;
@@ -316,7 +281,6 @@ export default function App() {
         hydratedCloudUidRef.current = null;
         setUserProfile(null);
         setLanguageProgressList([]);
-        setActivationEmailStatus(null);
         setDashboardLoading(false);
       }
     });
@@ -331,130 +295,19 @@ export default function App() {
     };
   }, [setupVerifiedAccountSession]);
 
-  // Process ?activateToken=...&uid=... link when Google user has pending activation
-  useEffect(() => {
-    if (!authUser || !authUser.emailVerified || !userProfile || !pendingActivationLink) {
-      return;
-    }
-
-    const clearPendingLink = () => {
-      setPendingActivationLink(null);
-      try {
-        sessionStorage.removeItem("superlingo_pending_activation");
-        const cleanUrl = new URL(window.location.href);
-        cleanUrl.searchParams.delete("activateToken");
-        cleanUrl.searchParams.delete("uid");
-        window.history.replaceState({}, "", cleanUrl.toString());
-      } catch {
-        // ignore URL cleanup errors
-      }
-    };
-
-    if (userProfile.accountActivated !== false) {
-      clearPendingLink();
-      return;
-    }
-
-    if (pendingActivationLink.uid && pendingActivationLink.uid !== authUser.uid) {
-      setAuthRedirectError(
-        "Tautan aktivasi ini ditujukan untuk akun Google yang berbeda. Masuklah menggunakan email Google yang sesuai."
-      );
-      clearPendingLink();
-      return;
-    }
-
-    let cancelled = false;
-    setActivatingAccount(true);
-    setAuthRedirectError(null);
-
-    void activateGoogleUserAccount(
-      authUser.uid,
-      pendingActivationLink.token,
-      userProfile.activationToken
-    )
-      .then(() => {
-        if (cancelled) return;
-        clearPendingLink();
-        setActivationSuccessNotice(
-          "Akun Google Anda berhasil diaktivasi! Selamat belajar bersama Superlingo."
-        );
-        setActiveTab("dashboard");
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        const { code, message } = extractFirebaseErrorDetails(err);
-        console.error("[App] Account activation failed:", { code, message, error: err });
-        clearPendingLink();
-        setAuthRedirectError(message || "Tautan aktivasi tidak valid atau sudah kedaluwarsa.");
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setActivatingAccount(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [authUser, userProfile, pendingActivationLink]);
-
-  const handleVerificationRefreshed = async () => {
+  const handleRefreshAccountSession = async () => {
     const current = auth.currentUser;
     if (!current) return;
-    setEmailVerifiedFlag(Boolean(current.emailVerified));
-    if (current.emailVerified) {
-      if (unsubFirestoreRef.current) {
-        unsubFirestoreRef.current();
-        unsubFirestoreRef.current = null;
-      }
-      await setupVerifiedAccountSession(current, (fn) => {
-        unsubFirestoreRef.current = fn;
-      });
-    }
-  };
-
-  const handleRefreshGoogleActivation = async (): Promise<boolean> => {
-    const current = auth.currentUser;
-    if (!current) return false;
     if (unsubFirestoreRef.current) {
       unsubFirestoreRef.current();
       unsubFirestoreRef.current = null;
     }
-    const freshProfile = await setupVerifiedAccountSession(current, (fn) => {
+    await setupVerifiedAccountSession(current, (fn) => {
       unsubFirestoreRef.current = fn;
     });
-    return Boolean(freshProfile && freshProfile.accountActivated !== false);
   };
 
-  const handleResendGoogleActivation = async (): Promise<WelcomeEmailResult | null> => {
-    const current = auth.currentUser;
-    if (!current) return null;
-    const { result } = await resendGoogleActivationEmail(current, userProfile?.fullName);
-    setActivationEmailStatus(result);
-    if (result.sent) {
-      setAuthRedirectError(null);
-    }
-    return result;
-  };
-
-  const isProfileActivationChecking = Boolean(
-    authUser && emailVerifiedFlag && !userProfile && dashboardLoading && !dashboardError
-  );
-  const isPendingEmailVerification = Boolean(authUser && !emailVerifiedFlag);
-  const isPendingGoogleActivation = Boolean(
-    authUser && emailVerifiedFlag && userProfile && userProfile.accountActivated === false
-  );
-  const isActivationGateActive = Boolean(
-    authUser &&
-      (isPendingEmailVerification || isPendingGoogleActivation || isProfileActivationChecking)
-  );
-  const isVerifiedAuthenticated = Boolean(
-    authUser &&
-      emailVerifiedFlag &&
-      !isPendingGoogleActivation &&
-      !isProfileActivationChecking &&
-      (userProfile ? userProfile.accountActivated !== false : !dashboardLoading)
-  );
+  const isVerifiedAuthenticated = Boolean(authUser);
   const isRegistered = isVerifiedAuthenticated;
   const effectiveTrialUsed = isRegistered
     ? typeof userProfile?.trialUsed === "boolean"
@@ -467,12 +320,24 @@ export default function App() {
 
   const handleMarkTrialUsed = useCallback(() => {
     markTrialUsed();
-    if (authUser && emailVerifiedFlag) {
-      void syncTrialUsedToFirestore(authUser.uid, true).catch((err) => {
+    if (authUser) {
+      void syncTrialUsedToFirestore(authUser.uid, true, hasActivePass).catch((err) => {
         console.error("Trial status cloud sync warning:", err);
       });
     }
-  }, [authUser, emailVerifiedFlag, markTrialUsed]);
+  }, [authUser, hasActivePass, markTrialUsed]);
+
+  const handleSelectDemoState = useCallback(
+    (state: DemoModeState) => {
+      setDemoState(state);
+      if (state === "trial_available" && authUser) {
+        void syncTrialUsedToFirestore(authUser.uid, false, false).catch((err) => {
+          console.error("Free trial demo sync warning:", err);
+        });
+      }
+    },
+    [authUser, setDemoState]
+  );
 
   const pushProgressToCloud = useCallback(
     (overrides?: {
@@ -483,7 +348,7 @@ export default function App() {
       nextScore?: number;
       addedXp?: number;
     }) => {
-      if (!authUser || !authUser.emailVerified) return;
+      if (!authUser) return;
 
       const targetLang = overrides?.language || activeLanguage;
       const targetLevel = overrides?.nextLevel || level;
@@ -697,7 +562,7 @@ export default function App() {
 
   const handleActivatePass = (pass: GalaxyPass) => {
     activatePass(pass);
-    if (authUser && authUser.emailVerified) {
+    if (authUser) {
       void syncSubscriptionToFirestore({
         uid: authUser.uid,
         pass,
@@ -851,26 +716,16 @@ export default function App() {
             <nav className="bg-white rounded-3xl border border-slate-200 p-3 space-y-1">
               {navItems.map((item) => {
                 const Icon = item.icon;
-                const active = isActivationGateActive
-                  ? item.id === "dashboard"
-                  : activeTab === item.id;
-                const lockedByActivation = isActivationGateActive && item.id !== "dashboard";
+                const active = activeTab === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    disabled={lockedByActivation}
-                    onClick={() => {
-                      if (!isActivationGateActive) {
-                        setActiveTab(item.id);
-                      }
-                    }}
-                    className={`w-full flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-bold transition-colors whitespace-nowrap ${
-                      lockedByActivation
-                        ? "text-slate-300 cursor-not-allowed border border-transparent"
-                        : active
-                          ? "bg-sky-50 text-sky-700 border border-sky-200 cursor-pointer"
-                          : "text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent cursor-pointer"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`w-full flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                      active
+                        ? "bg-sky-50 text-sky-700 border border-sky-200"
+                        : "text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent"
                     }`}
                   >
                     <Icon className="w-5 h-5 shrink-0" />
@@ -999,157 +854,100 @@ export default function App() {
               />
             )}
 
-            {showHeadsetTip && activeTab !== "dashboard" && !isActivationGateActive && (
+            {showHeadsetTip && activeTab !== "dashboard" && (
               <HeadsetTipCard
                 language={activeLanguage}
                 onDismiss={handleDismissHeadsetTip}
               />
             )}
 
-            {activationSuccessNotice && isVerifiedAuthenticated && (
-              <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs sm:text-sm font-semibold text-emerald-900 flex items-center justify-between gap-3">
-                <span>{activationSuccessNotice}</span>
-                <button
-                  type="button"
-                  onClick={() => setActivationSuccessNotice(null)}
-                  className="text-xs font-bold text-emerald-700 hover:text-emerald-900 cursor-pointer shrink-0"
-                >
-                  Tutup
-                </button>
-              </div>
+            {activeTab === "journey" && (
+              <JourneyPath
+                language={activeLanguage}
+                level={level}
+                onChangeLevel={handleChangeLevel}
+                completedNodeIds={completedForLanguage}
+                isTrialAvailable={effectiveIsTrialAvailable}
+                isPaywalled={effectiveIsPaywalled}
+                requiresRegistration={requiresRegistration}
+                hasActivePass={hasActivePass}
+                onSelectNode={handleSelectJourneyNode}
+                onOpenPaywall={() => setCheckoutOpen(true)}
+                onRequireRegistration={() => setActiveTab("dashboard")}
+                onOpenLanguagePicker={() => setLanguageModalOpen(true)}
+                schedule={activeSchedule}
+                hasSavedSchedule={hasSavedSchedule}
+                onOpenSchedule={() => {
+                  setOpenedScheduleFromLangSwitch(false);
+                  setScheduleModalOpen(true);
+                }}
+              />
             )}
 
-            {isActivationGateActive ? (
+            {activeTab === "speak" && (
+              <TutorConversationView
+                language={activeLanguage}
+                level={level}
+                initialScenario={tutorScenario}
+                isTrialAvailable={effectiveIsTrialAvailable}
+                isPaywalled={effectiveIsPaywalled}
+                requiresRegistration={requiresRegistration}
+                hasActivePass={hasActivePass}
+                onConsumeTrial={handleMarkTrialUsed}
+                onAwardXp={handleTutorXpAwarded}
+                onOpenPaywall={() => setCheckoutOpen(true)}
+                onRequireRegistration={() => setActiveTab("dashboard")}
+              />
+            )}
+
+            {activeTab === "leaderboard" && (
+              <StreakAndLeaderboard
+                streak={streak}
+                xp={xp}
+                weekStreak={weekStreak}
+                language={activeLanguage}
+              />
+            )}
+
+            {activeTab === "languages" && (
+              <LanguagePicker
+                selectedCode={selectedLangCode}
+                isModal={false}
+                onSelect={handleSelectTargetLanguage}
+              />
+            )}
+
+            {activeTab === "dashboard" && (
               <ErrorBoundary
                 onReset={() => {
                   setDashboardError(null);
-                  void handleVerificationRefreshed();
+                  void handleRefreshAccountSession();
                 }}
               >
                 {dashboardError ? (
                   (() => {
                     throw dashboardError;
                   })()
-                ) : isProfileActivationChecking ? (
-                  <section className="rounded-3xl border border-slate-200 bg-white p-8 text-center space-y-3">
-                    <div className="w-10 h-10 rounded-full border-4 border-sky-200 border-t-sky-500 animate-spin mx-auto" />
-                    <p className="text-sm font-bold text-slate-800">
-                      Memverifikasi status aktivasi akun Anda...
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      Mohon tunggu sebentar, sedang menyiapkan pengiriman email aktivasi.
-                    </p>
-                  </section>
+                ) : isVerifiedAuthenticated ? (
+                  <PersonalDashboard
+                    profile={userProfile}
+                    languageProgressList={languageProgressList}
+                    activeLanguage={activeLanguage}
+                    loading={dashboardLoading}
+                    onSelectLanguage={handleSelectLanguageFromDashboard}
+                    onStartLearning={() => setActiveTab("journey")}
+                    onOpenSubscription={() => setCheckoutOpen(true)}
+                    onSignOut={logoutUserAccount}
+                  />
                 ) : (
                   <AuthSection
-                    pendingVerificationUser={isPendingEmailVerification ? authUser : null}
-                    pendingGoogleActivationUser={isPendingGoogleActivation ? authUser : null}
-                    activationEmailResult={activationEmailStatus}
-                    activationEmailSentFlag={Boolean(userProfile?.activationEmailSent)}
-                    activatingAccount={activatingAccount}
                     externalError={authRedirectError}
                     onClearExternalError={() => setAuthRedirectError(null)}
                     checkingRedirect={checkingRedirectAuth}
-                    onVerificationRefreshed={handleVerificationRefreshed}
-                    onRefreshGoogleActivation={handleRefreshGoogleActivation}
-                    onResendGoogleActivation={handleResendGoogleActivation}
                     onAuthSuccess={() => setActiveTab("dashboard")}
                   />
                 )}
               </ErrorBoundary>
-            ) : (
-              <>
-                {activeTab === "journey" && (
-                  <JourneyPath
-                    language={activeLanguage}
-                    level={level}
-                    onChangeLevel={handleChangeLevel}
-                    completedNodeIds={completedForLanguage}
-                    isTrialAvailable={effectiveIsTrialAvailable}
-                    isPaywalled={effectiveIsPaywalled}
-                    requiresRegistration={requiresRegistration}
-                    hasActivePass={hasActivePass}
-                    onSelectNode={handleSelectJourneyNode}
-                    onOpenPaywall={() => setCheckoutOpen(true)}
-                    onRequireRegistration={() => setActiveTab("dashboard")}
-                    onOpenLanguagePicker={() => setLanguageModalOpen(true)}
-                    schedule={activeSchedule}
-                    hasSavedSchedule={hasSavedSchedule}
-                    onOpenSchedule={() => {
-                      setOpenedScheduleFromLangSwitch(false);
-                      setScheduleModalOpen(true);
-                    }}
-                  />
-                )}
-
-                {activeTab === "speak" && (
-                  <TutorConversationView
-                    language={activeLanguage}
-                    level={level}
-                    initialScenario={tutorScenario}
-                    isTrialAvailable={effectiveIsTrialAvailable}
-                    isPaywalled={effectiveIsPaywalled}
-                    requiresRegistration={requiresRegistration}
-                    hasActivePass={hasActivePass}
-                    onConsumeTrial={handleMarkTrialUsed}
-                    onAwardXp={handleTutorXpAwarded}
-                    onOpenPaywall={() => setCheckoutOpen(true)}
-                    onRequireRegistration={() => setActiveTab("dashboard")}
-                  />
-                )}
-
-                {activeTab === "leaderboard" && (
-                  <StreakAndLeaderboard
-                    streak={streak}
-                    xp={xp}
-                    weekStreak={weekStreak}
-                    language={activeLanguage}
-                  />
-                )}
-
-                {activeTab === "languages" && (
-                  <LanguagePicker
-                    selectedCode={selectedLangCode}
-                    isModal={false}
-                    onSelect={handleSelectTargetLanguage}
-                  />
-                )}
-
-                {activeTab === "dashboard" && (
-                  <ErrorBoundary
-                    onReset={() => {
-                      setDashboardError(null);
-                      void handleVerificationRefreshed();
-                    }}
-                  >
-                    {dashboardError ? (
-                      (() => {
-                        throw dashboardError;
-                      })()
-                    ) : isVerifiedAuthenticated ? (
-                      <PersonalDashboard
-                        profile={userProfile}
-                        languageProgressList={languageProgressList}
-                        activeLanguage={activeLanguage}
-                        loading={dashboardLoading}
-                        onSelectLanguage={handleSelectLanguageFromDashboard}
-                        onStartLearning={() => setActiveTab("journey")}
-                        onOpenSubscription={() => setCheckoutOpen(true)}
-                        onSignOut={logoutUserAccount}
-                      />
-                    ) : (
-                      <AuthSection
-                        pendingVerificationUser={null}
-                        externalError={authRedirectError}
-                        onClearExternalError={() => setAuthRedirectError(null)}
-                        checkingRedirect={checkingRedirectAuth}
-                        onVerificationRefreshed={handleVerificationRefreshed}
-                        onAuthSuccess={() => setActiveTab("dashboard")}
-                      />
-                    )}
-                  </ErrorBoundary>
-                )}
-              </>
             )}
           </main>
 
@@ -1166,30 +964,28 @@ export default function App() {
         </div>
 
         {/* Mobile Bottom Tab Bar (Thumb Zone) */}
-        {!isActivationGateActive && (
-          <nav
-            className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 h-16 grid grid-cols-5 items-center"
-            aria-label="Primary mobile navigation"
-          >
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`h-full flex flex-col items-center justify-center gap-1 text-[10px] font-bold cursor-pointer ${
-                    active ? "text-sky-600" : "text-slate-500"
-                  }`}
-                >
-                  <Icon className="w-5 h-5" />
-                  <span className="truncate max-w-full px-1">{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-        )}
+        <nav
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 h-16 grid grid-cols-5 items-center"
+          aria-label="Primary mobile navigation"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`h-full flex flex-col items-center justify-center gap-1 text-[10px] font-bold cursor-pointer ${
+                  active ? "text-sky-600" : "text-slate-500"
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="truncate max-w-full px-1">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
 
         {/* Modals */}
         {languageModalOpen && (
@@ -1242,8 +1038,7 @@ export default function App() {
 
         <DemoControls
           currentState={demoModeState}
-          onSelectState={setDemoState}
-          onOpenPaywall={() => setCheckoutOpen(true)}
+          onSelectState={handleSelectDemoState}
         />
       </div>
     </ErrorBoundary>

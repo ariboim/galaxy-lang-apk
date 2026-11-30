@@ -120,6 +120,9 @@ export function PersonalDashboard({
 
   const tierMeta = getTierStyles(profile.subscriptionTier);
   const TierIcon = tierMeta.icon;
+  const isFreeTrialAvailable =
+    profile.subscriptionTier === "Free" &&
+    (profile.accountStatus === "free_trial" || profile.trialUsed === false);
   const expiryFormatted =
     profile.subscriptionExpiresAt && profile.subscriptionExpiresAt > Date.now()
       ? new Date(profile.subscriptionExpiresAt).toLocaleDateString("id-ID", {
@@ -273,6 +276,11 @@ export function PersonalDashboard({
                 <span className="text-sm font-extrabold">
                   Paket {tierMeta.label}
                 </span>
+                {isFreeTrialAvailable && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-800">
+                    Free Trial Available
+                  </span>
+                )}
                 {expiryFormatted && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -285,7 +293,9 @@ export function PersonalDashboard({
               <p className="text-xs opacity-90 leading-relaxed">
                 {profile.subscriptionPlanLabel && profile.subscriptionTier !== "Free"
                   ? `${profile.subscriptionPlanLabel} · ${tierMeta.description}`
-                  : tierMeta.description}
+                  : isFreeTrialAvailable
+                    ? "Free Trial Available aktif — nikmati 1x sesi belajar gratis sebelum berlangganan via Mayar."
+                    : tierMeta.description}
               </p>
             </div>
           </div>

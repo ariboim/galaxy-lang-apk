@@ -180,9 +180,14 @@ export interface StudySchedule {
   calendarSyncedAt?: number;
 }
 
-export type DemoModeState = "trial_available" | "trial_expired" | "active_pass";
+export type DemoModeState = "trial_available";
 
 export type SubscriptionTier = "Free" | "Pro" | "Premium";
+
+export type AccountStatus = "free_trial" | "trial_used" | "active_paid" | "expired";
+export type SubscriptionStatus = "free_trial" | "inactive" | "active" | "expired";
+export type PaymentProvider = "none" | "mayar";
+export type PaymentStatus = "unpaid" | "pending" | "paid" | "expired";
 
 export interface UserProfileDoc {
   uid: string;
@@ -207,6 +212,13 @@ export interface UserProfileDoc {
   activationStatus?: "pending" | "activated";
   activationToken?: string;
   activationEmailSent?: boolean;
+  accountStatus?: AccountStatus;
+  subscriptionStatus?: SubscriptionStatus;
+  paymentProvider?: PaymentProvider;
+  paymentStatus?: PaymentStatus;
+  mayarOrderRef?: string;
+  mayarTransactionId?: string;
+  mayarCustomerId?: string;
 }
 
 export interface LanguageProgressDoc {
