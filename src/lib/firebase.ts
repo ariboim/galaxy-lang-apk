@@ -3,20 +3,26 @@ import { getAuth } from "firebase/auth";
 import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
 
-export const FIREBASE_AUTH_DOMAIN = "www.superlingo.my.id";
+export const FIREBASE_AUTH_DOMAIN = firebaseConfig.authDomain;
 export const APP_CANONICAL_URL = "https://www.superlingo.my.id";
 export const AUTH_REDIRECT_CALLBACK_URL = `${APP_CANONICAL_URL}/?tab=dashboard`;
 
-const resolvedFirebaseConfig = {
-  ...firebaseConfig,
-  authDomain: FIREBASE_AUTH_DOMAIN,
-};
+export function getAuthRedirectCallbackUrl(): string {
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (host === "www.superlingo.my.id" || host === "superlingo.my.id") {
+      return AUTH_REDIRECT_CALLBACK_URL;
+    }
+    return `${window.location.origin}/?tab=dashboard`;
+  }
+  return AUTH_REDIRECT_CALLBACK_URL;
+}
 
-const app = getApps().length > 0 ? getApps()[0] : initializeApp(resolvedFirebaseConfig);
+const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 
 export const auth = getAuth(app);
 auth.useDeviceLanguage();
-export const db = getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
 export enum OperationType {
   CREATE = "create",

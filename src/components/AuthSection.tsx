@@ -123,6 +123,7 @@ export function AuthSection({
       await loginWithGoogleAccount();
       onAuthSuccess?.();
     } catch (err) {
+      console.error("Google Sign-In error:", err);
       setErrorMessage(mapFirebaseAuthError(err));
     } finally {
       setGoogleSubmitting(false);

@@ -24,9 +24,9 @@ import {
 } from "firebase/firestore";
 import { JOURNEY_UNITS } from "../data/languages";
 import {
-  AUTH_REDIRECT_CALLBACK_URL,
   auth,
   db,
+  getAuthRedirectCallbackUrl,
   handleFirestoreError,
   OperationType,
 } from "../lib/firebase";
@@ -91,13 +91,20 @@ export function mapFirebaseAuthError(error: unknown): string {
     return "Login Google dibatalkan sebelum selesai.";
   }
   if (code === "auth/popup-blocked") {
-    return "Popup login diblokir browser. Izinkan popup atau tunggu pengalihan ke halaman login Google.";
+    return "Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini atau buka aplikasi di tab penuh.";
   }
   if (code === "auth/unauthorized-domain") {
-    return "Domain belum terdaftar di Firebase Console (Authentication > Settings > Authorized domains). Pastikan www.superlingo.my.id dan domain aktif sudah ditambahkan.";
+    const host = typeof window !== "undefined" ? window.location.hostname : "domain ini";
+    return `Domain "${host}" belum terdaftar di Firebase Console (Authentication > Settings > Authorized domains). Tambahkan "${host}" agar login Google dapat dibuka.`;
+  }
+  if (code === "auth/account-exists-with-different-credential") {
+    return "Email ini sudah terdaftar dengan metode login lain (Email/Password). Silakan masuk menggunakan Email & Password.";
+  }
+  if (code === "auth/operation-not-supported-in-this-environment") {
+    return "Lingkungan browser saat ini membatasi popup login Google. Buka aplikasi di tab browser penuh lalu coba lagi.";
   }
   if (code === "auth/operation-not-allowed") {
-    return "Metode login Email/Password belum diaktifkan di Firebase Console (Authentication > Sign-in method > Email/Password). Anda juga bisa langsung masuk menggunakan tombol Google di bawah.";
+    return "Metode login belum diaktifkan di Firebase Console (Authentication > Sign-in method).";
   }
   if (code === "auth/network-request-failed") {
     return "Koneksi internet bermasalah. Periksa jaringan Anda lalu coba lagi.";
@@ -140,6 +147,8 @@ export async function triggerWelcomeEmail(
 
 function createGoogleAuthProvider(): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
+  provider.addScope("email");
+  provider.addScope("profile");
   provider.setCustomParameters({
     prompt: "select_account",
   });
@@ -149,7 +158,7 @@ function createGoogleAuthProvider(): GoogleAuthProvider {
 async function sendVerificationWithCustomRedirect(user: User): Promise<void> {
   try {
     await sendEmailVerification(user, {
-      url: AUTH_REDIRECT_CALLBACK_URL,
+      url: getAuthRedirectCallbackUrl(),
       handleCodeInApp: false,
     });
   } catch (error) {
@@ -157,7 +166,10 @@ async function sendVerificationWithCustomRedirect(user: User): Promise<void> {
       typeof error === "object" && error !== null && "code" in error
         ? String((error as { code?: unknown }).code)
         : "";
-    if (code === "auth/unauthorized-continue-uri" || code === "auth/invalid-continue-uri") {
+    if (
+      code === "auth/unauthorized-continue-uri" ||
+      code === "auth/invalid-continue-uri"
+    ) {
       await sendEmailVerification(user);
       return;
     }
@@ -214,8 +226,12 @@ export async function loginWithGoogleAccount(): Promise<{
       typeof error === "object" && error !== null && "code" in error
         ? String((error as { code?: unknown }).code)
         : "";
-    if (code === "auth/popup-blocked") {
+    const isInIframe = typeof window !== "undefined" && window.self !== window.top;
+    if (code === "auth/popup-blocked" && !isInIframe) {
       await signInWithRedirect(auth, provider);
+      return new Promise<never>(() => {
+        // Redirecting top-level window to Google OAuth
+      });
     }
     throw error;
   }
