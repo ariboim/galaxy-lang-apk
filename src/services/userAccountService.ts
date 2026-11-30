@@ -1,9 +1,11 @@
 import {
   createUserWithEmailAndPassword,
+  getRedirectResult,
   GoogleAuthProvider,
   sendEmailVerification,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   type User,
@@ -21,7 +23,13 @@ import {
   type Unsubscribe,
 } from "firebase/firestore";
 import { JOURNEY_UNITS } from "../data/languages";
-import { auth, db, handleFirestoreError, OperationType } from "../lib/firebase";
+import {
+  AUTH_REDIRECT_CALLBACK_URL,
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+} from "../lib/firebase";
 import type {
   DifficultyLevel,
   GalaxyPass,
@@ -82,6 +90,12 @@ export function mapFirebaseAuthError(error: unknown): string {
   if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
     return "Login Google dibatalkan sebelum selesai.";
   }
+  if (code === "auth/popup-blocked") {
+    return "Popup login diblokir browser. Izinkan popup atau tunggu pengalihan ke halaman login Google.";
+  }
+  if (code === "auth/unauthorized-domain") {
+    return "Domain belum terdaftar di Firebase Console (Authentication > Settings > Authorized domains). Pastikan www.superlingo.my.id dan domain aktif sudah ditambahkan.";
+  }
   if (code === "auth/operation-not-allowed") {
     return "Metode login Email/Password belum diaktifkan di Firebase Console (Authentication > Sign-in method > Email/Password). Anda juga bisa langsung masuk menggunakan tombol Google di bawah.";
   }
@@ -124,6 +138,33 @@ export async function triggerWelcomeEmail(
   }
 }
 
+function createGoogleAuthProvider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({
+    prompt: "select_account",
+  });
+  return provider;
+}
+
+async function sendVerificationWithCustomRedirect(user: User): Promise<void> {
+  try {
+    await sendEmailVerification(user, {
+      url: AUTH_REDIRECT_CALLBACK_URL,
+      handleCodeInApp: false,
+    });
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? String((error as { code?: unknown }).code)
+        : "";
+    if (code === "auth/unauthorized-continue-uri" || code === "auth/invalid-continue-uri") {
+      await sendEmailVerification(user);
+      return;
+    }
+    throw error;
+  }
+}
+
 export async function registerWithEmailPassword(params: {
   fullName: string;
   email: string;
@@ -136,7 +177,7 @@ export async function registerWithEmailPassword(params: {
   await updateProfile(credential.user, { displayName: cleanName });
 
   try {
-    await sendEmailVerification(credential.user);
+    await sendVerificationWithCustomRedirect(credential.user);
   } catch {
     // Verification link might fail if rate-limited; proceed to welcome email check
   }
@@ -161,16 +202,32 @@ export async function loginWithGoogleAccount(): Promise<{
   user: User;
   isNewOrWelcomeSent: boolean;
 }> {
-  const provider = new GoogleAuthProvider();
-  const credential = await signInWithPopup(auth, provider);
-  return {
-    user: credential.user,
-    isNewOrWelcomeSent: false,
-  };
+  const provider = createGoogleAuthProvider();
+  try {
+    const credential = await signInWithPopup(auth, provider);
+    return {
+      user: credential.user,
+      isNewOrWelcomeSent: false,
+    };
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? String((error as { code?: unknown }).code)
+        : "";
+    if (code === "auth/popup-blocked") {
+      await signInWithRedirect(auth, provider);
+    }
+    throw error;
+  }
+}
+
+export async function completeGoogleRedirectSignIn(): Promise<User | null> {
+  const result = await getRedirectResult(auth);
+  return result?.user ?? null;
 }
 
 export async function resendVerificationEmail(user: User): Promise<void> {
-  await sendEmailVerification(user);
+  await sendVerificationWithCustomRedirect(user);
 }
 
 export async function logoutUserAccount(): Promise<void> {

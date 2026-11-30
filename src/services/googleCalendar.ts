@@ -12,6 +12,9 @@ export const SCOPES = ["https://www.googleapis.com/auth/calendar.events"];
 
 const provider = new GoogleAuthProvider();
 SCOPES.forEach((scope) => provider.addScope(scope));
+provider.setCustomParameters({
+  prompt: "consent select_account",
+});
 
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
@@ -93,7 +96,7 @@ function buildCalendarEventPayload(language: LanguageItem, schedule: StudySchedu
 
   return {
     summary: `Superlingo Belajar ${language.name} ${language.flag}`,
-    description: `Sesi belajar disiplin bahasa ${language.name} (${language.nativeName}) selama ${schedule.durationMinutes} menit di Superlingo AI Tutor (superlingo.my.id). Jaga streak harianmu!`,
+    description: `Sesi belajar disiplin bahasa ${language.name} (${language.nativeName}) selama ${schedule.durationMinutes} menit di Superlingo AI Tutor (https://www.superlingo.my.id). Jaga streak harianmu!`,
     start: {
       dateTime: formatLocalDateTime(startDate),
       timeZone,

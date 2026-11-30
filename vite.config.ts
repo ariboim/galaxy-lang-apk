@@ -30,7 +30,7 @@ export default defineConfig(() => {
           name: 'Superlingo - AI Language Tutor',
           short_name: 'Superlingo',
           description:
-            'Superlingo (superlingo.my.id) — AI Language Tutor. Belajar 40+ bahasa lewat jalur belajar interaktif dan percakapan AI bergaya penutur asli.',
+            'Superlingo (www.superlingo.my.id) — AI Language Tutor. Belajar 40+ bahasa lewat jalur belajar interaktif dan percakapan AI bergaya penutur asli.',
           theme_color: '#ffffff',
           background_color: '#ffffff',
           display: 'fullscreen',
@@ -88,7 +88,7 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
-          navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//, /^\/__\//],
           runtimeCaching: [
             {
               urlPattern: /\/assets\/aistudio\/.*/i,

@@ -57,7 +57,7 @@ export function PWAInstallButton({ variant = "banner" }: PWAInstallButtonProps) 
             <div className="min-w-0">
               <p className="text-sm font-extrabold text-slate-900 truncate">Superlingo</p>
               <p className="text-[11px] font-medium text-slate-500 truncate">
-                AI Language Tutor · superlingo.my.id
+                AI Language Tutor · www.superlingo.my.id
               </p>
             </div>
           </div>
@@ -90,7 +90,7 @@ export function PWAInstallButton({ variant = "banner" }: PWAInstallButtonProps) 
                 <CheckCircle2 className="w-3.5 h-3.5 text-sky-600 shrink-0" />
               </div>
               <p className="text-[11px] font-medium text-slate-600 truncate">
-                AI Language Tutor · superlingo.my.id
+                AI Language Tutor · www.superlingo.my.id
               </p>
             </div>
           </div>

@@ -194,7 +194,7 @@ async function startServer() {
       const safeName = escapeHtml(rawName);
       const safeEmail = escapeHtml(email);
       const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";
-      const baseUrl = (process.env.APP_URL || originHeader || "https://superlingo.my.id").replace(/\/$/, "");
+      const baseUrl = (process.env.APP_URL || originHeader || "https://www.superlingo.my.id").replace(/\/$/, "");
       const loginUrl = `${baseUrl}/?tab=dashboard`;
       const subject = "Registrasi Sukses";
 
@@ -204,7 +204,7 @@ async function startServer() {
             <p style="margin:0 0 8px;font-size:13px;font-weight:700;color:#0284c7;">SUPERLINGO · AI LANGUAGE TUTOR</p>
             <h1 style="margin:0 0 12px;font-size:22px;line-height:1.3;color:#0f172a;">Registrasi Sukses, ${safeName}!</h1>
             <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#334155;">
-              Selamat datang di <strong>Superlingo</strong> (superlingo.my.id). Akun Anda telah berhasil didaftarkan menggunakan email <strong>${safeEmail}</strong>.
+              Selamat datang di <strong>Superlingo</strong> (www.superlingo.my.id). Akun Anda telah berhasil didaftarkan menggunakan email <strong>${safeEmail}</strong>.
             </p>
             <div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:14px;padding:16px;margin-bottom:20px;">
               <p style="margin:0 0 8px;font-size:14px;font-weight:700;color:#0369a1;">Manfaat Belajar Bersama Superlingo:</p>
@@ -227,7 +227,7 @@ async function startServer() {
       const textBody = [
         `Registrasi Sukses, ${rawName}!`,
         "",
-        `Selamat datang di Superlingo (AI Language Tutor · superlingo.my.id). Akun Anda (${email}) telah terdaftar.`,
+        `Selamat datang di Superlingo (AI Language Tutor · www.superlingo.my.id). Akun Anda (${email}) telah terdaftar.`,
         "Manfaat Superlingo: AI Tutor 24/7 di 44 bahasa, panduan huruf & cara pengucapan native, serta dashboard progres belajar personal.",
         "",
         `Masuk ke Superlingo menggunakan email dan kata sandi Anda di: ${loginUrl}`,

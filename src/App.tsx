@@ -34,6 +34,7 @@ import { LANGUAGES } from "./data/languages";
 import { useGalaxyState } from "./hooks/useGalaxyState";
 import { auth } from "./lib/firebase";
 import {
+  completeGoogleRedirectSignIn,
   ensureUserProfileDocument,
   logoutUserAccount,
   subscribeToUserAccount,
@@ -228,6 +229,10 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+
+    void completeGoogleRedirectSignIn().catch((err) => {
+      console.warn("Google redirect result check:", err);
+    });
 
     const unsubAuth = onAuthStateChanged(auth, (user) => {
       if (unsubFirestoreRef.current) {
