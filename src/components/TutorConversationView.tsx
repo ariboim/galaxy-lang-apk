@@ -20,7 +20,10 @@ import type {
 } from "../types";
 import {
   getSpeechRecognitionCtor,
+  prefetchNativeAudio,
   speakNativeText,
+  stopSpeaking,
+  unlockSpeechAudio,
   type SpeechRecognitionInstance,
 } from "../utils/speech";
 
@@ -91,6 +94,8 @@ export function TutorConversationView({
 
   const [isListening, setIsListening] = useState(false);
   const [speechError, setSpeechError] = useState<string | null>(null);
+  const [audioKey, setAudioKey] = useState<string | null>(null);
+  const [audioStatus, setAudioStatus] = useState<"idle" | "loading" | "playing">("idle");
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -117,6 +122,7 @@ export function TutorConversationView({
         body: JSON.stringify({
           languageName: language.name,
           nativeName: language.nativeName,
+          speechLang: language.speechLang,
           level,
           scenarioTitle: selectedScenario.title,
           scenarioContext: selectedScenario.context,
@@ -137,17 +143,38 @@ export function TutorConversationView({
         timestamp: Date.now(),
       };
       setMessages([opener]);
+      prefetchNativeAudio(
+        [
+          { text: opener.text, speechLang: language.speechLang },
+          ...(opener.suggestions || []).map((s) => ({
+            text: s.target,
+            speechLang: language.speechLang,
+          })),
+        ],
+        4
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to reach Superlingo AI tutor.");
     } finally {
       setLoadingStart(false);
     }
-  }, [isPaywalled, requiresRegistration, language.greeting, language.greetingId, language.name, language.nativeName, level, selectedScenario]);
+  }, [
+    isPaywalled,
+    requiresRegistration,
+    language.greeting,
+    language.greetingId,
+    language.name,
+    language.nativeName,
+    language.speechLang,
+    level,
+    selectedScenario,
+  ]);
 
   useEffect(() => {
     startConversation();
     return () => {
       recognitionRef.current?.abort();
+      stopSpeaking();
     };
   }, [startConversation]);
 
@@ -155,9 +182,51 @@ export function TutorConversationView({
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, sending]);
 
+  const handleListen = useCallback(
+    (key: string, textToSpeak: string, toggleIfActive = true) => {
+      if (
+        toggleIfActive &&
+        audioKey === key &&
+        (audioStatus === "playing" || audioStatus === "loading")
+      ) {
+        stopSpeaking();
+        setAudioStatus("idle");
+        setAudioKey(null);
+        return;
+      }
+
+      setAudioKey(key);
+      speakNativeText(
+        textToSpeak,
+        language.speechLang,
+        () => {
+          setAudioKey(key);
+          setAudioStatus("playing");
+        },
+        () => {
+          setAudioStatus("idle");
+          setAudioKey(null);
+        },
+        {
+          onLoading: () => {
+            setAudioKey(key);
+            setAudioStatus("loading");
+          },
+          onError: () => {
+            setAudioStatus("idle");
+            setAudioKey(null);
+          },
+        }
+      );
+    },
+    [audioKey, audioStatus, language.speechLang]
+  );
+
   const sendMessage = async (textOverride?: string) => {
     const text = (textOverride ?? inputText).trim();
     if (!text || sending) return;
+
+    unlockSpeechAudio();
 
     if (requiresRegistration) {
       onRequireRegistration();
@@ -189,6 +258,7 @@ export function TutorConversationView({
         body: JSON.stringify({
           languageName: language.name,
           nativeName: language.nativeName,
+          speechLang: language.speechLang,
           level,
           scenarioTitle: selectedScenario.title,
           scenarioContext: selectedScenario.context,
@@ -220,8 +290,20 @@ export function TutorConversationView({
       }
       onAwardXp(typeof data.xpEarned === "number" ? data.xpEarned : 20);
 
-      // Speak tutor reply aloud
-      speakNativeText(data.reply, language.speechLang);
+      // Speak tutor reply aloud and prefetch suggestions/corrections
+      handleListen(tutorReply.id, data.reply, false);
+      prefetchNativeAudio(
+        [
+          ...(tutorReply.nativeSuggestion
+            ? [{ text: tutorReply.nativeSuggestion, speechLang: language.speechLang }]
+            : []),
+          ...(tutorReply.suggestions || []).map((s) => ({
+            text: s.target,
+            speechLang: language.speechLang,
+          })),
+        ],
+        3
+      );
 
       if (isTrialAvailable && !hasActivePass) {
         const nextTurns = trialTurnsUsed + 1;
@@ -441,14 +523,38 @@ export function TutorConversationView({
 
                       {isTutor && (
                         <div className="mt-2 flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => speakNativeText(msg.text, language.speechLang)}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white text-sky-700 border border-sky-200 hover:bg-sky-100 text-xs font-bold cursor-pointer"
-                          >
-                            <Volume2 className="w-3.5 h-3.5" />
-                            <span>Tap to Listen</span>
-                          </button>
+                          {(() => {
+                            const isMsgLoading = audioKey === msg.id && audioStatus === "loading";
+                            const isMsgPlaying = audioKey === msg.id && audioStatus === "playing";
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleListen(msg.id, msg.text)}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                                  isMsgPlaying
+                                    ? "bg-sky-600 text-white border-sky-700"
+                                    : isMsgLoading
+                                      ? "bg-sky-100 text-sky-800 border-sky-300"
+                                      : "bg-white text-sky-700 border-sky-200 hover:bg-sky-100"
+                                }`}
+                              >
+                                {isMsgLoading ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Volume2
+                                    className={`w-3.5 h-3.5 ${isMsgPlaying ? "animate-pulse" : ""}`}
+                                  />
+                                )}
+                                <span>
+                                  {isMsgLoading
+                                    ? "Memuat..."
+                                    : isMsgPlaying
+                                      ? "Memutar · Stop"
+                                      : "Tap to Listen"}
+                                </span>
+                              </button>
+                            );
+                          })()}
 
                           {msg.hasMistake && (
                             <button
@@ -480,16 +586,31 @@ export function TutorConversationView({
                             <p className="font-bold text-sky-800">
                               Native phrasing: "{msg.nativeSuggestion}"
                             </p>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                speakNativeText(msg.nativeSuggestion!, language.speechLang)
-                              }
-                              aria-label="Listen to native suggestion"
-                              className="p-1.5 rounded-lg bg-white border border-amber-200 text-sky-700 hover:bg-sky-50 shrink-0 cursor-pointer"
-                            >
-                              <Volume2 className="w-3.5 h-3.5" />
-                            </button>
+                            {(() => {
+                              const sugKey = `suggestion-${msg.id}`;
+                              const isSugPlaying =
+                                audioKey === sugKey && audioStatus === "playing";
+                              const isSugLoading =
+                                audioKey === sugKey && audioStatus === "loading";
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => handleListen(sugKey, msg.nativeSuggestion!)}
+                                  aria-label="Listen to native suggestion"
+                                  className={`p-1.5 rounded-lg border shrink-0 transition-colors cursor-pointer ${
+                                    isSugPlaying
+                                      ? "bg-sky-600 border-sky-700 text-white"
+                                      : "bg-white border-amber-200 text-sky-700 hover:bg-sky-50"
+                                  }`}
+                                >
+                                  {isSugLoading ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Volume2 className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              );
+                            })()}
                           </div>
                         )}
                       </div>

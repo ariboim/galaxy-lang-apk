@@ -1,0 +1,1044 @@
+export type MayarPlanId = "30_days" | "90_days" | "180_days" | "365_days";
+
+export interface MayarSubscriptionPlan {
+  id: MayarPlanId;
+  label: string;
+  shortLabel: string;
+  durationDays: number;
+  priceIdr: number;
+  priceLabel: string;
+  detail: string;
+  paymentUrl: string;
+}
+
+export const MAYAR_PAYMENT_LINKS: Record<MayarPlanId, string> = {
+  "30_days": "https://indo-digital.myr.id/plink/link-pembayaran-langganan-30-hari",
+  "90_days": "https://indo-digital.myr.id/plink/link-pembayaran-superlingo-90-hari",
+  "180_days": "https://indo-digital.myr.id/plink/link-pembayaran-superlingo-180-hari",
+  "365_days": "https://indo-digital.myr.id/plink/link-pembayaran-superlingo-365-hari",
+};
+
+export const MAYAR_SUBSCRIPTION_PLANS: MayarSubscriptionPlan[] = [
+  {
+    id: "30_days",
+    label: "Berlangganan 30 Hari",
+    shortLabel: "30 Hari",
+    durationDays: 30,
+    priceIdr: 150000,
+    priceLabel: "Rp 150.000",
+    detail: "Akses penuh 30 hari",
+    paymentUrl: MAYAR_PAYMENT_LINKS["30_days"],
+  },
+  {
+    id: "90_days",
+    label: "Berlangganan 90 Hari",
+    shortLabel: "90 Hari",
+    durationDays: 90,
+    priceIdr: 350000,
+    priceLabel: "Rp 350.000",
+    detail: "Lebih hemat · Akses penuh 90 hari",
+    paymentUrl: MAYAR_PAYMENT_LINKS["90_days"],
+  },
+  {
+    id: "180_days",
+    label: "Berlangganan 6 Bulan (180 Hari)",
+    shortLabel: "180 Hari",
+    durationDays: 180,
+    priceIdr: 600000,
+    priceLabel: "Rp 600.000",
+    detail: "Paket favorit · Akses penuh 180 hari",
+    paymentUrl: MAYAR_PAYMENT_LINKS["180_days"],
+  },
+  {
+    id: "365_days",
+    label: "Berlangganan 1 Tahun (365 Hari)",
+    shortLabel: "365 Hari",
+    durationDays: 365,
+    priceIdr: 1500000,
+    priceLabel: "Rp 1.500.000",
+    detail: "Akses tahunan · Penuh 365 hari",
+    paymentUrl: MAYAR_PAYMENT_LINKS["365_days"],
+  },
+];
+
+export function getMayarPlan(planId: string | undefined | null): MayarSubscriptionPlan {
+  const match = MAYAR_SUBSCRIPTION_PLANS.find((plan) => plan.id === planId);
+  return match || MAYAR_SUBSCRIPTION_PLANS[0];
+}
+
+export function buildMayarCheckoutUrl(
+  planId: MayarPlanId,
+  customer?: { email?: string; name?: string }
+): string {
+  const plan = getMayarPlan(planId);
+  const url = new URL(plan.paymentUrl);
+  const cleanEmail = customer?.email?.trim();
+  const cleanName = customer?.name?.trim();
+  if (cleanEmail) {
+    url.searchParams.set("email", cleanEmail);
+  }
+  if (cleanName) {
+    url.searchParams.set("name", cleanName.slice(0, 100));
+  }
+  return url.toString();
+}
+
+export interface VerifiedMayarPayment {
+  transactionId: string;
+  customerId: string;
+  customerEmail: string;
+  customerName: string;
+  amount: number;
+  planId: MayarPlanId;
+  paidAt: number;
+  source: "mayar_webhook" | "mayar_api";
+}
+
+const verifiedPaymentsByEmail = new Map<string, VerifiedMayarPayment[]>();
+
+export function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export function isMayarPaidStatus(rawStatus: unknown): boolean {
+  if (rawStatus === true) return true;
+  if (typeof rawStatus !== "string") return false;
+  const normalized = rawStatus.trim().toLowerCase();
+  return (
+    normalized === "paid" ||
+    normalized === "success" ||
+    normalized === "settled" ||
+    normalized === "settlement" ||
+    normalized === "completed" ||
+    normalized === "capture"
+  );
+}
+
+export function resolvePlanFromAmountAndHint(
+  amount: number,
+  hintText = ""
+): MayarPlanId {
+  const lower = hintText.toLowerCase();
+  if (lower.includes("365") || amount >= 1500000) return "365_days";
+  if (lower.includes("180") || amount >= 600000) return "180_days";
+  if (lower.includes("90") || amount >= 350000) return "90_days";
+  return "30_days";
+}
+
+function normalizeTimestampMs(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return raw < 1e12 ? raw * 1000 : raw;
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    const asNum = Number(raw);
+    if (Number.isFinite(asNum)) {
+      return asNum < 1e12 ? asNum * 1000 : asNum;
+    }
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return Date.now();
+}
+
+function extractAmount(record: Record<string, unknown>): number {
+  const candidates = [
+    record.amount,
+    record.nominal,
+    record.totalAmount,
+    record.grossAmount,
+    record.nettAmount,
+    record.netAmount,
+  ];
+  for (const c of candidates) {
+    const num = typeof c === "number" ? c : typeof c === "string" ? Number(c) : NaN;
+    if (Number.isFinite(num) && num > 0) {
+      return Math.round(num);
+    }
+  }
+  return 0;
+}
+
+function extractCustomerEmail(record: Record<string, unknown>): string {
+  const customerObj =
+    typeof record.customer === "object" && record.customer !== null
+      ? (record.customer as Record<string, unknown>)
+      : null;
+  const candidates = [
+    record.customerEmail,
+    record.customer_email,
+    record.email,
+    customerObj?.email,
+    customerObj?.customerEmail,
+  ];
+  for (const c of candidates) {
+    if (typeof c === "string" && c.includes("@")) {
+      return c.trim().toLowerCase();
+    }
+  }
+  return "";
+}
+
+function extractCustomerId(record: Record<string, unknown>): string {
+  const customerObj =
+    typeof record.customer === "object" && record.customer !== null
+      ? (record.customer as Record<string, unknown>)
+      : null;
+  const candidates = [
+    record.customerId,
+    record.customer_id,
+    customerObj?.id,
+  ];
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim()) {
+      return c.trim().slice(0, 128);
+    }
+  }
+  return "";
+}
+
+function extractTransactionId(record: Record<string, unknown>): string {
+  const candidates = [
+    record.transactionId,
+    record.transaction_id,
+    record.paymentId,
+    record.id,
+  ];
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim()) {
+      return c.trim().slice(0, 128);
+    }
+  }
+  return `MYR-${Date.now()}`;
+}
+
+export function recordMayarWebhookPayload(payload: unknown): VerifiedMayarPayment | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  const root = payload as Record<string, unknown>;
+  const eventName = typeof root.event === "string" ? root.event.toLowerCase() : "";
+  const data =
+    typeof root.data === "object" && root.data !== null
+      ? (root.data as Record<string, unknown>)
+      : root;
+
+  const statusVal =
+    data.status ??
+    data.paymentStatus ??
+    root.status ??
+    (eventName.includes("purchase") ||
+    eventName.includes("received") ||
+    eventName.includes("paid") ||
+    eventName.includes("success")
+      ? "paid"
+      : "");
+  if (!isMayarPaidStatus(statusVal)) {
+    return null;
+  }
+
+  const email = extractCustomerEmail(data) || extractCustomerEmail(root);
+  if (!email) {
+    return null;
+  }
+
+  const amount = extractAmount(data) || extractAmount(root);
+  const productHint = `${String(data.productName || "")} ${String(data.productTitle || "")} ${String(data.paymentLink || "")} ${String(data.link || "")}`;
+  const planId = resolvePlanFromAmountAndHint(amount, productHint);
+
+  const record: VerifiedMayarPayment = {
+    transactionId: extractTransactionId(data),
+    customerId: extractCustomerId(data),
+    customerEmail: email,
+    customerName:
+      typeof data.customerName === "string"
+        ? data.customerName.trim().slice(0, 100)
+        : "",
+    amount: amount || getMayarPlan(planId).priceIdr,
+    planId,
+    paidAt: normalizeTimestampMs(data.paidAt ?? data.updatedAt ?? data.createdAt),
+    source: "mayar_webhook",
+  };
+
+  const existing = verifiedPaymentsByEmail.get(email) || [];
+  const filtered = existing.filter((p) => p.transactionId !== record.transactionId);
+  filtered.unshift(record);
+  verifiedPaymentsByEmail.set(email, filtered.slice(0, 20));
+  return record;
+}
+
+export function findRecordedWebhookPayment(params: {
+  email: string;
+  planId: MayarPlanId;
+  startedAt?: number;
+  transactionId?: string;
+}): VerifiedMayarPayment | null {
+  const email = params.email.trim().toLowerCase();
+  const plan = getMayarPlan(params.planId);
+  const minTime =
+    typeof params.startedAt === "number" && Number.isFinite(params.startedAt) && params.startedAt > 0
+      ? params.startedAt - 15 * 60 * 1000
+      : Date.now() - 24 * 60 * 60 * 1000;
+
+  const list = verifiedPaymentsByEmail.get(email) || [];
+  return (
+    list.find((p) => {
+      if (params.transactionId && p.transactionId === params.transactionId) {
+        return p.amount >= plan.priceIdr;
+      }
+      return p.amount >= plan.priceIdr && p.paidAt >= minTime;
+    }) || null
+  );
+}
+
+export async function queryMayarApiForPaidTransaction(params: {
+  apiKey: string;
+  email: string;
+  planId: MayarPlanId;
+  startedAt?: number;
+  transactionId?: string;
+}): Promise<VerifiedMayarPayment | null> {
+  const cleanKey = params.apiKey.trim();
+  if (!cleanKey) return null;
+
+  const targetEmail = params.email.trim().toLowerCase();
+  const plan = getMayarPlan(params.planId);
+  const minTime =
+    typeof params.startedAt === "number" && Number.isFinite(params.startedAt) && params.startedAt > 0
+      ? params.startedAt - 15 * 60 * 1000
+      : Date.now() - 24 * 60 * 60 * 1000;
+
+  const endpoints = [
+    "https://api.mayar.id/hl/v1/transactions?page=1&pageSize=30",
+    "https://api.mayar.id/hl/v1/payment/list?page=1&pageSize=30",
+  ];
+
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetch(endpoint, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${cleanKey}`,
+          Accept: "application/json",
+        },
+      });
+      if (!res.ok) continue;
+
+      const json = (await res.json()) as {
+        data?: unknown[];
+        transactions?: unknown[];
+      };
+      const items = Array.isArray(json.data)
+        ? json.data
+        : Array.isArray(json.transactions)
+          ? json.transactions
+          : [];
+
+      for (const rawItem of items) {
+        if (typeof rawItem !== "object" || rawItem === null) continue;
+        const item = rawItem as Record<string, unknown>;
+        const txStatus = item.status ?? item.paymentStatus;
+        if (!isMayarPaidStatus(txStatus)) continue;
+
+        const txEmail = extractCustomerEmail(item);
+        if (!txEmail || txEmail !== targetEmail) continue;
+
+        const txAmount = extractAmount(item);
+        if (txAmount < plan.priceIdr) continue;
+
+        const txId = extractTransactionId(item);
+        const txPaidAt = normalizeTimestampMs(item.paidAt ?? item.updatedAt ?? item.createdAt);
+        if (params.transactionId && txId === params.transactionId) {
+          return {
+            transactionId: txId,
+            customerId: extractCustomerId(item),
+            customerEmail: txEmail,
+            customerName:
+              typeof item.customerName === "string"
+                ? item.customerName.trim().slice(0, 100)
+                : "",
+            amount: txAmount,
+            planId: params.planId,
+            paidAt: txPaidAt,
+            source: "mayar_api",
+          };
+        }
+
+        if (txPaidAt >= minTime) {
+          return {
+            transactionId: txId,
+            customerId: extractCustomerId(item),
+            customerEmail: txEmail,
+            customerName:
+              typeof item.customerName === "string"
+                ? item.customerName.trim().slice(0, 100)
+                : "",
+            amount: txAmount,
+            planId: params.planId,
+            paidAt: txPaidAt,
+            source: "mayar_api",
+          };
+        }
+      }
+    } catch {
+      // Try next Mayar endpoint
+    }
+  }
+
+  return null;
+}
+
+function extractCustomerPhone(record: Record<string, unknown>): string {
+  const customerObj =
+    typeof record.customer === "object" && record.customer !== null
+      ? (record.customer as Record<string, unknown>)
+      : null;
+  const candidates = [
+    record.customerMobile,
+    record.customer_mobile,
+    record.customerPhone,
+    record.customer_phone,
+    record.mobile,
+    record.phone,
+    record.phoneNumber,
+    record.phone_number,
+    record.whatsapp,
+    customerObj?.mobile,
+    customerObj?.phone,
+    customerObj?.phoneNumber,
+  ];
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim()) {
+      return c.trim().slice(0, 32);
+    }
+  }
+  return "";
+}
+
+export function normalizeFonntePhone(rawPhone: string | undefined | null): string {
+  if (!rawPhone) return "";
+  let digits = rawPhone.replace(/[^\d]/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("0")) {
+    digits = `62${digits.slice(1)}`;
+  }
+  if (digits.length < 8 || digits.length > 15) {
+    return "";
+  }
+  return digits;
+}
+
+export interface MayarWebhookInspection {
+  eventType: string;
+  status: string;
+  transactionId: string;
+  customerEmail: string;
+  customerName: string;
+  customerPhone: string;
+  amount: number;
+  productName: string;
+  productHint: string;
+  hasTransactionData: boolean;
+  isTestEvent: boolean;
+  isPurchaseSuccess: boolean;
+}
+
+export function inspectMayarWebhookEvent(payload: unknown): MayarWebhookInspection {
+  if (typeof payload !== "object" || payload === null) {
+    return {
+      eventType: "unknown",
+      status: "",
+      transactionId: "",
+      customerEmail: "",
+      customerName: "",
+      customerPhone: "",
+      amount: 0,
+      productName: "",
+      productHint: "",
+      hasTransactionData: false,
+      isTestEvent: true,
+      isPurchaseSuccess: false,
+    };
+  }
+
+  const root = payload as Record<string, unknown>;
+  const data =
+    typeof root.data === "object" && root.data !== null
+      ? (root.data as Record<string, unknown>)
+      : root;
+
+  const rawEvent =
+    typeof root.event === "string"
+      ? root.event
+      : typeof root.type === "string"
+        ? root.type
+        : typeof root.eventName === "string"
+          ? root.eventName
+          : typeof data.event === "string"
+            ? data.event
+            : "";
+
+  const eventType = rawEvent.trim() || "mayar.event";
+  const lowerEvent = eventType.toLowerCase();
+
+  const rawStatus = data.status ?? data.paymentStatus ?? root.status ?? "";
+  const status = typeof rawStatus === "string" ? rawStatus.trim() : String(rawStatus || "");
+  const lowerStatus = status.toLowerCase();
+
+  const customerEmail = extractCustomerEmail(data) || extractCustomerEmail(root);
+  const customerPhone = normalizeFonntePhone(
+    extractCustomerPhone(data) || extractCustomerPhone(root)
+  );
+  const amount = extractAmount(data) || extractAmount(root);
+  const rawTxId =
+    typeof data.transactionId === "string"
+      ? data.transactionId.trim()
+      : typeof data.transaction_id === "string"
+        ? data.transaction_id.trim()
+        : typeof data.paymentId === "string"
+          ? data.paymentId.trim()
+          : typeof data.id === "string"
+            ? data.id.trim()
+            : "";
+
+  const customerName =
+    typeof data.customerName === "string"
+      ? data.customerName.trim().slice(0, 100)
+      : typeof root.customerName === "string"
+        ? root.customerName.trim().slice(0, 100)
+        : "";
+
+  const productName = String(
+    data.productName || data.productTitle || root.productName || ""
+  )
+    .trim()
+    .slice(0, 140);
+
+  const productHint = `${productName} ${String(data.paymentLink || "")} ${String(data.link || "")}`.trim();
+
+  const hasTransactionData = Boolean(
+    customerEmail && (amount > 0 || isMayarPaidStatus(rawStatus) || lowerEvent.includes("purchase"))
+  );
+
+  const isExplicitTest =
+    lowerEvent.includes("test") ||
+    lowerEvent.includes("ping") ||
+    lowerEvent.includes("verify") ||
+    root.testing === true ||
+    root.isTest === true;
+
+  const isTestEvent = isExplicitTest || !hasTransactionData;
+
+  const hasNegativeStatus =
+    lowerStatus === "pending" ||
+    lowerStatus === "unpaid" ||
+    lowerStatus === "expired" ||
+    lowerStatus === "failed" ||
+    lowerStatus === "canceled" ||
+    lowerStatus === "cancelled";
+
+  const isPurchaseOrPaidEvent =
+    lowerEvent === "purchase" ||
+    lowerEvent.includes("purchase") ||
+    lowerEvent.includes("payment.received") ||
+    lowerEvent.includes("paid") ||
+    lowerEvent.includes("success");
+
+  const isPurchaseSuccess =
+    !isTestEvent &&
+    !hasNegativeStatus &&
+    (isMayarPaidStatus(rawStatus) || isPurchaseOrPaidEvent);
+
+  return {
+    eventType,
+    status,
+    transactionId: rawTxId,
+    customerEmail,
+    customerName,
+    customerPhone,
+    amount,
+    productName,
+    productHint,
+    hasTransactionData,
+    isTestEvent,
+    isPurchaseSuccess,
+  };
+}
+
+function isPrivateOrLocalHostname(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "0.0.0.0" ||
+    host === "::" ||
+    host === "::1"
+  ) {
+    return true;
+  }
+
+  // Block private IPv4 ranges & cloud metadata IPs
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [, aStr, bStr] = ipv4Match;
+    const a = Number(aStr);
+    const b = Number(bStr);
+    if (
+      a === 10 ||
+      a === 127 ||
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
+      return true;
+    }
+  }
+
+  // Block link-local / unique-local IPv6
+  if (host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isSafeOutboundWebhookUrl(rawUrl: string | undefined | null): string | null {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") {
+      return null;
+    }
+    if (isPrivateOrLocalHostname(parsed.hostname)) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export interface DownstreamWebhookEnv {
+  MAKE_WEBHOOK_URL?: string;
+  SUPABASE_WEBHOOK_URL?: string;
+  SUPABASE_API_KEY?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
+  FORWARD_WEBHOOK_URL?: string;
+  FORWARD_WEBHOOK_SECRET?: string;
+}
+
+export interface ForwardMayarResult {
+  target: "make" | "supabase" | "custom";
+  ok: boolean;
+  status?: number;
+  error?: string;
+}
+
+export async function forwardMayarWebhookEvent(params: {
+  env: DownstreamWebhookEnv;
+  inspection: MayarWebhookInspection;
+  recordedPayment: VerifiedMayarPayment | null;
+  tokenVerified: boolean;
+  rawPayload: unknown;
+}): Promise<ForwardMayarResult[]> {
+  const { env, inspection, recordedPayment, tokenVerified, rawPayload } = params;
+
+  const targets: Array<{
+    name: "make" | "supabase" | "custom";
+    url: string | null;
+    headers: Record<string, string>;
+  }> = [];
+
+  const makeUrl = isSafeOutboundWebhookUrl(env.MAKE_WEBHOOK_URL);
+  if (makeUrl) {
+    targets.push({
+      name: "make",
+      url: makeUrl,
+      headers: { "Content-Type": "application/json" },
+    });
+  } else if ((env.MAKE_WEBHOOK_URL || "").trim()) {
+    console.warn("[Mayar Webhook] Skipped invalid/non-HTTPS MAKE_WEBHOOK_URL");
+  }
+
+  const supabaseUrl = isSafeOutboundWebhookUrl(env.SUPABASE_WEBHOOK_URL);
+  if (supabaseUrl) {
+    const supabaseKey = (env.SUPABASE_API_KEY || env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (supabaseKey) {
+      headers["apikey"] = supabaseKey;
+      headers["Authorization"] = `Bearer ${supabaseKey}`;
+    }
+    targets.push({ name: "supabase", url: supabaseUrl, headers });
+  } else if ((env.SUPABASE_WEBHOOK_URL || "").trim()) {
+    console.warn("[Mayar Webhook] Skipped invalid/non-HTTPS SUPABASE_WEBHOOK_URL");
+  }
+
+  const customUrl = isSafeOutboundWebhookUrl(env.FORWARD_WEBHOOK_URL);
+  if (customUrl) {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    const secret = (env.FORWARD_WEBHOOK_SECRET || "").trim();
+    if (secret) {
+      headers["x-webhook-secret"] = secret;
+    }
+    targets.push({ name: "custom", url: customUrl, headers });
+  } else if ((env.FORWARD_WEBHOOK_URL || "").trim()) {
+    console.warn("[Mayar Webhook] Skipped invalid/non-HTTPS FORWARD_WEBHOOK_URL");
+  }
+
+  if (targets.length === 0) {
+    return [];
+  }
+
+  const envelope = {
+    source: "superlingo-mayar-webhook",
+    receivedAt: new Date().toISOString(),
+    tokenVerified,
+    isTestEvent: inspection.isTestEvent,
+    event: inspection.eventType,
+    transaction: {
+      transactionId: inspection.transactionId || recordedPayment?.transactionId || null,
+      status: inspection.status || null,
+      customerEmail: inspection.customerEmail || null,
+      customerName: inspection.customerName || null,
+      amount: inspection.amount || recordedPayment?.amount || 0,
+      productName: inspection.productName || null,
+      planId: recordedPayment?.planId || null,
+    },
+    payload: rawPayload,
+  };
+
+  const results: ForwardMayarResult[] = [];
+
+  await Promise.all(
+    targets.map(async (target) => {
+      if (!target.url) return;
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
+        const response = await fetch(target.url, {
+          method: "POST",
+          headers: target.headers,
+          body: JSON.stringify(envelope),
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+
+        if (!response.ok) {
+          const text = await response.text().catch(() => "");
+          console.error(
+            `[Mayar Webhook] Forwarding to ${target.name} failed with HTTP ${response.status}:`,
+            text.slice(0, 300)
+          );
+          results.push({
+            target: target.name,
+            ok: false,
+            status: response.status,
+            error: `HTTP ${response.status}`,
+          });
+          return;
+        }
+
+        results.push({
+          target: target.name,
+          ok: true,
+          status: response.status,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(`[Mayar Webhook] Forwarding to ${target.name} error:`, msg);
+        results.push({
+          target: target.name,
+          ok: false,
+          error: msg,
+        });
+      }
+    })
+  );
+
+  return results;
+}
+
+export interface SupabaseActivationEnv {
+  SUPABASE_URL?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_API_KEY?: string;
+  SUPABASE_USERS_TABLE?: string;
+  SUPABASE_EMAIL_COLUMN?: string;
+  SUPABASE_ACTIVE_STATUS?: string;
+}
+
+export interface SupabaseActivationResult {
+  ok: boolean;
+  skipped?: boolean;
+  action?: "updated" | "upserted";
+  status?: number;
+  error?: string;
+}
+
+function sanitizeSqlIdentifier(raw: string | undefined, fallback: string): string {
+  const candidate = (raw || "").trim();
+  if (/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(candidate)) {
+    return candidate;
+  }
+  return fallback;
+}
+
+export async function updateSupabaseUserStatusOnPurchase(params: {
+  env: SupabaseActivationEnv;
+  inspection: MayarWebhookInspection;
+  recordedPayment: VerifiedMayarPayment | null;
+}): Promise<SupabaseActivationResult> {
+  const { env, inspection, recordedPayment } = params;
+  const safeSupabaseUrl = isSafeOutboundWebhookUrl(env.SUPABASE_URL);
+  const serviceKey = (env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_API_KEY || "").trim();
+
+  if (!safeSupabaseUrl || !serviceKey) {
+    return {
+      ok: false,
+      skipped: true,
+      error: "SUPABASE_URL atau SUPABASE_SERVICE_ROLE_KEY belum dikonfigurasi.",
+    };
+  }
+
+  const email = (recordedPayment?.customerEmail || inspection.customerEmail || "")
+    .trim()
+    .toLowerCase();
+  if (!email) {
+    return {
+      ok: false,
+      skipped: true,
+      error: "Email pembeli tidak ditemukan pada payload Mayar.",
+    };
+  }
+
+  const baseUrl = safeSupabaseUrl.replace(/\/+$/, "");
+  const tableName = sanitizeSqlIdentifier(env.SUPABASE_USERS_TABLE, "users");
+  const emailCol = sanitizeSqlIdentifier(env.SUPABASE_EMAIL_COLUMN, "email");
+  const activeStatus = (env.SUPABASE_ACTIVE_STATUS || "active").trim() || "active";
+
+  const planId =
+    recordedPayment?.planId ||
+    resolvePlanFromAmountAndHint(inspection.amount, inspection.productHint);
+  const plan = getMayarPlan(planId);
+  const nowIso = new Date().toISOString();
+  const expiresAtIso = new Date(
+    Date.now() + plan.durationDays * 24 * 60 * 60 * 1000
+  ).toISOString();
+
+  const fullUpdateBody: Record<string, unknown> = {
+    status: activeStatus,
+    subscription_status: "premium",
+    is_premium: true,
+    plan_id: plan.id,
+    plan_name: plan.label,
+    mayar_transaction_id:
+      recordedPayment?.transactionId || inspection.transactionId || `MYR-${Date.now()}`,
+    activated_at: nowIso,
+    expires_at: expiresAtIso,
+    updated_at: nowIso,
+  };
+
+  const minimalUpdateBody: Record<string, unknown> = {
+    status: activeStatus,
+  };
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+    Prefer: "return=representation",
+  };
+
+  const patchUrl = `${baseUrl}/rest/v1/${tableName}?${emailCol}=eq.${encodeURIComponent(email)}`;
+
+  try {
+    let patchRes = await fetch(patchUrl, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify(fullUpdateBody),
+    });
+
+    let usedMinimalSchema = false;
+    if (patchRes.status === 400 || patchRes.status === 404) {
+      const errText = await patchRes.text().catch(() => "");
+      if (errText.includes("PGRST204") || errText.toLowerCase().includes("column")) {
+        usedMinimalSchema = true;
+        patchRes = await fetch(patchUrl, {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify(minimalUpdateBody),
+        });
+      } else {
+        console.error(`[Mayar Webhook] Supabase PATCH failed (${patchRes.status}):`, errText.slice(0, 300));
+        return { ok: false, status: patchRes.status, error: `HTTP ${patchRes.status}` };
+      }
+    }
+
+    if (!patchRes.ok) {
+      const errText = await patchRes.text().catch(() => "");
+      console.error(`[Mayar Webhook] Supabase PATCH error (${patchRes.status}):`, errText.slice(0, 300));
+      return { ok: false, status: patchRes.status, error: `HTTP ${patchRes.status}` };
+    }
+
+    const updatedRows = (await patchRes.json().catch(() => [])) as unknown[];
+    if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+      console.log(`[Mayar Webhook] Supabase user status updated to '${activeStatus}' for ${email}`);
+      return { ok: true, action: "updated", status: patchRes.status };
+    }
+
+    // Row did not exist yet -> Upsert user record
+    const upsertUrl = `${baseUrl}/rest/v1/${tableName}?on_conflict=${emailCol}`;
+    const upsertBody = usedMinimalSchema
+      ? { [emailCol]: email, ...minimalUpdateBody }
+      : {
+          [emailCol]: email,
+          name: inspection.customerName || email.split("@")[0] || "Superlingo User",
+          ...fullUpdateBody,
+        };
+
+    const upsertRes = await fetch(upsertUrl, {
+      method: "POST",
+      headers: {
+        ...headers,
+        Prefer: "resolution=merge-duplicates,return=representation",
+      },
+      body: JSON.stringify(upsertBody),
+    });
+
+    if (!upsertRes.ok) {
+      const errText = await upsertRes.text().catch(() => "");
+      console.error(`[Mayar Webhook] Supabase UPSERT error (${upsertRes.status}):`, errText.slice(0, 300));
+      return { ok: false, status: upsertRes.status, error: `HTTP ${upsertRes.status}` };
+    }
+
+    console.log(`[Mayar Webhook] Supabase user upserted with '${activeStatus}' for ${email}`);
+    return { ok: true, action: "upserted", status: upsertRes.status };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("[Mayar Webhook] Supabase request exception:", msg);
+    return { ok: false, error: msg };
+  }
+}
+
+export interface FonnteWebhookEnv {
+  FONNTE_TOKEN?: string;
+  FONNTE_API_KEY?: string;
+  FONNTE_API_URL?: string;
+}
+
+export interface FonnteSendResult {
+  ok: boolean;
+  skipped?: boolean;
+  status?: number;
+  error?: string;
+}
+
+export async function sendFonnteWhatsAppConfirmation(params: {
+  env: FonnteWebhookEnv;
+  inspection: MayarWebhookInspection;
+  recordedPayment: VerifiedMayarPayment | null;
+}): Promise<FonnteSendResult> {
+  const { env, inspection, recordedPayment } = params;
+  const fonnteToken = (env.FONNTE_TOKEN || env.FONNTE_API_KEY || "").trim();
+  if (!fonnteToken) {
+    return {
+      ok: false,
+      skipped: true,
+      error: "FONNTE_TOKEN belum dikonfigurasi.",
+    };
+  }
+
+  const targetPhone = inspection.customerPhone;
+  if (!targetPhone) {
+    return {
+      ok: false,
+      skipped: true,
+      error: "Nomor HP / WhatsApp pembeli tidak ditemukan di payload Mayar.",
+    };
+  }
+
+  const fonnteUrl =
+    isSafeOutboundWebhookUrl(env.FONNTE_API_URL) || "https://api.fonnte.com/send";
+
+  const planId =
+    recordedPayment?.planId ||
+    resolvePlanFromAmountAndHint(inspection.amount, inspection.productHint);
+  const plan = getMayarPlan(planId);
+
+  const safeName = (inspection.customerName || "Kak").replace(/[\r\n]/g, " ").trim();
+  const email = recordedPayment?.customerEmail || inspection.customerEmail || "-";
+
+  const message = [
+    `Halo ${safeName}!`,
+    "",
+    `Terima kasih telah berlangganan *Superlingo* (${plan.label}).`,
+    `Pembayaran Anda sebesar *${plan.priceLabel}* telah berhasil dikonfirmasi dan akun Anda (*${email}*) kini berstatus *AKTIF (Premium)*.`,
+    "",
+    `Silakan buka kembali https://www.superlingo.my.id untuk menikmati akses penuh selama *${plan.durationDays} hari*.`,
+    "",
+    "Selamat belajar bersama Superlingo!",
+  ].join("\n");
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const body = new URLSearchParams({
+      target: targetPhone,
+      message,
+      countryCode: "62",
+    });
+
+    const response = await fetch(fonnteUrl, {
+      method: "POST",
+      headers: {
+        Authorization: fonnteToken,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: body.toString(),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+
+    const responseText = await response.text().catch(() => "");
+    if (!response.ok) {
+      console.error(
+        `[Mayar Webhook] Fonnte API failed (${response.status}):`,
+        responseText.slice(0, 300)
+      );
+      return { ok: false, status: response.status, error: `HTTP ${response.status}` };
+    }
+
+    try {
+      const parsed = JSON.parse(responseText) as { status?: boolean; reason?: string };
+      if (parsed && parsed.status === false) {
+        console.error("[Mayar Webhook] Fonnte rejected message:", parsed.reason || responseText);
+        return { ok: false, status: response.status, error: parsed.reason || "Fonnte rejected" };
+      }
+    } catch {
+      // Non-JSON 200 response from Fonnte treated as accepted
+    }
+
+    console.log(`[Mayar Webhook] Fonnte WhatsApp confirmation sent to ${targetPhone}`);
+    return { ok: true, status: response.status };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("[Mayar Webhook] Fonnte request exception:", msg);
+    return { ok: false, error: msg };
+  }
+}
+
+

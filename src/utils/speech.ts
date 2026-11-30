@@ -8,12 +8,39 @@ export interface SpeakOptions {
 let sharedAudioCtx: AudioContext | null = null;
 let sharedAudioEl: HTMLAudioElement | null = null;
 let activeBufferSource: AudioBufferSourceNode | null = null;
+let activeStreamSources: AudioBufferSourceNode[] = [];
+let activeAbortController: AbortController | null = null;
 let activeFallbackTimer: number | null = null;
 let activeGeneration = 0;
+let serverTtsUnavailable = false;
+let cachedSpeechVoices: SpeechSynthesisVoice[] = [];
 
 const wavCache = new Map<string, ArrayBuffer>();
+const decodedBufferCache = new Map<string, AudioBuffer>();
 const blobUrlCache = new Map<string, string>();
 const inFlightTts = new Map<string, Promise<ArrayBuffer>>();
+
+function warmUpSpeechVoices(): void {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  try {
+    const voices = window.speechSynthesis.getVoices();
+    if (voices.length > 0) {
+      cachedSpeechVoices = voices;
+    }
+    window.speechSynthesis.addEventListener?.("voiceschanged", () => {
+      const updated = window.speechSynthesis.getVoices();
+      if (updated.length > 0) {
+        cachedSpeechVoices = updated;
+      }
+    });
+  } catch {
+    // ignore speechSynthesis warmup failures
+  }
+}
+
+if (typeof window !== "undefined") {
+  warmUpSpeechVoices();
+}
 
 function getSharedAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -63,8 +90,21 @@ function unlockWebAudioSynchronously(): void {
   }
 }
 
+export function unlockSpeechAudio(): void {
+  unlockWebAudioSynchronously();
+}
+
 function cleanupActiveAudio(): boolean {
   let cancelledSpeech = false;
+
+  if (activeAbortController) {
+    try {
+      activeAbortController.abort();
+    } catch {
+      // ignore
+    }
+    activeAbortController = null;
+  }
 
   if (activeFallbackTimer !== null && typeof window !== "undefined") {
     window.clearTimeout(activeFallbackTimer);
@@ -80,6 +120,19 @@ function cleanupActiveAudio(): boolean {
       // ignore if already stopped
     }
     activeBufferSource = null;
+  }
+
+  if (activeStreamSources.length > 0) {
+    for (const src of activeStreamSources) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore if already stopped
+      }
+    }
+    activeStreamSources = [];
   }
 
   if (sharedAudioEl) {
@@ -113,6 +166,16 @@ export function stopSpeaking(): void {
   cleanupActiveAudio();
 }
 
+function cacheDecodedBuffer(key: string, buffer: AudioBuffer): void {
+  if (decodedBufferCache.size >= 150) {
+    const oldest = decodedBufferCache.keys().next().value;
+    if (oldest) {
+      decodedBufferCache.delete(oldest);
+    }
+  }
+  decodedBufferCache.set(key, buffer);
+}
+
 function cacheWavBuffer(key: string, buf: ArrayBuffer): void {
   if (wavCache.size >= 150) {
     const oldest = wavCache.keys().next().value;
@@ -132,6 +195,46 @@ function cacheWavBuffer(key: string, buf: ArrayBuffer): void {
   } catch {
     // ignore blob URL failure
   }
+
+  const ctx = getSharedAudioContext();
+  if (ctx && !decodedBufferCache.has(key)) {
+    const decoded = decodeWavPcmToAudioBuffer(ctx, buf);
+    if (decoded) {
+      cacheDecodedBuffer(key, decoded);
+    }
+  }
+}
+
+function buildWavFromPcmBytes(
+  pcmBytes: Uint8Array,
+  sampleRate = 24000,
+  channels = 1,
+  bitsPerSample = 16
+): ArrayBuffer {
+  const wav = new ArrayBuffer(44 + pcmBytes.byteLength);
+  const view = new DataView(wav);
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+  const byteRate = sampleRate * channels * (bitsPerSample / 8);
+  const blockAlign = channels * (bitsPerSample / 8);
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + pcmBytes.byteLength, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeStr(36, "data");
+  view.setUint32(40, pcmBytes.byteLength, true);
+  new Uint8Array(wav, 44).set(pcmBytes);
+  return wav;
 }
 
 async function fetchTtsWav(text: string, speechLang: string): Promise<ArrayBuffer> {
@@ -148,7 +251,11 @@ async function fetchTtsWav(text: string, speechLang: string): Promise<ArrayBuffe
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, speechLang }),
     });
-    if (!res.ok) {
+    const contentType = res.headers.get("content-type") || "";
+    if (!res.ok || contentType.includes("text/html")) {
+      if (res.status === 404 || res.status === 405 || contentType.includes("text/html")) {
+        serverTtsUnavailable = true;
+      }
       throw new Error(`TTS failed with status ${res.status}`);
     }
     const buf = await res.arrayBuffer();
@@ -171,26 +278,42 @@ export function prefetchNativeAudio(
   items: Array<{ text: string; speechLang: string }>,
   limit = 4
 ): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || serverTtsUnavailable) return;
+  const seen = new Set<string>();
   const queue = items
     .map((item) => ({
       text: item.text.trim(),
       speechLang: item.speechLang,
     }))
-    .filter((item) => item.text.length > 0 && !wavCache.has(`${item.speechLang}::${item.text}`))
+    .filter((item) => {
+      if (!item.text) return false;
+      const key = `${item.speechLang}::${item.text}`;
+      if (seen.has(key) || wavCache.has(key) || decodedBufferCache.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    })
     .slice(0, limit);
 
   if (queue.length === 0) return;
 
-  void (async () => {
-    for (const item of queue) {
-      try {
-        await fetchTtsWav(item.text, item.speechLang);
-      } catch {
-        // ignore prefetch failure
+  const workerCount = Math.min(2, queue.length);
+  let nextIdx = 0;
+
+  for (let w = 0; w < workerCount; w++) {
+    void (async () => {
+      while (nextIdx < queue.length && !serverTtsUnavailable) {
+        const item = queue[nextIdx++];
+        if (!item) break;
+        try {
+          await fetchTtsWav(item.text, item.speechLang);
+        } catch {
+          // ignore prefetch failure
+        }
       }
-    }
-  })();
+    })();
+  }
 }
 
 function decodeWavPcmToAudioBuffer(
@@ -205,18 +328,16 @@ function decodeWavPcmToAudioBuffer(
     const bitsPerSample = view.getUint16(34, true) || 16;
     if (bitsPerSample !== 16) return null;
 
-    // Locate "data" subchunk cleanly
     let offset = 12;
     let dataOffset = 44;
     let dataSize = wavBuffer.byteLength - 44;
     while (offset + 8 <= wavBuffer.byteLength) {
-      const id =
-        String.fromCharCode(
-          view.getUint8(offset),
-          view.getUint8(offset + 1),
-          view.getUint8(offset + 2),
-          view.getUint8(offset + 3)
-        );
+      const id = String.fromCharCode(
+        view.getUint8(offset),
+        view.getUint8(offset + 1),
+        view.getUint8(offset + 2),
+        view.getUint8(offset + 3)
+      );
       const chunkSize = view.getUint32(offset + 4, true);
       if (id === "data") {
         dataOffset = offset + 8;
@@ -245,33 +366,21 @@ function decodeWavPcmToAudioBuffer(
   }
 }
 
-async function playWavViaAudioContext(
-  wavBuffer: ArrayBuffer,
+function playDecodedBufferSynchronously(
+  ctx: AudioContext,
+  buffer: AudioBuffer,
   gen: number,
   onStart?: () => void,
   onEnd?: () => void
-): Promise<boolean> {
+): boolean {
   if (gen !== activeGeneration) return true;
-
-  const ctx = getSharedAudioContext();
-  if (!ctx) return false;
-
   try {
     if (ctx.state === "suspended") {
-      await ctx.resume();
+      void ctx.resume().catch(() => {});
     }
-    if (ctx.state !== "running") {
-      return false;
-    }
-
-    let decoded = decodeWavPcmToAudioBuffer(ctx, wavBuffer);
-    if (!decoded) {
-      decoded = await ctx.decodeAudioData(wavBuffer.slice(0));
-    }
-    if (gen !== activeGeneration) return true;
 
     const source = ctx.createBufferSource();
-    source.buffer = decoded;
+    source.buffer = buffer;
     source.connect(ctx.destination);
     activeBufferSource = source;
 
@@ -291,7 +400,215 @@ async function playWavViaAudioContext(
   }
 }
 
-function getVoicesWithWait(timeoutMs = 150): Promise<SpeechSynthesisVoice[]> {
+async function playWavViaAudioContext(
+  cacheKey: string,
+  wavBuffer: ArrayBuffer,
+  gen: number,
+  onStart?: () => void,
+  onEnd?: () => void
+): Promise<boolean> {
+  if (gen !== activeGeneration) return true;
+
+  const ctx = getSharedAudioContext();
+  if (!ctx) return false;
+
+  try {
+    if (ctx.state === "suspended") {
+      await ctx.resume();
+    }
+    if (ctx.state !== "running") {
+      return false;
+    }
+
+    let decoded: AudioBuffer | null =
+      decodedBufferCache.get(cacheKey) || decodeWavPcmToAudioBuffer(ctx, wavBuffer);
+    if (!decoded) {
+      decoded = await ctx.decodeAudioData(wavBuffer.slice(0));
+    }
+    if (decoded) {
+      cacheDecodedBuffer(cacheKey, decoded);
+    }
+    if (gen !== activeGeneration || !decoded) return true;
+
+    return playDecodedBufferSynchronously(ctx, decoded, gen, onStart, onEnd);
+  } catch {
+    return false;
+  }
+}
+
+async function playStreamedTtsPcm(
+  text: string,
+  speechLang: string,
+  cacheKey: string,
+  gen: number,
+  onStart?: () => void,
+  onEnd?: () => void
+): Promise<"played" | "aborted" | "fallback"> {
+  if (gen !== activeGeneration) return "aborted";
+  if (serverTtsUnavailable) return "fallback";
+
+  const ctx = getSharedAudioContext();
+  if (!ctx) return "fallback";
+
+  const controller = new AbortController();
+  activeAbortController = controller;
+
+  try {
+    const res = await fetch(buildApiUrl("/api/tts/stream"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, speechLang }),
+      signal: controller.signal,
+    });
+
+    if (gen !== activeGeneration) return "aborted";
+
+    const contentType = res.headers.get("content-type") || "";
+    if (!res.ok || !res.body || contentType.includes("text/html")) {
+      if (res.status === 404 || res.status === 405 || contentType.includes("text/html")) {
+        serverTtsUnavailable = true;
+      }
+      return "fallback";
+    }
+
+    const sampleRate = Number(res.headers.get("X-Audio-Sample-Rate")) || 24000;
+    const channels = Math.max(1, Number(res.headers.get("X-Audio-Channels")) || 1);
+    const bytesPerFrame = channels * 2;
+
+    if (ctx.state === "suspended") {
+      await ctx.resume();
+    }
+    if (ctx.state !== "running") {
+      return "fallback";
+    }
+
+    const reader = res.body.getReader();
+    let leftover = new Uint8Array(0);
+    let nextStartTime = ctx.currentTime + 0.015;
+    let started = false;
+    const rawPcmChunks: Uint8Array[] = [];
+    let totalPcmBytes = 0;
+
+    const schedulePcmBytes = (pcmBytes: Uint8Array) => {
+      const totalFrames = Math.floor(pcmBytes.byteLength / bytesPerFrame);
+      if (totalFrames <= 0 || gen !== activeGeneration) return;
+
+      const usableBytes = totalFrames * bytesPerFrame;
+      rawPcmChunks.push(pcmBytes.subarray(0, usableBytes));
+      totalPcmBytes += usableBytes;
+
+      const audioBuffer = ctx.createBuffer(channels, totalFrames, sampleRate);
+      const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, usableBytes);
+
+      for (let ch = 0; ch < channels; ch++) {
+        const channelData = audioBuffer.getChannelData(ch);
+        for (let i = 0; i < totalFrames; i++) {
+          const byteOffset = (i * channels + ch) * 2;
+          channelData[i] = view.getInt16(byteOffset, true) / 32768;
+        }
+      }
+
+      const source = ctx.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(ctx.destination);
+      activeStreamSources.push(source);
+
+      const startAt = Math.max(ctx.currentTime + 0.008, nextStartTime);
+      source.start(startAt);
+      nextStartTime = startAt + audioBuffer.duration;
+
+      if (!started) {
+        started = true;
+        onStart?.();
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (gen !== activeGeneration) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        return "aborted";
+      }
+
+      if (value && value.byteLength > 0) {
+        let combined: Uint8Array;
+        if (leftover.byteLength > 0) {
+          combined = new Uint8Array(leftover.byteLength + value.byteLength);
+          combined.set(leftover, 0);
+          combined.set(value, leftover.byteLength);
+        } else {
+          combined = value;
+        }
+
+        const remainderCount = combined.byteLength % bytesPerFrame;
+        const usableLength = combined.byteLength - remainderCount;
+        if (usableLength > 0) {
+          schedulePcmBytes(combined.subarray(0, usableLength));
+        }
+        leftover =
+          remainderCount > 0 ? combined.slice(usableLength) : new Uint8Array(0);
+      }
+
+      if (done) {
+        break;
+      }
+    }
+
+    if (activeAbortController === controller) {
+      activeAbortController = null;
+    }
+
+    if (gen !== activeGeneration) return "aborted";
+    if (!started || totalPcmBytes === 0) {
+      return "fallback";
+    }
+
+    // Cache full audio in RAM so replays start in <5ms
+    const mergedPcm = new Uint8Array(totalPcmBytes);
+    let writeOffset = 0;
+    for (const part of rawPcmChunks) {
+      mergedPcm.set(part, writeOffset);
+      writeOffset += part.byteLength;
+    }
+    const wavBuf = buildWavFromPcmBytes(mergedPcm, sampleRate, channels, 16);
+    cacheWavBuffer(cacheKey, wavBuf);
+
+    const finalSource = activeStreamSources[activeStreamSources.length - 1];
+    if (finalSource && ctx.currentTime < nextStartTime - 0.01) {
+      let ended = false;
+      const finishStream = () => {
+        if (ended) return;
+        ended = true;
+        activeStreamSources = [];
+        if (gen === activeGeneration) {
+          onEnd?.();
+        }
+      };
+      finalSource.onended = finishStream;
+      const remainingMs = Math.max(150, Math.ceil((nextStartTime - ctx.currentTime) * 1000) + 250);
+      activeFallbackTimer = window.setTimeout(finishStream, remainingMs);
+    } else {
+      activeStreamSources = [];
+      onEnd?.();
+    }
+
+    return "played";
+  } catch (err) {
+    if (activeAbortController === controller) {
+      activeAbortController = null;
+    }
+    if (gen !== activeGeneration || (err instanceof DOMException && err.name === "AbortError")) {
+      return "aborted";
+    }
+    return "fallback";
+  }
+}
+
+function getVoicesWithWait(timeoutMs = 100): Promise<SpeechSynthesisVoice[]> {
   return new Promise((resolve) => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
       resolve([]);
@@ -299,7 +616,12 @@ function getVoicesWithWait(timeoutMs = 150): Promise<SpeechSynthesisVoice[]> {
     }
     const current = window.speechSynthesis.getVoices();
     if (current.length > 0) {
+      cachedSpeechVoices = current;
       resolve(current);
+      return;
+    }
+    if (cachedSpeechVoices.length > 0) {
+      resolve(cachedSpeechVoices);
       return;
     }
     let settled = false;
@@ -307,7 +629,9 @@ function getVoicesWithWait(timeoutMs = 150): Promise<SpeechSynthesisVoice[]> {
       if (settled) return;
       settled = true;
       window.speechSynthesis.removeEventListener?.("voiceschanged", finish);
-      resolve(window.speechSynthesis.getVoices());
+      const voices = window.speechSynthesis.getVoices();
+      if (voices.length > 0) cachedSpeechVoices = voices;
+      resolve(voices);
     };
     window.speechSynthesis.addEventListener?.("voiceschanged", finish);
     window.setTimeout(finish, timeoutMs);
@@ -331,11 +655,11 @@ async function playWithSpeechSynthesis(
 
   try {
     if (justCancelled) {
-      await new Promise((r) => window.setTimeout(r, 60));
+      await new Promise((r) => window.setTimeout(r, 20));
     }
     if (gen !== activeGeneration) return false;
 
-    const voices = await getVoicesWithWait(150);
+    const voices = await getVoicesWithWait(100);
     if (gen !== activeGeneration) return false;
 
     const baseLang = speechLang.split("-")[0].toLowerCase();
@@ -353,7 +677,7 @@ async function playWithSpeechSynthesis(
 
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = speechLang;
-    utterance.rate = 0.9;
+    utterance.rate = 0.92;
     utterance.pitch = 1;
     if (matchedVoice) {
       utterance.voice = matchedVoice;
@@ -417,20 +741,138 @@ export function speakNativeText(
   unlockWebAudioSynchronously();
 
   const cacheKey = `${speechLang}::${cleanText}`;
+  const ctx = getSharedAudioContext();
+
+  // 1. Instant <5ms path: decoded AudioBuffer already in RAM (or synchronous PCM decode from wavCache)
+  if (ctx) {
+    let buffered = decodedBufferCache.get(cacheKey) || null;
+    if (!buffered) {
+      const cachedWav = wavCache.get(cacheKey);
+      if (cachedWav) {
+        buffered = decodeWavPcmToAudioBuffer(ctx, cachedWav);
+        if (buffered) {
+          cacheDecodedBuffer(cacheKey, buffered);
+        }
+      }
+    }
+    if (buffered && playDecodedBufferSynchronously(ctx, buffered, gen, onStart, onEnd)) {
+      return true;
+    }
+  }
+
+  // 2. Cached blob fallback when AudioContext is unavailable
   const cachedBlobUrl = blobUrlCache.get(cacheKey);
   const audioEl = getSharedAudioElement();
-
-  const runAsyncFallbacks = async () => {
-    if (gen !== activeGeneration) return;
+  if (cachedBlobUrl && audioEl) {
+    let settled = false;
+    onStart?.();
+    audioEl.onplaying = () => {
+      if (gen === activeGeneration) onStart?.();
+    };
+    audioEl.onended = () => {
+      if (settled) return;
+      settled = true;
+      if (gen === activeGeneration) onEnd?.();
+    };
+    audioEl.onerror = () => {
+      if (settled) return;
+      settled = true;
+      if (gen === activeGeneration) {
+        void playWithSpeechSynthesis(
+          cleanText,
+          speechLang,
+          gen,
+          justCancelled,
+          onStart,
+          onEnd,
+          options
+        );
+      }
+    };
     try {
-      const wavBuf = await fetchTtsWav(cleanText, speechLang);
-      if (gen !== activeGeneration) return;
-      const playedCtx = await playWavViaAudioContext(wavBuf, gen, onStart, onEnd);
-      if (playedCtx) return;
+      audioEl.muted = false;
+      audioEl.volume = 1;
+      audioEl.src = cachedBlobUrl;
+      audioEl.load();
+      const playPromise = audioEl.play();
+      if (playPromise && typeof playPromise.catch === "function") {
+        playPromise.catch(() => {
+          if (settled || gen !== activeGeneration) return;
+          settled = true;
+          void playWithSpeechSynthesis(
+            cleanText,
+            speechLang,
+            gen,
+            justCancelled,
+            onStart,
+            onEnd,
+            options
+          );
+        });
+      }
+      return true;
     } catch {
-      // fall through to browser SpeechSynthesis
+      // fall through below
     }
+  }
+
+  // Indicate loading immediately on click if uncached
+  if (options?.onLoading) {
+    options.onLoading();
+  } else {
+    onStart?.();
+  }
+
+  void (async () => {
     if (gen !== activeGeneration) return;
+
+    // 3. If a prefetch is already in flight for this exact text, await it rather than starting a second request
+    const pendingPrefetch = inFlightTts.get(cacheKey);
+    if (pendingPrefetch) {
+      try {
+        const wavBuf = await pendingPrefetch;
+        if (gen !== activeGeneration) return;
+        const playedCtx = await playWavViaAudioContext(cacheKey, wavBuf, gen, onStart, onEnd);
+        if (playedCtx) return;
+      } catch {
+        // continue to stream / fallback
+      }
+    }
+
+    if (gen !== activeGeneration) return;
+
+    // 4. Real-time progressive streaming PCM from /api/tts/stream
+    if (!serverTtsUnavailable) {
+      const streamResult = await playStreamedTtsPcm(
+        cleanText,
+        speechLang,
+        cacheKey,
+        gen,
+        onStart,
+        onEnd
+      );
+      if (streamResult === "played" || streamResult === "aborted") {
+        return;
+      }
+    }
+
+    if (gen !== activeGeneration) return;
+
+    // 5. Unary /api/tts fallback if streaming wasn't supported by AudioContext
+    if (!serverTtsUnavailable && !ctx) {
+      try {
+        const wavBuf = await fetchTtsWav(cleanText, speechLang);
+        if (gen !== activeGeneration) return;
+        const playedCtx = await playWavViaAudioContext(cacheKey, wavBuf, gen, onStart, onEnd);
+        if (playedCtx) return;
+      } catch {
+        // fall through to SpeechSynthesis
+      }
+    }
+
+    if (gen !== activeGeneration) return;
+
+    // 6. Fast browser SpeechSynthesis fallback (single hop, no duplicate network requests)
     await playWithSpeechSynthesis(
       cleanText,
       speechLang,
@@ -440,70 +882,8 @@ export function speakNativeText(
       onEnd,
       options
     );
-  };
+  })();
 
-  if (audioEl) {
-    let settled = false;
-    const targetUrl =
-      cachedBlobUrl ||
-      buildApiUrl(
-        `/api/tts?text=${encodeURIComponent(cleanText)}&speechLang=${encodeURIComponent(speechLang)}`
-      );
-
-    if (cachedBlobUrl) {
-      onStart?.();
-    } else if (options?.onLoading) {
-      options.onLoading();
-    } else {
-      onStart?.();
-    }
-
-    audioEl.onplaying = () => {
-      if (gen !== activeGeneration) return;
-      onStart?.();
-    };
-
-    audioEl.onended = () => {
-      if (settled) return;
-      settled = true;
-      if (gen === activeGeneration) {
-        onEnd?.();
-      }
-    };
-
-    audioEl.onerror = () => {
-      if (settled) return;
-      settled = true;
-      if (gen === activeGeneration) {
-        void runAsyncFallbacks();
-      }
-    };
-
-    try {
-      audioEl.muted = false;
-      audioEl.volume = 1;
-      audioEl.src = targetUrl;
-      audioEl.load();
-      const playPromise = audioEl.play();
-      if (playPromise && typeof playPromise.catch === "function") {
-        playPromise.catch(() => {
-          if (settled || gen !== activeGeneration) return;
-          settled = true;
-          void runAsyncFallbacks();
-        });
-      }
-      return true;
-    } catch {
-      // fall through to async fallback below
-    }
-  }
-
-  if (options?.onLoading) {
-    options.onLoading();
-  } else {
-    onStart?.();
-  }
-  void runAsyncFallbacks();
   return true;
 }
 

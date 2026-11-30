@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlignLeft,
   BookOpen,
@@ -16,7 +16,7 @@ import {
 import { JOURNEY_UNITS } from "../data/languages";
 import type { DifficultyLevel, JourneyNode, LanguageItem, StudySchedule } from "../types";
 import { formatStudyDaysSummary } from "../utils/alarm";
-import { speakNativeText } from "../utils/speech";
+import { prefetchNativeAudio, speakNativeText } from "../utils/speech";
 
 interface JourneyPathProps {
   language: LanguageItem;
@@ -62,6 +62,10 @@ export function JourneyPath({
   const [mascotFailed, setMascotFailed] = useState(false);
   const [chestFailed, setChestFailed] = useState(false);
   const [speakingGreeting, setSpeakingGreeting] = useState(false);
+
+  useEffect(() => {
+    prefetchNativeAudio([{ text: language.greeting, speechLang: language.speechLang }], 1);
+  }, [language.greeting, language.speechLang]);
 
   const handlePlayGreeting = () => {
     speakNativeText(

@@ -22,6 +22,7 @@ import {
   type Unsubscribe,
 } from "firebase/firestore";
 import { JOURNEY_UNITS } from "../data/languages";
+import { buildApiUrl } from "../lib/api";
 import {
   auth,
   db,
@@ -507,12 +508,80 @@ export async function syncUserProgressToFirestore(params: {
   }
 }
 
+export async function markMayarCheckoutPending(params: {
+  uid: string;
+  orderRef: string;
+}): Promise<void> {
+  const userPath = `users/${params.uid}`;
+  try {
+    await updateDoc(doc(db, "users", params.uid), {
+      paymentProvider: "mayar",
+      paymentStatus: "pending",
+      mayarOrderRef: params.orderRef.slice(0, 100),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}
+
+export interface MayarVerificationResponse {
+  status: "paid" | "pending";
+  verifiedVia?: string;
+  apiConfigured?: boolean;
+  message?: string;
+  planId?: GalaxyPass["planId"];
+  plan?: string;
+  durationDays?: number;
+  priceIdr?: number;
+  languageCode?: string;
+  languageName?: string;
+  paymentMethod?: string;
+  activatedAt?: number;
+  expiresAt?: number;
+  orderRef?: string;
+  mayarTransactionId?: string;
+  mayarCustomerId?: string;
+}
+
+export async function verifyMayarPaymentWithServer(params: {
+  planId: string;
+  languageCode: string;
+  languageName: string;
+  orderRef?: string;
+  startedAt?: number;
+  transactionId?: string;
+}): Promise<MayarVerificationResponse> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error("Silakan login terlebih dahulu untuk memverifikasi pembayaran Mayar.");
+  }
+
+  const idToken = await currentUser.getIdToken();
+  const res = await fetch(buildApiUrl("/api/mayar/verify-payment"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(params),
+  });
+
+  const data = (await res.json()) as MayarVerificationResponse & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || "Gagal memverifikasi status pembayaran Mayar.");
+  }
+  return data;
+}
+
 export async function syncSubscriptionToFirestore(params: {
   uid: string;
   pass: GalaxyPass | null;
   activeLangCode: string;
+  mayarTransactionId?: string;
+  mayarCustomerId?: string;
 }): Promise<void> {
-  const { uid, pass, activeLangCode } = params;
+  const { uid, pass, activeLangCode, mayarTransactionId, mayarCustomerId } = params;
   const tier = deriveSubscriptionTier(pass, activeLangCode);
   const isPaid = tier !== "Free";
   const userPath = `users/${uid}`;
@@ -529,6 +598,8 @@ export async function syncSubscriptionToFirestore(params: {
       paymentProvider: isPaid ? "mayar" : "none",
       paymentStatus: isPaid ? "paid" : "expired",
       mayarOrderRef: isPaid ? (pass?.orderRef || "").slice(0, 100) : "",
+      mayarTransactionId: isPaid ? (mayarTransactionId || "").slice(0, 128) : "",
+      mayarCustomerId: isPaid ? (mayarCustomerId || "").slice(0, 128) : "",
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

@@ -8,6 +8,18 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import firebaseConfig from "./firebase-applet-config.json" with { type: "json" };
+import {
+  constantTimeEqual,
+  findRecordedWebhookPayment,
+  forwardMayarWebhookEvent,
+  getMayarPlan,
+  inspectMayarWebhookEvent,
+  queryMayarApiForPaidTransaction,
+  recordMayarWebhookPayload,
+  sendFonnteWhatsAppConfirmation,
+  updateSupabaseUserStatusOnPurchase,
+  type MayarPlanId,
+} from "./shared/mayar.ts";
 
 const firebaseAdminApp =
   getApps().length > 0
@@ -592,7 +604,8 @@ async function startServer() {
 
   app.post("/api/tutor/scenario-start", async (req, res) => {
     try {
-      const { languageName, nativeName, level, scenarioTitle, scenarioContext } = req.body ?? {};
+      const { languageName, nativeName, speechLang, level, scenarioTitle, scenarioContext } =
+        req.body ?? {};
       if (!languageName || !scenarioTitle) {
         res.status(400).json({ error: "languageName and scenarioTitle are required." });
         return;
@@ -644,6 +657,9 @@ async function startServer() {
       });
 
       const parsed = JSON.parse((response.text ?? "{}").trim());
+      if (typeof parsed.reply === "string" && parsed.reply.trim() && typeof speechLang === "string" && speechLang.trim()) {
+        void synthesizeTtsWav(parsed.reply, speechLang.trim()).catch(() => {});
+      }
       res.json(parsed);
     } catch (error) {
       const { status, message } = parseFriendlyApiError(error);
@@ -656,6 +672,7 @@ async function startServer() {
       const {
         languageName,
         nativeName,
+        speechLang,
         level,
         scenarioTitle,
         scenarioContext,
@@ -747,6 +764,9 @@ async function startServer() {
       });
 
       const parsed = JSON.parse((response.text ?? "{}").trim());
+      if (typeof parsed.reply === "string" && parsed.reply.trim() && typeof speechLang === "string" && speechLang.trim()) {
+        void synthesizeTtsWav(parsed.reply, speechLang.trim()).catch(() => {});
+      }
       res.json(parsed);
     } catch (error) {
       const { status, message } = parseFriendlyApiError(error);
@@ -998,41 +1018,273 @@ Include:
     }
   });
 
-  app.post("/api/checkout/confirm", (req, res) => {
-    const { languageCode, languageName, planId, paymentMethod } = req.body ?? {};
-    if (!languageCode || !languageName) {
-      res.status(400).json({ error: "languageCode and languageName are required." });
+  app.all("/api/mayar/webhook", (req, res) => {
+    const method = req.method.toUpperCase();
+
+    if (method === "OPTIONS") {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS");
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization, X-Mayar-Token, X-Callback-Token, X-Mayar-Signature, X-Webhook-Token"
+      );
+      res.status(204).end();
       return;
     }
 
-    const plans: Record<string, { label: string; durationDays: number; priceIdr: number }> = {
-      "30_days": { label: "Berlangganan 30 Hari", durationDays: 30, priceIdr: 150000 },
-      "90_days": { label: "Berlangganan 3 Bulan (90 Hari)", durationDays: 90, priceIdr: 350000 },
-      "180_days": { label: "Berlangganan 6 Bulan (180 Hari)", durationDays: 180, priceIdr: 600000 },
-      "365_days": { label: "Berlangganan 1 Tahun (365 Hari)", durationDays: 365, priceIdr: 1500000 },
-    };
+    if (method === "HEAD") {
+      res.status(200).end();
+      return;
+    }
 
-    const resolvedPlanId = typeof planId === "string" && plans[planId] ? planId : "30_days";
-    const selectedPlan = plans[resolvedPlanId];
+    if (method === "GET") {
+      res.status(200).json({
+        ok: true,
+        received: true,
+        status: "ready",
+        message: "Mayar webhook endpoint is active",
+        path: "/api/mayar/webhook",
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
 
-    const now = Date.now();
-    const durationMs = selectedPlan.durationDays * 24 * 60 * 60 * 1000;
-    const expiresAt = now + durationMs;
-    const orderRef = `GLX-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+    if (method !== "POST") {
+      res.status(200).json({
+        ok: true,
+        received: true,
+        message: "webhook received",
+        method,
+      });
+      return;
+    }
 
-    res.json({
-      status: "paid",
-      planId: resolvedPlanId,
-      plan: selectedPlan.label,
-      durationDays: selectedPlan.durationDays,
-      priceIdr: selectedPlan.priceIdr,
-      languageCode,
-      languageName,
-      paymentMethod: paymentMethod || "Mayar",
-      activatedAt: now,
-      expiresAt,
-      orderRef,
+    let payload: unknown = {};
+    try {
+      payload = req.body ?? {};
+    } catch (err) {
+      console.error("[Mayar Webhook] Invalid request body:", err);
+      res.status(400).json({ ok: false, error: "Invalid JSON webhook payload." });
+      return;
+    }
+
+    const inspection = inspectMayarWebhookEvent(payload);
+    const configuredToken = (
+      process.env.MAYAR_WEBHOOK_TOKEN ||
+      process.env.MAYAR_WEBHOOK_SECRET ||
+      ""
+    ).trim();
+
+    const authHeader =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const bearer = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const candidate =
+      (typeof req.headers["x-mayar-token"] === "string"
+        ? req.headers["x-mayar-token"].trim()
+        : "") ||
+      (typeof req.headers["x-callback-token"] === "string"
+        ? req.headers["x-callback-token"].trim()
+        : "") ||
+      (typeof req.headers["x-mayar-signature"] === "string"
+        ? req.headers["x-mayar-signature"].trim()
+        : "") ||
+      (typeof req.headers["x-webhook-token"] === "string"
+        ? req.headers["x-webhook-token"].trim()
+        : "") ||
+      bearer ||
+      (typeof req.query.token === "string" ? req.query.token.trim() : "");
+
+    const tokenMatches = configuredToken
+      ? Boolean(candidate && constantTimeEqual(candidate, configuredToken))
+      : true;
+
+    if (
+      configuredToken &&
+      !tokenMatches &&
+      !inspection.isTestEvent &&
+      inspection.hasTransactionData
+    ) {
+      console.warn("[Mayar Webhook] Rejected unauthenticated live transaction payload.");
+      res.status(401).json({ ok: false, error: "Unauthorized webhook token." });
+      return;
+    }
+
+    const isVerifiedTransaction = tokenMatches && !inspection.isTestEvent;
+    const recorded = isVerifiedTransaction ? recordMayarWebhookPayload(payload) : null;
+    const shouldActivatePurchase = isVerifiedTransaction && inspection.isPurchaseSuccess;
+
+    const backgroundTasks: Promise<unknown>[] = [
+      forwardMayarWebhookEvent({
+        env: {
+          MAKE_WEBHOOK_URL: process.env.MAKE_WEBHOOK_URL,
+          SUPABASE_WEBHOOK_URL: process.env.SUPABASE_WEBHOOK_URL,
+          SUPABASE_API_KEY: process.env.SUPABASE_API_KEY,
+          SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+          FORWARD_WEBHOOK_URL: process.env.FORWARD_WEBHOOK_URL,
+          FORWARD_WEBHOOK_SECRET: process.env.FORWARD_WEBHOOK_SECRET,
+        },
+        inspection,
+        recordedPayment: recorded,
+        tokenVerified: tokenMatches,
+        rawPayload: payload,
+      }),
+    ];
+
+    if (shouldActivatePurchase) {
+      backgroundTasks.push(
+        updateSupabaseUserStatusOnPurchase({
+          env: {
+            SUPABASE_URL: process.env.SUPABASE_URL,
+            SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+            SUPABASE_API_KEY: process.env.SUPABASE_API_KEY,
+            SUPABASE_USERS_TABLE: process.env.SUPABASE_USERS_TABLE,
+            SUPABASE_EMAIL_COLUMN: process.env.SUPABASE_EMAIL_COLUMN,
+            SUPABASE_ACTIVE_STATUS: process.env.SUPABASE_ACTIVE_STATUS,
+          },
+          inspection,
+          recordedPayment: recorded,
+        })
+      );
+
+      backgroundTasks.push(
+        sendFonnteWhatsAppConfirmation({
+          env: {
+            FONNTE_TOKEN: process.env.FONNTE_TOKEN,
+            FONNTE_API_KEY: process.env.FONNTE_API_KEY,
+            FONNTE_API_URL: process.env.FONNTE_API_URL,
+          },
+          inspection,
+          recordedPayment: recorded,
+        })
+      );
+    }
+
+    void Promise.allSettled(backgroundTasks).catch((err) => {
+      console.error("[Mayar Webhook] Background automation error:", err);
     });
+
+    res.status(200).json({
+      ok: true,
+      received: true,
+      message: "webhook received",
+      mode: inspection.isTestEvent ? "test" : "event",
+      event: inspection.eventType,
+      purchaseSuccess: shouldActivatePurchase,
+      tokenVerified: tokenMatches,
+      recorded: Boolean(recorded),
+      planId: recorded?.planId || null,
+    });
+  });
+
+  app.post("/api/mayar/verify-payment", async (req, res) => {
+    try {
+      const authHeader =
+        typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+      const idToken = authHeader.toLowerCase().startsWith("bearer ")
+        ? authHeader.slice(7).trim()
+        : "";
+
+      if (!idToken) {
+        res.status(401).json({
+          error: "Sesi login diperlukan untuk memverifikasi pembayaran.",
+        });
+        return;
+      }
+
+      let decoded;
+      try {
+        decoded = await firebaseAdminAuth.verifyIdToken(idToken);
+      } catch {
+        res.status(401).json({ error: "Token sesi login tidak valid atau kedaluwarsa." });
+        return;
+      }
+
+      const verifiedEmail =
+        typeof decoded.email === "string" ? decoded.email.trim().toLowerCase() : "";
+      if (!verifiedEmail) {
+        res.status(400).json({ error: "Akun tidak memiliki alamat email terverifikasi." });
+        return;
+      }
+
+      const { languageCode, languageName, planId, startedAt, transactionId, orderRef } =
+        req.body ?? {};
+      const safeLangCode =
+        typeof languageCode === "string" && languageCode.trim()
+          ? languageCode.trim().slice(0, 12)
+          : "es";
+      const safeLangName =
+        typeof languageName === "string" && languageName.trim()
+          ? languageName.trim().slice(0, 60)
+          : "Spanish";
+      const requestedPlan = getMayarPlan(typeof planId === "string" ? planId : "30_days");
+      const safeStartedAt =
+        typeof startedAt === "number" && Number.isFinite(startedAt) ? startedAt : undefined;
+      const safeTxId =
+        typeof transactionId === "string" && transactionId.trim()
+          ? transactionId.trim().slice(0, 128)
+          : undefined;
+      const safeOrderRef =
+        typeof orderRef === "string" && orderRef.trim()
+          ? orderRef.trim().slice(0, 100)
+          : `SLG-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+
+      const webhookMatch = findRecordedWebhookPayment({
+        email: verifiedEmail,
+        planId: requestedPlan.id as MayarPlanId,
+        startedAt: safeStartedAt,
+        transactionId: safeTxId,
+      });
+
+      const apiKey = (process.env.MAYAR_API_KEY || process.env.MAYAR_KEY || "").trim();
+      const apiMatch =
+        !webhookMatch && apiKey
+          ? await queryMayarApiForPaidTransaction({
+              apiKey,
+              email: verifiedEmail,
+              planId: requestedPlan.id as MayarPlanId,
+              startedAt: safeStartedAt,
+              transactionId: safeTxId,
+            })
+          : null;
+
+      const verifiedPayment = webhookMatch || apiMatch;
+      if (!verifiedPayment) {
+        res.json({
+          status: "pending",
+          apiConfigured: Boolean(apiKey),
+          message: apiKey
+            ? "Pembayaran belum tercatat lunas di Mayar. Jika baru saja membayar, tunggu beberapa detik hingga sistem selesai memverifikasi."
+            : "Menunggu konfirmasi otomatis dari Mayar (webhook / API key Mayar). Pastikan pembayaran selesai menggunakan email akun Superlingo Anda.",
+        });
+        return;
+      }
+
+      const activatedPlan = getMayarPlan(verifiedPayment.planId);
+      const now = Date.now();
+      const expiresAt = now + activatedPlan.durationDays * 24 * 60 * 60 * 1000;
+
+      res.json({
+        status: "paid",
+        verifiedVia: verifiedPayment.source,
+        planId: activatedPlan.id,
+        plan: activatedPlan.label,
+        durationDays: activatedPlan.durationDays,
+        priceIdr: activatedPlan.priceIdr,
+        languageCode: safeLangCode,
+        languageName: safeLangName,
+        paymentMethod: "Mayar",
+        activatedAt: now,
+        expiresAt,
+        orderRef: safeOrderRef,
+        mayarTransactionId: verifiedPayment.transactionId,
+        mayarCustomerId: verifiedPayment.customerId,
+      });
+    } catch (error) {
+      const { status, message } = parseFriendlyApiError(error);
+      res.status(status).json({ error: message });
+    }
   });
 
   const ttsAudioCache = new Map<string, Buffer>();
@@ -1155,6 +1407,208 @@ Include:
     res.setHeader("Content-Length", String(wavBuffer.length));
     res.send(wavBuffer);
   }
+
+  function createWavBufferFromPcm(
+    pcm: Buffer,
+    sampleRate = 24000,
+    channels = 1,
+    bitsPerSample = 16
+  ): Buffer {
+    const header = Buffer.alloc(44);
+    const byteRate = sampleRate * channels * (bitsPerSample / 8);
+    const blockAlign = channels * (bitsPerSample / 8);
+    header.write("RIFF", 0);
+    header.writeUInt32LE(36 + pcm.length, 4);
+    header.write("WAVE", 8);
+    header.write("fmt ", 12);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20);
+    header.writeUInt16LE(channels, 22);
+    header.writeUInt32LE(sampleRate, 24);
+    header.writeUInt32LE(byteRate, 28);
+    header.writeUInt16LE(blockAlign, 32);
+    header.writeUInt16LE(bitsPerSample, 34);
+    header.write("data", 36);
+    header.writeUInt32LE(pcm.length, 40);
+    return Buffer.concat([header, pcm]);
+  }
+
+  function extractPcmInfoFromWav(wavBuffer: Buffer): {
+    pcm: Buffer;
+    sampleRate: number;
+    channels: number;
+  } {
+    if (wavBuffer.length < 44) {
+      return { pcm: wavBuffer, sampleRate: 24000, channels: 1 };
+    }
+    const channels = Math.max(1, wavBuffer.readUInt16LE(22));
+    const sampleRate = wavBuffer.readUInt32LE(24) || 24000;
+    let offset = 12;
+    while (offset + 8 <= wavBuffer.length) {
+      const id = wavBuffer.toString("ascii", offset, offset + 4);
+      const chunkSize = wavBuffer.readUInt32LE(offset + 4);
+      if (id === "data") {
+        const start = offset + 8;
+        const end = Math.min(start + chunkSize, wavBuffer.length);
+        return { pcm: wavBuffer.subarray(start, end), sampleRate, channels };
+      }
+      offset += 8 + chunkSize + (chunkSize % 2);
+    }
+    return { pcm: wavBuffer.subarray(44), sampleRate, channels };
+  }
+
+  async function handleTtsStream(
+    req: express.Request,
+    res: express.Response,
+    rawText: string,
+    speechLang: string
+  ) {
+    const cleanText = rawText.trim().slice(0, 500);
+    if (!cleanText) {
+      res.status(400).json({ error: "text is required." });
+      return;
+    }
+
+    const cacheKey = `${speechLang}::${cleanText}`;
+    const cached = ttsAudioCache.get(cacheKey);
+    if (cached) {
+      const { pcm, sampleRate, channels } = extractPcmInfoFromWav(cached);
+      res.setHeader("Content-Type", "audio/l16");
+      res.setHeader("X-Audio-Sample-Rate", String(sampleRate));
+      res.setHeader("X-Audio-Channels", String(channels));
+      res.setHeader("Cache-Control", "no-store");
+      res.send(pcm);
+      return;
+    }
+
+    const existing = ttsInFlight.get(cacheKey);
+    if (existing) {
+      const wavBuffer = await existing;
+      const { pcm, sampleRate, channels } = extractPcmInfoFromWav(wavBuffer);
+      res.setHeader("Content-Type", "audio/l16");
+      res.setHeader("X-Audio-Sample-Rate", String(sampleRate));
+      res.setHeader("X-Audio-Channels", String(channels));
+      res.setHeader("Cache-Control", "no-store");
+      res.send(pcm);
+      return;
+    }
+
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(500).json({ error: "GEMINI_API_KEY is not configured on the server." });
+      return;
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      apiVersion: "v1beta",
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    });
+
+    const styleHint = speechLang
+      ? `Natural native speaker of language ${speechLang}, pronouncing clearly and slightly slowly for a language learner.`
+      : "Natural native speaker pronouncing clearly and slightly slowly for a language learner.";
+
+    const stream = await ai.interactions.create({
+      model: "gemini-3.8-flash-lite-tts",
+      input: [
+        {
+          type: "text",
+          text: cleanText,
+          annotations: [
+            {
+              type: "speech_metadata",
+              style: styleHint,
+            },
+          ],
+        },
+      ],
+      response_format: { type: "audio" },
+      generation_config: {
+        speech_config: [
+          {
+            language: speechLang || "en-US",
+            voice: "Kore",
+          },
+        ],
+      },
+      stream: true,
+    });
+
+    let clientClosed = false;
+    req.on("close", () => {
+      clientClosed = true;
+    });
+
+    res.status(200);
+    res.setHeader("Content-Type", "audio/l16");
+    res.setHeader("X-Audio-Sample-Rate", "24000");
+    res.setHeader("X-Audio-Channels", "1");
+    res.setHeader("Cache-Control", "no-store");
+    res.flushHeaders?.();
+
+    const pcmChunks: Buffer[] = [];
+    for await (const event of stream) {
+      if (event.event_type === "step.delta" && event.delta?.type === "audio" && event.delta.data) {
+        const chunk = Buffer.from(event.delta.data, "base64");
+        if (chunk.length > 0) {
+          pcmChunks.push(chunk);
+          if (!clientClosed) {
+            res.write(chunk);
+          }
+        }
+      }
+    }
+
+    if (pcmChunks.length > 0) {
+      const fullPcm = Buffer.concat(pcmChunks);
+      const wavBuffer = createWavBufferFromPcm(fullPcm, 24000, 1, 16);
+      if (ttsAudioCache.size >= 250) {
+        const oldestKey = ttsAudioCache.keys().next().value;
+        if (oldestKey) ttsAudioCache.delete(oldestKey);
+      }
+      ttsAudioCache.set(cacheKey, wavBuffer);
+    }
+
+    if (!clientClosed) {
+      res.end();
+    }
+  }
+
+  app.get("/api/tts/stream", async (req, res) => {
+    try {
+      const rawText = typeof req.query.text === "string" ? req.query.text.trim() : "";
+      const speechLang =
+        typeof req.query.speechLang === "string" ? req.query.speechLang.trim() : "";
+      await handleTtsStream(req, res, rawText, speechLang);
+    } catch (error) {
+      if (!res.headersSent) {
+        const { status, message } = parseFriendlyApiError(error);
+        res.status(status).json({ error: message });
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  app.post("/api/tts/stream", async (req, res) => {
+    try {
+      const rawText = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+      const speechLang =
+        typeof req.body?.speechLang === "string" ? req.body.speechLang.trim() : "";
+      await handleTtsStream(req, res, rawText, speechLang);
+    } catch (error) {
+      if (!res.headersSent) {
+        const { status, message } = parseFriendlyApiError(error);
+        res.status(status).json({ error: message });
+      } else {
+        res.end();
+      }
+    }
+  });
 
   app.get("/api/tts", async (req, res) => {
     try {

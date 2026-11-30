@@ -23,7 +23,9 @@ import type {
 } from "../types";
 import {
   getSpeechRecognitionCtor,
+  prefetchNativeAudio,
   speakNativeText,
+  stopSpeaking,
   type SpeechRecognitionInstance,
 } from "../utils/speech";
 
@@ -88,6 +90,7 @@ export function LessonPracticeModal({
   const [showBreakdown, setShowBreakdown] = useState(false);
   const [finished, setFinished] = useState(false);
   const [mistakeCount, setMistakeCount] = useState(0);
+  const [audioStatus, setAudioStatus] = useState<"idle" | "loading" | "playing">("idle");
   const startedAtRef = useRef(Date.now());
 
   const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
@@ -153,10 +156,21 @@ export function LessonPracticeModal({
     return () => {
       cancelled = true;
       recognitionRef.current?.abort();
+      stopSpeaking();
     };
   }, [language.code, language.name, language.nativeName, level, node.id, node.scenarioTitle, node.title, retryCount]);
 
   const currentExercise = exercises[currentIndex];
+
+  useEffect(() => {
+    if (exercises.length === 0) return;
+    const upcoming = exercises.slice(currentIndex, currentIndex + 3);
+    const items: Array<{ text: string; speechLang: string }> = [];
+    for (const ex of upcoming) {
+      items.push({ text: ex.targetSentence, speechLang: language.speechLang });
+    }
+    prefetchNativeAudio(items, 3);
+  }, [exercises, currentIndex, language.speechLang]);
 
   const wordPool = useMemo(() => {
     if (!currentExercise) return [];
@@ -164,6 +178,8 @@ export function LessonPracticeModal({
   }, [currentExercise]);
 
   const resetQuestionState = () => {
+    stopSpeaking();
+    setAudioStatus("idle");
     setSelectedTokens([]);
     setSpokenInput("");
     setCheckResult("idle");
@@ -401,13 +417,43 @@ export function LessonPracticeModal({
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  onClick={() =>
-                    speakNativeText(currentExercise.targetSentence, language.speechLang)
-                  }
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-sky-50 hover:bg-sky-100 text-sky-700 font-bold text-sm border border-sky-200 transition-colors cursor-pointer"
+                  onClick={() => {
+                    if (audioStatus === "playing" || audioStatus === "loading") {
+                      stopSpeaking();
+                      setAudioStatus("idle");
+                      return;
+                    }
+                    speakNativeText(
+                      currentExercise.targetSentence,
+                      language.speechLang,
+                      () => setAudioStatus("playing"),
+                      () => setAudioStatus("idle"),
+                      {
+                        onLoading: () => setAudioStatus("loading"),
+                        onError: () => setAudioStatus("idle"),
+                      }
+                    );
+                  }}
+                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl font-bold text-sm border transition-colors cursor-pointer ${
+                    audioStatus === "playing"
+                      ? "bg-sky-600 text-white border-sky-700"
+                      : audioStatus === "loading"
+                        ? "bg-sky-100 text-sky-800 border-sky-300"
+                        : "bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-200"
+                  }`}
                 >
-                  <Volume2 className="w-4 h-4" />
-                  <span>Tap to Listen</span>
+                  {audioStatus === "loading" ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Volume2 className={`w-4 h-4 ${audioStatus === "playing" ? "animate-pulse" : ""}`} />
+                  )}
+                  <span>
+                    {audioStatus === "loading"
+                      ? "Memuat..."
+                      : audioStatus === "playing"
+                        ? "Memutar · Stop"
+                        : "Tap to Listen"}
+                  </span>
                 </button>
 
                 <button

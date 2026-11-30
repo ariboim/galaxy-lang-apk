@@ -17,7 +17,12 @@ import {
 } from "lucide-react";
 import { AuthSection } from "./components/AuthSection";
 import { BasicFoundationModal } from "./components/BasicFoundationModal";
-import { CheckoutModal, formatCountdown } from "./components/CheckoutModal";
+import {
+  CheckoutModal,
+  clearPendingMayarCheckout,
+  formatCountdown,
+  readPendingMayarCheckout,
+} from "./components/CheckoutModal";
 import { DemoControls } from "./components/DemoControls";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HeadsetTipCard } from "./components/HeadsetTipCard";
@@ -30,6 +35,7 @@ import { StreakAndLeaderboard } from "./components/StreakAndLeaderboard";
 import { StudyReminderBanner } from "./components/StudyReminderBanner";
 import { StudyScheduleModal } from "./components/StudyScheduleModal";
 import { TutorConversationView } from "./components/TutorConversationView";
+import { getMayarPlan } from "../shared/mayar";
 import { LANGUAGES } from "./data/languages";
 import { useGalaxyState } from "./hooks/useGalaxyState";
 import { auth } from "./lib/firebase";
@@ -43,6 +49,7 @@ import {
   syncSubscriptionToFirestore,
   syncTrialUsedToFirestore,
   syncUserProgressToFirestore,
+  verifyMayarPaymentWithServer,
 } from "./services/userAccountService";
 import type {
   AppTab,
@@ -142,6 +149,7 @@ export default function App() {
   const lastFiredKeyRef = useRef<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [logoFailed, setLogoFailed] = useState(false);
+  const [mayarActivationNotice, setMayarActivationNotice] = useState<string | null>(null);
 
   const latestStateRef = useRef({
     activeLanguage,
@@ -199,6 +207,29 @@ export default function App() {
                 xp: typeof profile.xp === "number" ? profile.xp : undefined,
                 streak: typeof profile.streak === "number" ? profile.streak : undefined,
               });
+              if (
+                profile.paymentStatus === "paid" &&
+                typeof profile.subscriptionExpiresAt === "number" &&
+                profile.subscriptionExpiresAt > Date.now()
+              ) {
+                const currentPass = latestStateRef.current.galaxyPass;
+                if (
+                  !currentPass ||
+                  !currentPass.active ||
+                  currentPass.expiresAt < profile.subscriptionExpiresAt
+                ) {
+                  activatePass({
+                    active: true,
+                    languageCode: profile.activeLanguageCode || latestStateRef.current.activeLanguage.code,
+                    languageName: profile.activeLanguageName || latestStateRef.current.activeLanguage.name,
+                    activatedAt: Date.now(),
+                    expiresAt: profile.subscriptionExpiresAt,
+                    orderRef: profile.mayarOrderRef || "MAYAR",
+                    paymentMethod: "Mayar",
+                    planLabel: profile.subscriptionPlanLabel || "Superlingo Pass",
+                  });
+                }
+              }
             }
             setDashboardLoading(false);
           },
@@ -560,18 +591,110 @@ export default function App() {
     });
   };
 
-  const handleActivatePass = (pass: GalaxyPass) => {
-    activatePass(pass);
-    if (authUser) {
-      void syncSubscriptionToFirestore({
-        uid: authUser.uid,
-        pass,
-        activeLangCode: activeLanguage.code,
-      }).catch((err) => {
-        console.error("Subscription cloud sync warning:", err);
+  const handleActivatePass = useCallback(
+    (
+      pass: GalaxyPass,
+      mayarMeta?: { mayarTransactionId?: string; mayarCustomerId?: string }
+    ) => {
+      activatePass(pass);
+      setMayarActivationNotice(
+        `${pass.planLabel || "Superlingo Pass"} berhasil aktif otomatis (${pass.orderRef})!`
+      );
+      if (authUser) {
+        void syncSubscriptionToFirestore({
+          uid: authUser.uid,
+          pass,
+          activeLangCode: pass.languageCode || activeLanguage.code,
+          mayarTransactionId: mayarMeta?.mayarTransactionId,
+          mayarCustomerId: mayarMeta?.mayarCustomerId,
+        }).catch((err) => {
+          console.error("Subscription cloud sync warning:", err);
+        });
+      }
+    },
+    [activatePass, activeLanguage.code, authUser]
+  );
+
+  // Auto-verify pending Mayar checkout or return-URL callback when user is signed in
+  useEffect(() => {
+    if (!authUser || hasActivePass) return;
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const paymentParam = (urlParams.get("payment") || "").toLowerCase();
+    const mayarStatusParam = (
+      urlParams.get("mayar_status") ||
+      urlParams.get("status") ||
+      ""
+    ).toLowerCase();
+    const txIdParam = urlParams.get("transaction_id") || urlParams.get("tx_id") || undefined;
+    const planParam = urlParams.get("plan") || undefined;
+    const isMayarReturn =
+      paymentParam.includes("mayar") ||
+      paymentParam === "success" ||
+      mayarStatusParam === "paid" ||
+      mayarStatusParam === "success" ||
+      Boolean(txIdParam);
+
+    const pending = readPendingMayarCheckout();
+    if (!pending && !isMayarReturn) return;
+
+    const targetPlan = getMayarPlan(planParam || pending?.planId || "30_days");
+    const targetLangCode = pending?.languageCode || activeLanguage.code;
+    const targetLangName = pending?.languageName || activeLanguage.name;
+    const targetOrderRef = pending?.orderRef;
+    const targetStartedAt = pending?.startedAt;
+
+    let cancelled = false;
+    void verifyMayarPaymentWithServer({
+      planId: targetPlan.id,
+      languageCode: targetLangCode,
+      languageName: targetLangName,
+      orderRef: targetOrderRef,
+      startedAt: targetStartedAt,
+      transactionId: txIdParam,
+    })
+      .then((result) => {
+        if (cancelled) return;
+        if (result.status === "paid") {
+          clearPendingMayarCheckout();
+          const activatedPlan = getMayarPlan(result.planId || targetPlan.id);
+          handleActivatePass(
+            {
+              active: true,
+              languageCode: result.languageCode || targetLangCode,
+              languageName: result.languageName || targetLangName,
+              activatedAt: result.activatedAt || Date.now(),
+              expiresAt:
+                result.expiresAt ||
+                Date.now() + activatedPlan.durationDays * 24 * 60 * 60 * 1000,
+              orderRef: result.orderRef || targetOrderRef || "MAYAR",
+              paymentMethod: "Mayar",
+              planId: activatedPlan.id,
+              planLabel: result.plan || activatedPlan.label,
+              durationDays: result.durationDays || activatedPlan.durationDays,
+              priceIdr: result.priceIdr || activatedPlan.priceIdr,
+            },
+            {
+              mayarTransactionId: result.mayarTransactionId,
+              mayarCustomerId: result.mayarCustomerId,
+            }
+          );
+          if (isMayarReturn) {
+            const cleanUrl = window.location.pathname;
+            window.history.replaceState({}, "", cleanUrl);
+          }
+        } else if (isMayarReturn) {
+          setCheckoutOpen(true);
+        }
+      })
+      .catch((err) => {
+        console.error("Mayar auto-verify warning:", err);
       });
-    }
-  };
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeLanguage.code, activeLanguage.name, authUser, handleActivatePass, hasActivePass]);
 
   const navItems: { id: AppTab; label: string; icon: typeof Compass }[] = [
     { id: "journey", label: "Learn", icon: Compass },
@@ -854,6 +977,19 @@ export default function App() {
               />
             )}
 
+            {mayarActivationNotice && (
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs sm:text-sm font-semibold text-emerald-900 flex items-center justify-between gap-3">
+                <span>{mayarActivationNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setMayarActivationNotice(null)}
+                  className="text-xs font-bold text-emerald-700 hover:text-emerald-900 cursor-pointer shrink-0"
+                >
+                  Tutup
+                </button>
+              </div>
+            )}
+
             {showHeadsetTip && activeTab !== "dashboard" && (
               <HeadsetTipCard
                 language={activeLanguage}
@@ -1033,6 +1169,14 @@ export default function App() {
           language={activeLanguage}
           activePass={galaxyPass}
           hasActivePass={hasActivePass}
+          isAuthenticated={isVerifiedAuthenticated}
+          userUid={authUser?.uid}
+          userEmail={authUser?.email || ""}
+          userName={userProfile?.fullName || authUser?.displayName || ""}
+          onRequireAuth={() => {
+            setCheckoutOpen(false);
+            setActiveTab("dashboard");
+          }}
           onActivatePass={handleActivatePass}
         />
 
