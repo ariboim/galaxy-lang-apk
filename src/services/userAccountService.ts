@@ -165,14 +165,20 @@ function formatEmailHttpError(
   parsed: Partial<WelcomeEmailResult>,
   rawText: string
 ): string {
-  if (typeof parsed.error === "string" && parsed.error.trim()) {
-    return parsed.error.trim();
-  }
-  if (typeof parsed.message === "string" && parsed.message.trim()) {
-    return parsed.message.trim();
+  const rawServerMsg =
+    (typeof parsed.error === "string" && parsed.error.trim()) ||
+    (typeof parsed.message === "string" && parsed.message.trim()) ||
+    "";
+  if (rawServerMsg) {
+    return rawServerMsg.includes(String(status))
+      ? rawServerMsg
+      : `${rawServerMsg} (HTTP ${status})`;
   }
   if (status === 405) {
-    return `Server email mengembalikan status 405 (Method Not Allowed) pada POST ${endpoint}. Pastikan Cloudflare Pages Functions (/functions${endpoint}.ts) ikut ter-deploy atau set VITE_API_BASE_URL ke URL backend API yang aktif.`;
+    return `Server email mengembalikan status 405 (Method Not Allowed) pada POST ${endpoint}. Pastikan Cloudflare Pages Functions (/functions${endpoint}.ts) ikut ter-deploy atau backend Node/Express aktif.`;
+  }
+  if (status === 522) {
+    return `Server asal tidak merespons (status 522) saat menghubungi ${endpoint}. Pastikan domain aktif (https://www.superlingo.my.id) atau VITE_API_BASE_URL mengarah ke deployment yang benar.`;
   }
   if (status === 404) {
     return `Endpoint pengiriman email (${endpoint}) tidak ditemukan (status 404).`;

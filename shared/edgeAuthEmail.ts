@@ -4,8 +4,10 @@ export interface EdgeEnv {
   RESEND_API_KEY?: string;
   EMAIL_API_KEY?: string;
   MAIL_API_KEY?: string;
+  RESEND_KEY?: string;
   FROM_EMAIL?: string;
   RESEND_FROM_EMAIL?: string;
+  EMAIL_FROM?: string;
   APP_URL?: string;
   FIREBASE_PROJECT_ID?: string;
 }
@@ -240,11 +242,14 @@ function resolveSafeAppBaseUrl(request: Request, env: EdgeEnv): string {
   const reqOriginUrl = isAllowedOrigin(originHeader);
   const reqHostUrl = isAllowedOrigin(`${reqUrl.protocol}//${reqUrl.host}`);
 
+  const normalizeLiveDomain = (url: string) =>
+    url === "https://superlingo.my.id" ? "https://www.superlingo.my.id" : url;
+
   if (reqOriginUrl && (reqOriginUrl.includes("superlingo.my.id") || !envUrl)) {
-    return reqOriginUrl;
+    return normalizeLiveDomain(reqOriginUrl);
   }
   if (reqHostUrl && (reqHostUrl.includes("superlingo.my.id") || !envUrl)) {
-    return reqHostUrl;
+    return normalizeLiveDomain(reqHostUrl);
   }
   return envUrl || reqOriginUrl || reqHostUrl || "https://www.superlingo.my.id";
 }
@@ -258,9 +263,15 @@ function resolveEmailSenderConfig(env: EdgeEnv): {
     env.RESEND_API_KEY ||
     env.EMAIL_API_KEY ||
     env.MAIL_API_KEY ||
+    env.RESEND_KEY ||
     ""
   ).trim();
-  const rawFrom = (env.FROM_EMAIL || env.RESEND_FROM_EMAIL || "").trim();
+  const rawFrom = (
+    env.FROM_EMAIL ||
+    env.RESEND_FROM_EMAIL ||
+    env.EMAIL_FROM ||
+    ""
+  ).trim();
   if (rawFrom) {
     const formattedFrom = rawFrom.includes("<") ? rawFrom : `Superlingo <${rawFrom}>`;
     return { apiKey, fromAddress: formattedFrom, usingFallbackFrom: false };

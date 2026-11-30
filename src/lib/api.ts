@@ -1,18 +1,25 @@
-export const DEFAULT_API_BASE_URL = "https://superlingo.my.id";
+export const DEFAULT_API_BASE_URL = "https://www.superlingo.my.id";
 
 export function getApiBaseUrl(): string {
-  const raw = (import.meta.env.VITE_API_BASE_URL || DEFAULT_API_BASE_URL).trim();
-  if (!raw) {
-    return DEFAULT_API_BASE_URL;
-  }
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-      return `${parsed.protocol}//${parsed.host}${parsed.pathname}`.replace(/\/+$/, "");
+  const envBase = (import.meta.env.VITE_API_BASE_URL || "").trim();
+  if (envBase) {
+    try {
+      const parsed = new URL(envBase);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return `${parsed.protocol}//${parsed.host}${parsed.pathname}`.replace(/\/+$/, "");
+      }
+    } catch {
+      // Ignore malformed VITE_API_BASE_URL and fall back to runtime origin
     }
-  } catch {
-    // Fall back to default production API base URL if VITE_API_BASE_URL is malformed
   }
+
+  if (typeof window !== "undefined" && window.location?.origin) {
+    const origin = window.location.origin;
+    if (origin.startsWith("http://") || origin.startsWith("https://")) {
+      return origin.replace(/\/+$/, "");
+    }
+  }
+
   return DEFAULT_API_BASE_URL;
 }
 
