@@ -129,6 +129,12 @@ export function mapFirebaseAuthError(error: unknown): string {
   if (code === "auth/network-request-failed") {
     return "Koneksi internet bermasalah saat menghubungi Google. Periksa jaringan Anda lalu coba lagi.";
   }
+  if (
+    code === "auth/redirect-cancelled-by-user" ||
+    msg.toLowerCase().includes("redirect_uri_mismatch")
+  ) {
+    return "Konfigurasi Redirect URI OAuth belum cocok (redirect_uri_mismatch). Pastikan https://www.superlingo.my.id/__/auth/handler terdaftar di Authorized redirect URIs atau kosongkan VITE_FIREBASE_AUTH_DOMAIN sementara.";
+  }
   return code
     ? `Kendala autentikasi (${code}): ${msg || "Silakan coba lagi."}`
     : msg || "Terjadi kendala autentikasi. Silakan coba lagi.";

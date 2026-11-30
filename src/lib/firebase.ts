@@ -10,11 +10,36 @@ function readConfigValue(envVal: unknown, fallbackVal: string): string {
   return fallbackVal;
 }
 
+function resolveAuthDomain(envAuthDomain: unknown, fallbackAuthDomain: string): string {
+  const configured =
+    typeof envAuthDomain === "string" && envAuthDomain.trim().length > 0
+      ? envAuthDomain.trim()
+      : "";
+
+  if (!configured) {
+    return fallbackAuthDomain;
+  }
+
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname.toLowerCase();
+    const isProductionCustomHost =
+      host === "www.superlingo.my.id" ||
+      host === "superlingo.my.id" ||
+      host === configured.toLowerCase();
+
+    if (!isProductionCustomHost) {
+      return fallbackAuthDomain;
+    }
+  }
+
+  return configured;
+}
+
 const env = (import.meta as unknown as { env?: Record<string, unknown> }).env ?? {};
 
 export const resolvedFirebaseConfig: FirebaseOptions & { firestoreDatabaseId: string } = {
   apiKey: readConfigValue(env.VITE_FIREBASE_API_KEY, firebaseConfig.apiKey),
-  authDomain: readConfigValue(env.VITE_FIREBASE_AUTH_DOMAIN, firebaseConfig.authDomain),
+  authDomain: resolveAuthDomain(env.VITE_FIREBASE_AUTH_DOMAIN, firebaseConfig.authDomain),
   projectId: readConfigValue(env.VITE_FIREBASE_PROJECT_ID, firebaseConfig.projectId),
   appId: readConfigValue(env.VITE_FIREBASE_APP_ID, firebaseConfig.appId),
   storageBucket: readConfigValue(env.VITE_FIREBASE_STORAGE_BUCKET, firebaseConfig.storageBucket),

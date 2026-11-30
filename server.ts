@@ -1632,6 +1632,54 @@ Include:
     next();
   });
 
+  app.use(["/__/auth", "/__/firebase"], async (req, res) => {
+    const upstreamOrigin = `https://${firebaseConfig.authDomain}`;
+    const targetUrl = new URL(req.originalUrl, upstreamOrigin);
+    const hopByHop = new Set([
+      "host",
+      "connection",
+      "keep-alive",
+      "transfer-encoding",
+      "content-length",
+    ]);
+
+    const forwardHeaders: Record<string, string> = {
+      host: firebaseConfig.authDomain,
+    };
+    for (const [key, value] of Object.entries(req.headers)) {
+      if (!hopByHop.has(key.toLowerCase()) && typeof value === "string") {
+        forwardHeaders[key] = value;
+      }
+    }
+
+    try {
+      const method = req.method.toUpperCase();
+      const hasBody = method !== "GET" && method !== "HEAD";
+      const upstreamRes = await fetch(targetUrl.toString(), {
+        method,
+        headers: forwardHeaders,
+        body:
+          hasBody && req.body && Object.keys(req.body).length > 0
+            ? JSON.stringify(req.body)
+            : undefined,
+        redirect: "manual",
+      });
+
+      res.status(upstreamRes.status);
+      upstreamRes.headers.forEach((val, key) => {
+        const lower = key.toLowerCase();
+        if (lower !== "content-encoding" && lower !== "content-length" && lower !== "transfer-encoding") {
+          res.setHeader(key, val);
+        }
+      });
+      const buf = Buffer.from(await upstreamRes.arrayBuffer());
+      res.send(buf);
+    } catch (err) {
+      console.error("[Firebase Proxy] Upstream error:", err);
+      res.status(502).json({ error: "Failed to reach Firebase Auth handler." });
+    }
+  });
+
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== "production") {
