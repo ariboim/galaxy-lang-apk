@@ -51,13 +51,13 @@ export function PWAInstallButton({ variant = "banner" }: PWAInstallButtonProps) 
           <div className="flex items-center gap-3">
             <img
               src="/pwa-192x192.png"
-              alt="Galaxy - AI Language Tutor Partner"
+              alt="Superlingo - AI Language Tutor"
               className="w-12 h-12 rounded-2xl border border-slate-200 object-contain bg-white p-0.5 shrink-0 shadow-xs"
             />
             <div className="min-w-0">
-              <p className="text-sm font-extrabold text-slate-900 truncate">Galaxy</p>
+              <p className="text-sm font-extrabold text-slate-900 truncate">Superlingo</p>
               <p className="text-[11px] font-medium text-slate-500 truncate">
-                AI language tutor partner
+                AI Language Tutor · superlingo.my.id
               </p>
             </div>
           </div>
@@ -75,22 +75,22 @@ export function PWAInstallButton({ variant = "banner" }: PWAInstallButtonProps) 
 
       {variant === "banner" && (
         <section
-          aria-label="Add Galaxy to Home Screen"
+          aria-label="Add Superlingo to Home Screen"
           className="lg:hidden rounded-3xl border-2 border-sky-300 bg-gradient-to-r from-sky-50 via-white to-sky-50/50 p-3.5 flex items-center justify-between gap-3 shadow-sm"
         >
           <div className="flex items-center gap-3 min-w-0">
             <img
               src="/pwa-192x192.png"
-              alt="Galaxy - AI Language Tutor Partner"
+              alt="Superlingo - AI Language Tutor"
               className="w-12 h-12 rounded-2xl border border-sky-200 object-contain bg-white p-0.5 shrink-0 shadow-xs"
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1">
-                <h2 className="text-sm font-extrabold text-slate-900 truncate">Galaxy</h2>
+                <h2 className="text-sm font-extrabold text-slate-900 truncate">Superlingo</h2>
                 <CheckCircle2 className="w-3.5 h-3.5 text-sky-600 shrink-0" />
               </div>
               <p className="text-[11px] font-medium text-slate-600 truncate">
-                AI language tutor partner
+                AI Language Tutor · superlingo.my.id
               </p>
             </div>
           </div>
@@ -111,21 +111,21 @@ export function PWAInstallButton({ variant = "banner" }: PWAInstallButtonProps) 
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 backdrop-blur-xs p-0 sm:p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Add Galaxy to Home Screen"
+          aria-label="Add Superlingo to Home Screen"
         >
           <div className="w-full max-w-sm bg-white rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
                 <img
                   src="/apple-touch-icon.png"
-                  alt="Galaxy - AI Language Tutor Partner"
+                  alt="Superlingo - AI Language Tutor"
                   className="w-14 h-14 rounded-2xl border border-slate-200 object-contain bg-white p-0.5 shadow-xs"
                 />
                 <div>
                   <h3 className="text-base font-extrabold text-slate-900">
                     Add to Home Screen
                   </h3>
-                  <p className="text-xs text-slate-500">Galaxy · AI language tutor partner</p>
+                  <p className="text-xs text-slate-500">Superlingo · AI Language Tutor</p>
                 </div>
               </div>
               <button
@@ -168,7 +168,7 @@ export function PWAInstallButton({ variant = "banner" }: PWAInstallButtonProps) 
                   </span>
                   <span>
                     Ketuk <strong className="text-slate-900">Add</strong> agar ikon{" "}
-                    <strong className="text-slate-900">Galaxy</strong> muncul di Home Screen.
+                    <strong className="text-slate-900">Superlingo</strong> muncul di Home Screen.
                   </span>
                 </li>
               </ol>
@@ -201,7 +201,7 @@ export function PWAInstallButton({ variant = "banner" }: PWAInstallButtonProps) 
                   </span>
                   <span>
                     Konfirmasi <strong className="text-slate-900">Add / Install</strong> untuk
-                    membuka <strong className="text-slate-900">Galaxy</strong> langsung dari Home
+                    membuka <strong className="text-slate-900">Superlingo</strong> langsung dari Home
                     Screen.
                   </span>
                 </li>

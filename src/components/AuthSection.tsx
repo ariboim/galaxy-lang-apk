@@ -191,7 +191,7 @@ export function AuthSection({
             <p className="text-sm text-slate-600 leading-relaxed">
               Halo{" "}
               <span className="font-bold text-slate-900">
-                {pendingVerificationUser.displayName || "Pembelajar Galaxy"}
+                {pendingVerificationUser.displayName || "Pembelajar Superlingo"}
               </span>
               , kami telah mengirimkan email verifikasi ke{" "}
               <span className="font-semibold text-slate-900">
@@ -277,8 +277,8 @@ export function AuthSection({
         <p className="text-xs font-bold text-sky-700">Akun &amp; Dashboard Personal</p>
         <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight text-balance">
           {mode === "signup"
-            ? "Buat Akun Belajar Galaxy"
-            : "Masuk ke Dashboard Galaxy"}
+            ? "Buat Akun Belajar Superlingo"
+            : "Masuk ke Dashboard Superlingo"}
         </h1>
         <p className="text-sm text-slate-600 leading-relaxed">
           {mode === "signup"
@@ -332,7 +332,7 @@ export function AuthSection({
         {mode === "signup" && (
           <div className="space-y-1.5">
             <label
-              htmlFor="galaxy-full-name"
+              htmlFor="superlingo-full-name"
               className="block text-xs font-bold text-slate-700"
             >
               Nama Lengkap
@@ -340,7 +340,7 @@ export function AuthSection({
             <div className="relative">
               <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                id="galaxy-full-name"
+                id="superlingo-full-name"
                 type="text"
                 autoComplete="name"
                 value={fullName}
@@ -356,7 +356,7 @@ export function AuthSection({
 
         <div className="space-y-1.5">
           <label
-            htmlFor="galaxy-auth-email"
+            htmlFor="superlingo-auth-email"
             className="block text-xs font-bold text-slate-700"
           >
             Email
@@ -364,7 +364,7 @@ export function AuthSection({
           <div className="relative">
             <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
-              id="galaxy-auth-email"
+              id="superlingo-auth-email"
               type="email"
               autoComplete="email"
               value={email}
@@ -379,7 +379,7 @@ export function AuthSection({
 
         <div className="space-y-1.5">
           <label
-            htmlFor="galaxy-auth-password"
+            htmlFor="superlingo-auth-password"
             className="block text-xs font-bold text-slate-700"
           >
             Password
@@ -387,7 +387,7 @@ export function AuthSection({
           <div className="relative">
             <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
-              id="galaxy-auth-password"
+              id="superlingo-auth-password"
               type={showPassword ? "text" : "password"}
               autoComplete={mode === "signup" ? "new-password" : "current-password"}
               value={password}

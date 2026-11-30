@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Galaxy - AI Language Tutor Partner",
-  "short_name": "Galaxy",
-  "description": "AI language tutor partner — learn 40+ languages through gamified paths and realistic native conversations.",
+  "name": "Superlingo - AI Language Tutor",
+  "short_name": "Superlingo",
+  "description": "Superlingo (superlingo.my.id) — AI Language Tutor. Belajar 40+ bahasa lewat jalur belajar interaktif dan percakapan AI bergaya penutur asli.",
   "start_url": "/",
   "scope": "/",
   "display": "fullscreen",

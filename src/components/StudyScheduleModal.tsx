@@ -180,7 +180,7 @@ export function StudyScheduleModal({
     setNotifStatus(permission);
     sendStudyBrowserNotification(
       `Tes Alarm Belajar ${language.name} ${language.flag}`,
-      `Waktunya latihan ${durationMinutes} menit di Galaxy!`
+      `Waktunya latihan ${durationMinutes} menit di Superlingo!`
     );
     setStatusMessage({
       type: "success",
@@ -677,12 +677,12 @@ export function StudyScheduleModal({
                   </p>
                   {pendingAction === "delete" ? (
                     <p>
-                      Acara berulang <strong>Galaxy Belajar {language.name}</strong> akan dihapus
-                      dari kalender utama Google milikmu. Jadwal lokal di Galaxy tetap tersimpan.
+                      Acara berulang <strong>Superlingo Belajar {language.name}</strong> akan dihapus
+                      dari kalender utama Google milikmu. Jadwal lokal di Superlingo tetap tersimpan.
                     </p>
                   ) : (
                     <p>
-                      Acara <strong>Galaxy Belajar {language.name} {language.flag}</strong> akan{" "}
+                      Acara <strong>Superlingo Belajar {language.name} {language.flag}</strong> akan{" "}
                       {pendingAction === "update" ? "diperbarui" : "ditambahkan"} setiap{" "}
                       <strong>{formatStudyDaysSummary(days)}</strong> pukul{" "}
                       <strong>{time}</strong> ({durationMinutes} menit) dengan alarm pop-up{" "}

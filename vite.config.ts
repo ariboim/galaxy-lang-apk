@@ -15,19 +15,22 @@ export default defineConfig(() => {
         manifestFilename: 'manifest.json',
         includeAssets: [
           'favicon.ico',
+          'favicon-16x16.png',
+          'favicon-32x32.png',
           'favicon.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-maskable-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'superlingo-logo.png',
         ],
         manifest: {
           id: '/',
-          name: 'Galaxy - AI Language Tutor Partner',
-          short_name: 'Galaxy',
+          name: 'Superlingo - AI Language Tutor',
+          short_name: 'Superlingo',
           description:
-            'AI language tutor partner — learn 40+ languages through gamified paths and realistic native conversations.',
+            'Superlingo (superlingo.my.id) — AI Language Tutor. Belajar 40+ bahasa lewat jalur belajar interaktif dan percakapan AI bergaya penutur asli.',
           theme_color: '#ffffff',
           background_color: '#ffffff',
           display: 'fullscreen',
@@ -91,7 +94,7 @@ export default defineConfig(() => {
               urlPattern: /\/assets\/aistudio\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'galaxy-brand-assets',
+                cacheName: 'superlingo-brand-assets',
                 expiration: {
                   maxEntries: 20,
                   maxAgeSeconds: 60 * 60 * 24 * 30,

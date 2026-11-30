@@ -142,7 +142,7 @@ function buildTutorSystemInstruction(
       : "The learner is advanced. Speak completely naturally with local nuances, colloquialisms, contractions, and realistic native cadence.";
 
   return [
-    `You are a warm, real human native speaker of ${languageName} (${nativeName}) helping an Indonesian learner practice speaking naturally inside the Galaxy app.`,
+    `You are a warm, real human native speaker of ${languageName} (${nativeName}) helping an Indonesian learner practice speaking naturally inside the Superlingo app.`,
     `Current roleplay scenario: "${scenarioTitle}" — ${scenarioContext}.`,
     levelGuide,
     "STRICT PERSONA RULES:",
@@ -160,7 +160,7 @@ async function startServer() {
   app.use(express.json({ limit: "1mb" }));
 
   app.get("/api/health", (_req, res) => {
-    res.json({ ok: true, service: "galaxy-tutor" });
+    res.json({ ok: true, service: "superlingo-tutor" });
   });
 
   app.post("/api/auth/welcome-email", async (req, res) => {
@@ -189,25 +189,25 @@ async function startServer() {
           ? req.body.fullName.trim().slice(0, 100)
           : typeof decoded.name === "string" && decoded.name.trim().length >= 2
             ? decoded.name.trim().slice(0, 100)
-            : email.split("@")[0] || "Pembelajar Galaxy";
+            : email.split("@")[0] || "Pembelajar Superlingo";
 
       const safeName = escapeHtml(rawName);
       const safeEmail = escapeHtml(email);
       const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";
-      const baseUrl = (process.env.APP_URL || originHeader || "https://galaxy-tutor.app").replace(/\/$/, "");
+      const baseUrl = (process.env.APP_URL || originHeader || "https://superlingo.my.id").replace(/\/$/, "");
       const loginUrl = `${baseUrl}/?tab=dashboard`;
       const subject = "Registrasi Sukses";
 
       const htmlBody = `
         <div style="font-family:'Plus Jakarta Sans',Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#f8fbff;color:#0f172a;">
           <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:20px;padding:28px;">
-            <p style="margin:0 0 8px;font-size:13px;font-weight:700;color:#0284c7;">GALAXY · AI LANGUAGE TUTOR PARTNER</p>
+            <p style="margin:0 0 8px;font-size:13px;font-weight:700;color:#0284c7;">SUPERLINGO · AI LANGUAGE TUTOR</p>
             <h1 style="margin:0 0 12px;font-size:22px;line-height:1.3;color:#0f172a;">Registrasi Sukses, ${safeName}!</h1>
             <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#334155;">
-              Selamat datang di <strong>Galaxy</strong>. Akun Anda telah berhasil didaftarkan menggunakan email <strong>${safeEmail}</strong>.
+              Selamat datang di <strong>Superlingo</strong> (superlingo.my.id). Akun Anda telah berhasil didaftarkan menggunakan email <strong>${safeEmail}</strong>.
             </p>
             <div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:14px;padding:16px;margin-bottom:20px;">
-              <p style="margin:0 0 8px;font-size:14px;font-weight:700;color:#0369a1;">Manfaat Belajar Bersama Galaxy:</p>
+              <p style="margin:0 0 8px;font-size:14px;font-weight:700;color:#0369a1;">Manfaat Belajar Bersama Superlingo:</p>
               <ul style="margin:0;padding-left:18px;font-size:14px;line-height:1.6;color:#1e293b;">
                 <li>Latihan percakapan 24/7 dengan AI Tutor bergaya penutur asli di 44 bahasa.</li>
                 <li>Panduan huruf, cara baca, goresan karakter, dan tombol audio <em>Cara Pengucapan</em>.</li>
@@ -218,7 +218,7 @@ async function startServer() {
               Masuk ke dashboard Anda kapan saja menggunakan email dan kata sandi yang baru saja Anda buat:
             </p>
             <a href="${escapeHtml(loginUrl)}" style="display:inline-block;background:#0ea5e9;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 22px;border-radius:12px;">
-              Masuk ke Galaxy Sekarang
+              Masuk ke Superlingo Sekarang
             </a>
           </div>
         </div>
@@ -227,10 +227,10 @@ async function startServer() {
       const textBody = [
         `Registrasi Sukses, ${rawName}!`,
         "",
-        `Selamat datang di Galaxy (AI Language Tutor Partner). Akun Anda (${email}) telah terdaftar.`,
-        "Manfaat Galaxy: AI Tutor 24/7 di 44 bahasa, panduan huruf & cara pengucapan native, serta dashboard progres belajar personal.",
+        `Selamat datang di Superlingo (AI Language Tutor · superlingo.my.id). Akun Anda (${email}) telah terdaftar.`,
+        "Manfaat Superlingo: AI Tutor 24/7 di 44 bahasa, panduan huruf & cara pengucapan native, serta dashboard progres belajar personal.",
         "",
-        `Masuk ke Galaxy menggunakan email dan kata sandi Anda di: ${loginUrl}`,
+        `Masuk ke Superlingo menggunakan email dan kata sandi Anda di: ${loginUrl}`,
       ].join("\n");
 
       const resendKey = process.env.RESEND_API_KEY?.trim();
@@ -246,7 +246,7 @@ async function startServer() {
       }
 
       const fromAddress =
-        process.env.RESEND_FROM_EMAIL?.trim() || "Galaxy <onboarding@resend.dev>";
+        process.env.RESEND_FROM_EMAIL?.trim() || "Superlingo <onboarding@resend.dev>";
 
       const resendRes = await fetch("https://api.resend.com/emails", {
         method: "POST",
@@ -477,7 +477,7 @@ async function startServer() {
         ].join("\n"),
         config: {
           systemInstruction:
-            "You are Galaxy's friendly native language coach speaking to an Indonesian learner. Never sound stiff or textbook-pedantic. Speak warmly in clear Indonesian, focusing on real-world native intuition.",
+            "You are Superlingo's friendly native language coach speaking to an Indonesian learner. Never sound stiff or textbook-pedantic. Speak warmly in clear Indonesian, focusing on real-world native intuition.",
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -529,7 +529,7 @@ Include:
 4) sentences: 2 super-simple everyday beginner sentences combining those basic words, each with full Indonesian reading guide, full sentence Indonesian translation, word-by-word breakdown (token, reading, meaningId), 2-3 distractor tokens, and a helpful Indonesian note.`,
         config: {
           systemInstruction:
-            "You are Galaxy's friendly beginner language coach teaching Indonesian speakers from absolute zero. Explain every letter, sound, word, and sentence clearly in natural Indonesian so someone who has never seen the language before understands how to read, pronounce, and build sentences.",
+            "You are Superlingo's friendly beginner language coach teaching Indonesian speakers from absolute zero. Explain every letter, sound, word, and sentence clearly in natural Indonesian so someone who has never seen the language before understands how to read, pronounce, and build sentences.",
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -896,8 +896,8 @@ Include:
     next();
   });
 
-  app.get("/assets/aistudio/logogalaxy_d6c403e6", (_req, res, next) => {
-    const logoPath = path.resolve(__dirname, "public/assets/aistudio/logogalaxy_d6c403e6");
+  app.get("/assets/aistudio/1796017701864_ec9fc373.jpg", (_req, res, next) => {
+    const logoPath = path.resolve(__dirname, "public/assets/aistudio/1796017701864_ec9fc373.jpg");
     if (fs.existsSync(logoPath)) {
       res.type("image/jpeg").sendFile(logoPath);
       return;
@@ -930,7 +930,7 @@ Include:
   }
 
   httpServer.listen(PORT, "0.0.0.0", () => {
-    console.log(`Galaxy server listening on http://localhost:${PORT}`);
+    console.log(`Superlingo server listening on http://localhost:${PORT}`);
   });
 }
 

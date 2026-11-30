@@ -10,6 +10,10 @@
   Content-Type: application/json; charset=utf-8
   Cache-Control: public, max-age=3600
 
-/assets/aistudio/logogalaxy_d6c403e6
+/assets/aistudio/1796017701864_ec9fc373.jpg
   Content-Type: image/jpeg
+  Cache-Control: public, max-age=31536000, immutable
+
+/superlingo-logo.png
+  Content-Type: image/png
   Cache-Control: public, max-age=31536000, immutable

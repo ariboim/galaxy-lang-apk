@@ -92,8 +92,8 @@ function buildCalendarEventPayload(language: LanguageItem, schedule: StudySchedu
       : [{ method: "popup", minutes: 0 }];
 
   return {
-    summary: `Galaxy Belajar ${language.name} ${language.flag}`,
-    description: `Sesi belajar disiplin bahasa ${language.name} (${language.nativeName}) selama ${schedule.durationMinutes} menit di Galaxy AI Tutor. Jaga streak harianmu!`,
+    summary: `Superlingo Belajar ${language.name} ${language.flag}`,
+    description: `Sesi belajar disiplin bahasa ${language.name} (${language.nativeName}) selama ${schedule.durationMinutes} menit di Superlingo AI Tutor (superlingo.my.id). Jaga streak harianmu!`,
     start: {
       dateTime: formatLocalDateTime(startDate),
       timeZone,

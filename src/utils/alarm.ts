@@ -120,7 +120,7 @@ export function sendStudyBrowserNotification(title: string, body: string): boole
   try {
     new Notification(title, {
       body,
-      tag: "galaxy-study-alarm",
+      tag: "superlingo-study-alarm",
     });
     return true;
   } catch {

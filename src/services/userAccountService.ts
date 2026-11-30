@@ -210,7 +210,7 @@ export async function ensureUserProfileDocument(params: {
   const safeFullName =
     user.displayName && user.displayName.trim().length >= 2
       ? user.displayName.trim().slice(0, 100)
-      : (user.email.split("@")[0] || "Pembelajar Galaxy").slice(0, 100);
+      : (user.email.split("@")[0] || "Pembelajar Superlingo").slice(0, 100);
 
   const boundedCompleted = completedNodeIds.slice(0, 50);
   const modulesCompleted = boundedCompleted.length;
@@ -243,7 +243,7 @@ export async function ensureUserProfileDocument(params: {
   };
 
   if (galaxyPass && galaxyPass.active && galaxyPass.expiresAt > Date.now()) {
-    payload.subscriptionPlanLabel = (galaxyPass.planLabel || "Galaxy Pass").slice(0, 80);
+    payload.subscriptionPlanLabel = (galaxyPass.planLabel || "Superlingo Pass").slice(0, 80);
     payload.subscriptionExpiresAt = galaxyPass.expiresAt;
   }
 
@@ -434,7 +434,7 @@ export async function syncSubscriptionToFirestore(params: {
     await updateDoc(doc(db, "users", uid), {
       subscriptionTier: tier,
       subscriptionPlanLabel:
-        tier === "Free" ? "Free Plan" : (pass?.planLabel || "Galaxy Pass").slice(0, 80),
+        tier === "Free" ? "Free Plan" : (pass?.planLabel || "Superlingo Pass").slice(0, 80),
       subscriptionExpiresAt:
         tier === "Free" ? 0 : Math.max(0, Math.round(pass?.expiresAt ?? 0)),
       updatedAt: serverTimestamp(),

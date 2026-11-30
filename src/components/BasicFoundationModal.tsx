@@ -205,7 +205,7 @@ export function BasicFoundationModal({
         return;
       }
 
-      const cacheKey = `galaxy_basic_pack_${language.code}`;
+      const cacheKey = `superlingo_basic_pack_${language.code}`;
       try {
         const cached = localStorage.getItem(cacheKey);
         if (cached) {
@@ -529,7 +529,7 @@ export function BasicFoundationModal({
                 </p>
                 {isTrialSession && (
                   <p className="text-sm text-amber-700 font-semibold pt-1">
-                    Sesi 1x Free Trial kamu baru saja selesai. Upgrade ke Galaxy Pass untuk melanjutkan semua unit!
+                    Sesi 1x Free Trial kamu baru saja selesai. Upgrade ke Superlingo Pass untuk melanjutkan semua unit!
                   </p>
                 )}
               </div>

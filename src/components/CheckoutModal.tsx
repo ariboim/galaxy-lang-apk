@@ -156,7 +156,7 @@ export function CheckoutModal({
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 backdrop-blur-xs p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Galaxy Pass Checkout"
+      aria-label="Superlingo Pass Checkout"
     >
       <div className="w-full max-w-lg bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200 p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
         <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-100">
@@ -166,7 +166,7 @@ export function CheckoutModal({
             </div>
             <div>
               <h2 className="text-xl font-bold text-slate-900">
-                {hasActivePass ? "Galaxy Pass Aktif" : "Pilih Paket Berlangganan"}
+                {hasActivePass ? "Superlingo Pass Aktif" : "Pilih Paket Berlangganan"}
               </h2>
               <p className="text-sm text-slate-500">
                 {language.flag} {language.name} · Akses penuh AI tutor tanpa batas
@@ -187,7 +187,7 @@ export function CheckoutModal({
           <div className="py-5 space-y-5">
             <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-center space-y-2">
               <p className="text-xs font-semibold text-emerald-700">
-                {activePass.planLabel || "Galaxy Pass"} · Ref {activePass.orderRef}
+                {activePass.planLabel || "Superlingo Pass"} · Ref {activePass.orderRef}
               </p>
               <p className="text-3xl font-extrabold text-slate-900 tabular-nums">
                 {formatCountdown(activePass.expiresAt, now)}

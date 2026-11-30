@@ -127,7 +127,7 @@ export default function App() {
   } | null>(null);
   const [showHeadsetTip, setShowHeadsetTip] = useState<boolean>(() => {
     try {
-      return sessionStorage.getItem("galaxy_headset_tip_dismissed") !== "true";
+      return sessionStorage.getItem("superlingo_headset_tip_dismissed") !== "true";
     } catch {
       return true;
     }
@@ -350,7 +350,7 @@ export default function App() {
   const handleDismissHeadsetTip = () => {
     setShowHeadsetTip(false);
     try {
-      sessionStorage.setItem("galaxy_headset_tip_dismissed", "true");
+      sessionStorage.setItem("superlingo_headset_tip_dismissed", "true");
     } catch {
       // ignore storage errors
     }
@@ -556,21 +556,21 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab("journey")}
-                aria-label="Galaxy — Kembali ke Beranda"
+                aria-label="Superlingo — Kembali ke Beranda"
                 className="group flex items-center justify-center shrink-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 cursor-pointer"
               >
                 {!logoFailed ? (
                   <span className="w-12 h-12 sm:w-14 sm:h-14 overflow-hidden flex items-center justify-center rounded-xl shrink-0">
                     <img
-                      src="/assets/aistudio/logogalaxy_d6c403e6"
-                      alt="Galaxy — AI language tutor partner"
+                      src="/assets/aistudio/1796017701864_ec9fc373.jpg"
+                      alt="Superlingo — AI Language Tutor"
                       onError={() => setLogoFailed(true)}
-                      className="w-[112%] h-[112%] max-w-none object-contain shrink-0 mix-blend-multiply select-none transition-transform duration-200 group-hover:scale-[1.04]"
+                      className="w-[108%] h-[108%] max-w-none object-contain shrink-0 mix-blend-multiply select-none transition-transform duration-200 group-hover:scale-[1.04]"
                     />
                   </span>
                 ) : (
                   <span className="font-display text-lg sm:text-2xl font-extrabold tracking-tight text-sky-600 whitespace-nowrap">
-                    Galaxy
+                    Superlingo
                   </span>
                 )}
               </button>
@@ -623,7 +623,7 @@ export default function App() {
                 {hasActivePass ? (
                   <>
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span className="hidden md:inline">Galaxy Pass</span>
+                    <span className="hidden md:inline">Superlingo Pass</span>
                     <span className="md:hidden">Active</span>
                   </>
                 ) : requiresRegistration ? (
@@ -701,7 +701,7 @@ export default function App() {
                 <>
                   <div className="flex items-center gap-2 text-emerald-700 text-xs font-extrabold">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>{galaxyPass.planLabel || "Galaxy Pass"} Aktif</span>
+                    <span>{galaxyPass.planLabel || "Superlingo Pass"} Aktif</span>
                   </div>
                   <p className="text-xl font-extrabold text-slate-900 tabular-nums">
                     {formatCountdown(galaxyPass.expiresAt, now)}
@@ -726,7 +726,7 @@ export default function App() {
                     Daftar Akun untuk Free Trial
                   </h3>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Buat dan verifikasi akun Galaxy terlebih dahulu untuk membuka 1x Free Trial belajar {activeLanguage.name}.
+                    Buat dan verifikasi akun Superlingo terlebih dahulu untuk membuka 1x Free Trial belajar {activeLanguage.name}.
                   </p>
                   <button
                     type="button"
@@ -742,7 +742,7 @@ export default function App() {
                     {effectiveIsTrialAvailable ? "1x Free Trial Available" : "Free Trial Completed"}
                   </p>
                   <h3 className="text-base font-extrabold text-slate-900">
-                    Galaxy Pass
+                    Superlingo Pass
                   </h3>
                   <p className="text-xs text-slate-600 leading-relaxed">
                     Unlimited {activeLanguage.name} native AI voice roleplay &amp; mistake coaching mulai{" "}

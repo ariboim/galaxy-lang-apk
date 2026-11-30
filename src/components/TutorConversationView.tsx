@@ -137,7 +137,7 @@ export function TutorConversationView({
       };
       setMessages([opener]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to reach Galaxy AI tutor.");
+      setError(err instanceof Error ? err.message : "Failed to reach Superlingo AI tutor.");
     } finally {
       setLoadingStart(false);
     }
@@ -291,8 +291,8 @@ export function TutorConversationView({
           <div className="w-12 h-12 rounded-2xl overflow-hidden bg-sky-100 border border-sky-200 shrink-0 flex items-center justify-center">
             {!avatarFailed ? (
               <img
-                src="/src/assets/images/galaxy_tutor_avatar_1795793819389.jpg"
-                alt="Galaxy Native AI Tutor"
+                src="/src/assets/images/superlingo_tutor_avatar.jpg"
+                alt="Superlingo Native AI Tutor"
                 referrerPolicy="no-referrer"
                 onError={() => setAvatarFailed(true)}
                 className="w-full h-full object-cover"
@@ -370,7 +370,7 @@ export function TutorConversationView({
               Daftar Akun untuk Free Trial AI Tutor
             </h3>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Pengguna wajib mendaftar dan memverifikasi akun terlebih dahulu sebelum memulai 1x Free Trial latihan bicara AI Tutor {language.name}.
+              Pengguna wajib mendaftar dan memverifikasi akun terlebih dahulu sebelum memulai 1x Free Trial latihan bicara AI Tutor {language.name} di Superlingo.
             </p>
           </div>
           <button
@@ -392,7 +392,7 @@ export function TutorConversationView({
             </h3>
             <p className="text-sm text-slate-600 leading-relaxed">
               Dapatkan akses penuh latihan bicara AI, koreksi natural, dan semua unit{" "}
-              {language.name} dengan paket berlangganan Galaxy Pass.
+              {language.name} dengan paket berlangganan Superlingo Pass.
             </p>
           </div>
           <button
@@ -400,7 +400,7 @@ export function TutorConversationView({
             onClick={onOpenPaywall}
             className="px-7 py-3.5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white font-bold text-sm border-b-4 border-sky-700 active:translate-y-0.5 transition-all cursor-pointer"
           >
-            Berlangganan Galaxy Pass · Mulai Rp 150.000
+            Berlangganan Superlingo Pass · Mulai Rp 150.000
           </button>
         </div>
       ) : (

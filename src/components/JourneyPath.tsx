@@ -81,14 +81,14 @@ export function JourneyPath({
             <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl bg-white border border-sky-100 p-1.5 overflow-hidden shrink-0 flex items-center justify-center shadow-xs">
               {!mascotFailed ? (
                 <img
-                  src="/assets/aistudio/logogalaxy_d6c403e6"
-                  alt="Galaxy — AI language tutor partner"
+                  src="/assets/aistudio/1796017701864_ec9fc373.jpg"
+                  alt="Superlingo — AI Language Tutor"
                   onError={() => setMascotFailed(true)}
                   className="w-full h-full object-contain select-none"
                 />
               ) : (
                 <div className="w-full h-full bg-sky-500 text-white flex items-center justify-center font-display font-extrabold text-2xl rounded-2xl">
-                  G
+                  S
                 </div>
               )}
             </div>
@@ -105,7 +105,7 @@ export function JourneyPath({
                 <span aria-hidden="true">·</span>
                 <span>
                   {hasActivePass
-                    ? "Galaxy Pass Active"
+                    ? "Superlingo Pass Active"
                     : requiresRegistration
                       ? "Daftar Akun untuk Free Trial"
                       : isTrialAvailable
@@ -294,7 +294,7 @@ export function JourneyPath({
                       >
                         {!chestFailed ? (
                           <img
-                            src="/src/assets/images/galaxy_reward_chest_1795793819548.jpg"
+                            src="/src/assets/images/superlingo_reward_chest.jpg"
                             alt="Milestone reward chest"
                             referrerPolicy="no-referrer"
                             onError={() => setChestFailed(true)}
