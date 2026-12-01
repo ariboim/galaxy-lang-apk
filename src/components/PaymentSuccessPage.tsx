@@ -18,6 +18,7 @@ import {
   type MayarVerificationErrorKind,
 } from "../services/userAccountService";
 import type { GalaxyPass, LanguageItem } from "../types";
+import { AppFooter } from "./AppFooter";
 import { clearPendingMayarCheckout, readPendingMayarCheckout } from "./CheckoutModal";
 
 interface PaymentSuccessPageProps {
@@ -350,8 +351,9 @@ export function PaymentSuccessPage({
       : null;
 
   return (
-    <div className="min-h-screen bg-[#F8FBFF] text-slate-900 flex flex-col items-center justify-center px-4 py-10">
-      <div className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-6">
+    <div className="min-h-screen bg-[#F8FBFF] text-slate-900 flex flex-col">
+      <div className="flex-1 flex items-center justify-center px-4 py-10">
+        <div className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-6">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <img
@@ -600,7 +602,9 @@ export function PaymentSuccessPage({
           <ShieldCheck className="w-4 h-4 shrink-0" />
           <span>Verifikasi pembayaran resmi terhubung ke Mayar &amp; Supabase Superlingo</span>
         </p>
+        </div>
       </div>
+      <AppFooter />
     </div>
   );
 }

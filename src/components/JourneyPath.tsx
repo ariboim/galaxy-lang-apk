@@ -4,6 +4,7 @@ import {
   BookOpen,
   CalendarClock,
   Check,
+  Crown,
   Languages,
   Lock,
   Mic,
@@ -107,15 +108,20 @@ export function JourneyPath({
                   {language.flag} {language.name} ({language.nativeName})
                 </button>
                 <span aria-hidden="true">·</span>
-                <span>
-                  {hasActivePass
-                    ? "Superlingo Pass Active"
-                    : requiresRegistration
+                {hasActivePass ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
+                    <Crown className="w-3 h-3 text-amber-500 fill-amber-400 shrink-0" />
+                    <span>PREMIUM</span>
+                  </span>
+                ) : (
+                  <span>
+                    {requiresRegistration
                       ? "Daftar Akun untuk Free Trial"
                       : isTrialAvailable
                         ? "1 Free Trial Ready"
                         : "Trial Completed"}
-                </span>
+                  </span>
+                )}
               </div>
 
               <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight text-balance">

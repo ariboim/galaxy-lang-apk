@@ -10,7 +10,6 @@ import {
   Loader2,
   LogOut,
   ShieldCheck,
-  Sparkles,
   Target,
   TrendingUp,
 } from "lucide-react";
@@ -37,8 +36,6 @@ interface PersonalDashboardProps {
   onSelectLanguage: (langCode: string) => void;
   onStartLearning: () => void;
   onOpenSubscription: () => void;
-  onRefreshPaymentStatus?: () => void;
-  checkingPaymentStatus?: boolean;
   onSignOut: () => Promise<void>;
 }
 
@@ -96,8 +93,6 @@ export function PersonalDashboard({
   onSelectLanguage,
   onStartLearning,
   onOpenSubscription,
-  onRefreshPaymentStatus,
-  checkingPaymentStatus = false,
   onSignOut,
 }: PersonalDashboardProps) {
   const [editingName, setEditingName] = useState(false);
@@ -122,10 +117,12 @@ export function PersonalDashboard({
     );
   }
 
+  const profileHasValidExpiry =
+    !profile.subscriptionExpiresAt || profile.subscriptionExpiresAt > Date.now();
   const effectiveTier: SubscriptionTier =
     hasActivePass && activePass
       ? deriveSubscriptionTier(activePass, activeLanguage.code)
-      : profile.subscriptionTier !== "Free"
+      : profile.subscriptionTier !== "Free" && profileHasValidExpiry
         ? "Premium"
         : "Free";
   const effectiveExpiresAt = Math.max(
@@ -298,10 +295,17 @@ export function PersonalDashboard({
                 <span className="text-sm font-extrabold">
                   Paket {tierMeta.label}
                 </span>
-                {isFreeTrialAvailable && (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-800">
-                    Free Trial Available
+                {effectiveTier !== "Free" ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-600 text-white">
+                    <Crown className="w-3 h-3 text-amber-300 fill-amber-300 shrink-0" />
+                    <span>PREMIUM</span>
                   </span>
+                ) : (
+                  isFreeTrialAvailable && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-800">
+                      Free Trial Available
+                    </span>
+                  )
                 )}
                 {expiryFormatted && (
                   <>
@@ -323,17 +327,6 @@ export function PersonalDashboard({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {effectiveTier === "Free" && onRefreshPaymentStatus && (
-              <button
-                type="button"
-                onClick={onRefreshPaymentStatus}
-                disabled={checkingPaymentStatus}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-white hover:bg-sky-50 text-sky-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
-              >
-                <Sparkles className={`w-3.5 h-3.5 ${checkingPaymentStatus ? "animate-spin" : ""}`} />
-                <span>{checkingPaymentStatus ? "Mengecek..." : "Cek Status Mayar"}</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={onOpenSubscription}

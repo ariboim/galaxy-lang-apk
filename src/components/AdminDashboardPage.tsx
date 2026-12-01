@@ -25,6 +25,7 @@ import {
   loginAdminSession,
 } from "../services/userAccountService";
 import type { AdminDurationDays, AdminManagedUser } from "../types";
+import { AppFooter } from "./AppFooter";
 
 interface AdminDashboardPageProps {
   onNavigateHome: () => void;
@@ -435,12 +436,13 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
             </form>
           </div>
         </main>
+        <AppFooter />
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
       {/* Top Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
@@ -522,7 +524,7 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
         </div>
       )}
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
         {/* Summary Header + KPIs */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div className="space-y-1">
@@ -908,6 +910,7 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
           )}
         </section>
       </main>
+      <AppFooter />
     </div>
   );
 }

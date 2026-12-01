@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import {
-  AlertCircle,
   CalendarClock,
   CheckCircle2,
   ChevronDown,
@@ -11,15 +10,15 @@ import {
   Flame,
   Globe,
   LayoutDashboard,
-  Loader2,
   Lock,
   MessageCircle,
-  RefreshCw,
+  ShieldCheck,
   Trophy,
   User as UserIcon,
   Zap,
 } from "lucide-react";
 import { AdminDashboardPage } from "./components/AdminDashboardPage";
+import { AppFooter } from "./components/AppFooter";
 import { AuthSection } from "./components/AuthSection";
 import { BasicFoundationModal } from "./components/BasicFoundationModal";
 import {
@@ -274,13 +273,10 @@ export default function App() {
   const [now, setNow] = useState(() => Date.now());
   const [logoFailed, setLogoFailed] = useState(false);
   const [mayarActivationNotice, setMayarActivationNotice] = useState<string | null>(null);
-  const [mayarVerifyStatusBanner, setMayarVerifyStatusBanner] = useState<{
-    kind: "checking" | "pending" | "error";
-    message: string;
-  } | null>(null);
-  const [manualVerifyInFlight, setManualVerifyInFlight] = useState(false);
   const autoVerifyInFlightRef = useRef(false);
   const lastAutoVerifyAtRef = useRef(0);
+  const lastBackendSyncAtRef = useRef(0);
+  const backendSyncInFlightRef = useRef(false);
 
   const latestStateRef = useRef({
     activeLanguage,
@@ -328,67 +324,134 @@ export default function App() {
           setUserProfile(ensuredProfile);
         }
 
-        // Sync registered/logged-in user to backend/Supabase so Admin Dashboard sees new registrations immediately
-        // and auto-applies Admin-activated Premium Active status/extensions.
-        void syncRegisteredUserToBackend(
-          user,
-          ensuredProfile?.fullName || user.displayName || undefined
-        ).then((synced) => {
-          const backendUser = synced.user;
-          if (
-            synced.ok &&
-            backendUser?.isPremiumActive &&
-            backendUser.expiresAtMs &&
-            backendUser.expiresAtMs > Date.now()
-          ) {
-            const currentPass = latestStateRef.current.galaxyPass;
+        const syncUserStatusFromBackend = async () => {
+          if (backendSyncInFlightRef.current) return;
+          backendSyncInFlightRef.current = true;
+          lastBackendSyncAtRef.current = Date.now();
+          try {
+            const synced = await syncRegisteredUserToBackend(
+              user,
+              ensuredProfile?.fullName || user.displayName || undefined
+            );
+            const backendUser = synced.user;
             if (
-              !currentPass ||
-              !currentPass.active ||
-              currentPass.expiresAt < backendUser.expiresAtMs
+              synced.ok &&
+              backendUser?.isPremiumActive &&
+              (backendUser.expiresAtMs === null || backendUser.expiresAtMs > Date.now())
             ) {
-              const activatedPass: GalaxyPass = {
-                active: true,
-                languageCode: latestStateRef.current.activeLanguage.code,
-                languageName: latestStateRef.current.activeLanguage.name,
-                activatedAt: Date.now(),
-                expiresAt: backendUser.expiresAtMs,
-                orderRef: `ADM-${backendUser.remainingDays || 30}D`,
-                paymentMethod: "Mayar / Admin",
-                customerEmail: backendUser.email,
-                planLabel: backendUser.planLabel || "Superlingo PREMIUM",
-                durationDays: backendUser.remainingDays || 30,
-              };
-              activatePass(activatedPass);
-              void syncSubscriptionToFirestore({
-                uid: user.uid,
-                pass: activatedPass,
-                activeLangCode: latestStateRef.current.activeLanguage.code,
-              })
-                .then(() => syncTrialUsedToFirestore(user.uid, true, true))
-                .catch((syncErr) => {
-                  console.error("Backend premium sync warning:", syncErr);
-                });
+              const resolvedExpiresAt =
+                backendUser.expiresAtMs ??
+                Date.now() + Math.max(1, backendUser.remainingDays || 30) * 24 * 60 * 60 * 1000;
+              const currentPass = latestStateRef.current.galaxyPass;
+              const wasAlreadyActive = Boolean(
+                currentPass && currentPass.active && currentPass.expiresAt > Date.now()
+              );
+              const needsUpdate =
+                !wasAlreadyActive ||
+                (currentPass?.expiresAt ?? 0) < resolvedExpiresAt;
+
+              if (needsUpdate) {
+                const activatedPass: GalaxyPass = {
+                  active: true,
+                  languageCode: latestStateRef.current.activeLanguage.code,
+                  languageName: latestStateRef.current.activeLanguage.name,
+                  activatedAt: Date.now(),
+                  expiresAt: resolvedExpiresAt,
+                  orderRef: `ADM-${backendUser.remainingDays || 30}D`,
+                  paymentMethod: "Mayar / Admin",
+                  customerEmail: backendUser.email,
+                  planLabel: backendUser.planLabel || "Superlingo PREMIUM",
+                  durationDays: backendUser.remainingDays || 30,
+                };
+                activatePass(activatedPass);
+                if (!wasAlreadyActive) {
+                  setMayarActivationNotice(
+                    `Status akun PREMIUM Anda sudah aktif (${activatedPass.planLabel})!`
+                  );
+                }
+                setUserProfile((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        subscriptionTier: "Premium",
+                        subscriptionPlanLabel: (
+                          activatedPass.planLabel || "Superlingo PREMIUM"
+                        ).slice(0, 80),
+                        subscriptionExpiresAt: Math.max(0, Math.round(resolvedExpiresAt)),
+                        accountStatus: "active_paid",
+                        subscriptionStatus: "active",
+                        paymentProvider: "mayar",
+                        paymentStatus: "paid",
+                        mayarOrderRef: activatedPass.orderRef,
+                        trialUsed: true,
+                      }
+                    : prev
+                );
+                void syncSubscriptionToFirestore({
+                  uid: user.uid,
+                  pass: activatedPass,
+                  activeLangCode: latestStateRef.current.activeLanguage.code,
+                })
+                  .then(() => syncTrialUsedToFirestore(user.uid, true, true))
+                  .catch((syncErr) => {
+                    console.error("Backend premium sync warning:", syncErr);
+                  });
+              }
             }
+          } finally {
+            backendSyncInFlightRef.current = false;
           }
-        });
+        };
+
+        void syncUserStatusFromBackend();
 
         const unsub = subscribeToUserAccount(
           user.uid,
           (profile) => {
-            setUserProfile(profile);
             if (profile) {
+              const currentPass = latestStateRef.current.galaxyPass;
+              const hasValidLocalPass = Boolean(
+                currentPass && currentPass.active && currentPass.expiresAt > Date.now()
+              );
+              const mergedProfile: UserProfileDoc =
+                hasValidLocalPass &&
+                currentPass &&
+                (profile.subscriptionTier === "Free" ||
+                  profile.paymentStatus !== "paid" ||
+                  (profile.subscriptionExpiresAt || 0) < currentPass.expiresAt)
+                  ? {
+                      ...profile,
+                      subscriptionTier: "Premium",
+                      subscriptionPlanLabel: (
+                        currentPass.planLabel || "Superlingo PREMIUM"
+                      ).slice(0, 80),
+                      subscriptionExpiresAt: Math.max(0, Math.round(currentPass.expiresAt)),
+                      accountStatus: "active_paid",
+                      subscriptionStatus: "active",
+                      paymentProvider: "mayar",
+                      paymentStatus: "paid",
+                      mayarOrderRef: (currentPass.orderRef || profile.mayarOrderRef || "").slice(
+                        0,
+                        100
+                      ),
+                      trialUsed: true,
+                    }
+                  : profile;
+
+              setUserProfile(mergedProfile);
               mergeCloudProgress({
-                trialUsed: typeof profile.trialUsed === "boolean" ? profile.trialUsed : undefined,
-                xp: typeof profile.xp === "number" ? profile.xp : undefined,
-                streak: typeof profile.streak === "number" ? profile.streak : undefined,
+                trialUsed:
+                  typeof mergedProfile.trialUsed === "boolean"
+                    ? mergedProfile.trialUsed
+                    : undefined,
+                xp: typeof mergedProfile.xp === "number" ? mergedProfile.xp : undefined,
+                streak: typeof mergedProfile.streak === "number" ? mergedProfile.streak : undefined,
               });
               if (
                 profile.paymentStatus === "paid" &&
                 typeof profile.subscriptionExpiresAt === "number" &&
                 profile.subscriptionExpiresAt > Date.now()
               ) {
-                const currentPass = latestStateRef.current.galaxyPass;
                 if (
                   !currentPass ||
                   !currentPass.active ||
@@ -407,6 +470,8 @@ export default function App() {
                   });
                 }
               }
+            } else {
+              setUserProfile(null);
             }
             setDashboardLoading(false);
           },
@@ -524,6 +589,13 @@ export default function App() {
       unsubFirestoreRef.current = fn;
     });
   };
+
+  const handleSignOut = useCallback(async () => {
+    clearPass();
+    clearPendingMayarCheckout();
+    setMayarActivationNotice(null);
+    await logoutUserAccount();
+  }, [clearPass]);
 
   const isVerifiedAuthenticated = Boolean(authUser);
   const isRegistered = isVerifiedAuthenticated;
@@ -791,7 +863,6 @@ export default function App() {
           undefined,
       };
       activatePass(normalizedPass);
-      setMayarVerifyStatusBanner(null);
       setMayarActivationNotice(
         `Status akun PREMIUM berhasil diaktifkan (${normalizedPass.planLabel || "Superlingo PREMIUM"} · ${normalizedPass.orderRef})!`
       );
@@ -887,13 +958,6 @@ export default function App() {
         "";
 
       if (!targetEmail && !txIdParam) {
-        if (options.manual) {
-          setMayarVerifyStatusBanner({
-            kind: "pending",
-            message:
-              "Masuk ke akun Anda atau buka halaman konfirmasi /payment-success untuk memasukkan email pembayaran Mayar.",
-          });
-        }
         return;
       }
 
@@ -902,18 +966,8 @@ export default function App() {
         return;
       }
 
-      const shouldSurfaceFeedback = Boolean(options.manual || isMayarReturn || pending);
       autoVerifyInFlightRef.current = true;
       lastAutoVerifyAtRef.current = nowMs;
-      if (options.manual) {
-        setManualVerifyInFlight(true);
-      }
-      if (shouldSurfaceFeedback) {
-        setMayarVerifyStatusBanner({
-          kind: "checking",
-          message: `Memverifikasi status pembayaran Mayar${targetEmail ? ` untuk ${targetEmail}` : ""}...`,
-        });
-      }
 
       const targetPlanId = planParam
         ? getMayarPlan(planParam).id
@@ -1008,33 +1062,14 @@ export default function App() {
           return;
         }
 
-        if (shouldSurfaceFeedback) {
-          setMayarVerifyStatusBanner({
-            kind: "pending",
-            message:
-              result.message ||
-              `Transaksi sukses untuk ${targetEmail || "akun ini"} belum tercatat di Mayar/Supabase. Jika baru saja menyelesaikan pembayaran, klik "Periksa & Aktifkan Paket".`,
-          });
-        } else {
-          setMayarVerifyStatusBanner(null);
-        }
       } catch (err) {
         const message =
           err instanceof Error
             ? err.message
             : "Gagal memeriksa status pembayaran Mayar ke server.";
         console.warn("[Mayar Verify] Verification failed:", message);
-        if (shouldSurfaceFeedback) {
-          setMayarVerifyStatusBanner({
-            kind: "error",
-            message,
-          });
-        }
       } finally {
         autoVerifyInFlightRef.current = false;
-        if (options.manual) {
-          setManualVerifyInFlight(false);
-        }
       }
     },
     [
@@ -1045,6 +1080,75 @@ export default function App() {
       hasActivePass,
     ]
   );
+
+  // Sync Admin-activated Premium / extensions whenever the user logs in, reloads, or returns to the tab
+  useEffect(() => {
+    if (!authUser || isPaymentSuccessRoute || isPaymentConfirmationRoute || isAdminRoute) {
+      return;
+    }
+
+    const syncOnFocus = () => {
+      if (document.visibilityState !== "visible") return;
+      const nowMs = Date.now();
+      if (backendSyncInFlightRef.current || nowMs - lastBackendSyncAtRef.current < 8000) {
+        return;
+      }
+      backendSyncInFlightRef.current = true;
+      lastBackendSyncAtRef.current = nowMs;
+      void syncRegisteredUserToBackend(
+        authUser,
+        userProfile?.fullName || authUser.displayName || undefined
+      )
+        .then((synced) => {
+          const backendUser = synced.user;
+          if (
+            synced.ok &&
+            backendUser?.isPremiumActive &&
+            (backendUser.expiresAtMs === null || backendUser.expiresAtMs > Date.now())
+          ) {
+            const resolvedExpiresAt =
+              backendUser.expiresAtMs ??
+              Date.now() + Math.max(1, backendUser.remainingDays || 30) * 24 * 60 * 60 * 1000;
+            const currentPass = latestStateRef.current.galaxyPass;
+            if (
+              !currentPass ||
+              !currentPass.active ||
+              currentPass.expiresAt < resolvedExpiresAt
+            ) {
+              handleActivatePass({
+                active: true,
+                languageCode: latestStateRef.current.activeLanguage.code,
+                languageName: latestStateRef.current.activeLanguage.name,
+                activatedAt: Date.now(),
+                expiresAt: resolvedExpiresAt,
+                orderRef: `ADM-${backendUser.remainingDays || 30}D`,
+                paymentMethod: "Mayar / Admin",
+                customerEmail: backendUser.email,
+                planLabel: backendUser.planLabel || "Superlingo PREMIUM",
+                durationDays: backendUser.remainingDays || 30,
+              });
+            }
+          }
+        })
+        .finally(() => {
+          backendSyncInFlightRef.current = false;
+        });
+    };
+
+    window.addEventListener("focus", syncOnFocus);
+    document.addEventListener("visibilitychange", syncOnFocus);
+    return () => {
+      window.removeEventListener("focus", syncOnFocus);
+      document.removeEventListener("visibilitychange", syncOnFocus);
+    };
+  }, [
+    authUser,
+    handleActivatePass,
+    isAdminRoute,
+    isPaymentConfirmationRoute,
+    isPaymentSuccessRoute,
+    userProfile?.fullName,
+  ]);
 
   // Auto-verify payment status on load, sign-in, reload, and tab focus
   useEffect(() => {
@@ -1133,7 +1237,7 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <div className="min-h-screen bg-[#F8FBFF] text-slate-900 pb-20 lg:pb-8">
+      <div className="min-h-screen bg-[#F8FBFF] text-slate-900 pb-20 lg:pb-6 flex flex-col">
         {/* Top Status Bar */}
         <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200">
           <div className="max-w-7xl mx-auto h-full px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-4">
@@ -1195,9 +1299,9 @@ export default function App() {
                 onClick={() =>
                   requiresRegistration ? setActiveTab("dashboard") : setCheckoutOpen(true)
                 }
-                className={`h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-2xl text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-all cursor-pointer ${
+                className={`h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-2xl text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-all cursor-pointer ${
                   hasActivePass
-                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
+                    ? "bg-emerald-600 text-white border border-emerald-700 hover:bg-emerald-700"
                     : requiresRegistration
                       ? "bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100"
                       : effectiveIsTrialAvailable
@@ -1207,8 +1311,8 @@ export default function App() {
               >
                 {hasActivePass ? (
                   <>
-                    <Crown className="w-3.5 h-3.5 shrink-0" />
-                    <span className="hidden md:inline">Superlingo PREMIUM</span>
+                    <Crown className="w-3.5 h-3.5 text-amber-300 fill-amber-300 shrink-0" />
+                    <span className="hidden md:inline">PREMIUM</span>
                     <span className="md:hidden">PREMIUM</span>
                   </>
                 ) : requiresRegistration ? (
@@ -1255,7 +1359,7 @@ export default function App() {
         </header>
 
         {/* Main 3-Column Desktop / Responsive Layout */}
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 pt-3 sm:pt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 pt-3 sm:pt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Navigation Rail (Desktop) */}
           <aside className="hidden lg:flex lg:col-span-3 flex-col gap-2 sticky top-22">
             <nav className="bg-white rounded-3xl border border-slate-200 p-3 space-y-1">
@@ -1284,9 +1388,16 @@ export default function App() {
             <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
               {hasActivePass && galaxyPass ? (
                 <>
-                  <div className="flex items-center gap-2 text-emerald-700 text-xs font-extrabold">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>{galaxyPass.planLabel || "Superlingo Pass"} Aktif</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[11px] font-extrabold">
+                      <Crown className="w-3 h-3 text-amber-300 fill-amber-300 shrink-0" />
+                      <span>PREMIUM</span>
+                    </span>
+                    <span className="text-[11px] font-bold text-emerald-700">Aktif</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-emerald-800 text-xs font-bold">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{galaxyPass.planLabel || "Superlingo PREMIUM"}</span>
                   </div>
                   <p className="text-xl font-extrabold text-slate-900 tabular-nums">
                     {formatCountdown(galaxyPass.expiresAt, now)}
@@ -1378,6 +1489,15 @@ export default function App() {
             </div>
 
             <PWAInstallButton variant="sidebar" />
+
+            <button
+              type="button"
+              onClick={() => openSpecialRoute("admin")}
+              className="w-full py-2.5 px-4 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-600 hover:text-slate-900 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0" />
+              <span>Login Admin</span>
+            </button>
           </aside>
 
           {/* Center Interactive Stage */}
@@ -1409,65 +1529,6 @@ export default function App() {
                 >
                   Tutup
                 </button>
-              </div>
-            )}
-
-            {mayarVerifyStatusBanner && !hasActivePass && (
-              <div
-                className={`rounded-2xl border p-4 text-xs sm:text-sm space-y-2.5 ${
-                  mayarVerifyStatusBanner.kind === "error"
-                    ? "border-rose-200 bg-rose-50 text-rose-900"
-                    : mayarVerifyStatusBanner.kind === "checking"
-                      ? "border-sky-200 bg-sky-50 text-sky-900"
-                      : "border-amber-200 bg-amber-50 text-amber-900"
-                }`}
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    {mayarVerifyStatusBanner.kind === "checking" ? (
-                      <Loader2 className="w-4 h-4 animate-spin shrink-0 mt-0.5 text-sky-600" />
-                    ) : (
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    )}
-                    <p className="font-semibold leading-relaxed">
-                      {mayarVerifyStatusBanner.message}
-                    </p>
-                  </div>
-                  {mayarVerifyStatusBanner.kind !== "checking" && (
-                    <button
-                      type="button"
-                      onClick={() => setMayarVerifyStatusBanner(null)}
-                      className="text-xs font-bold underline shrink-0 cursor-pointer"
-                    >
-                      Tutup
-                    </button>
-                  )}
-                </div>
-                {mayarVerifyStatusBanner.kind !== "checking" && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={manualVerifyInFlight}
-                      onClick={() => void verifyPaymentForCurrentSession({ manual: true })}
-                      className="h-9 px-3.5 rounded-xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 ${manualVerifyInFlight ? "animate-spin" : ""}`}
-                      />
-                      <span>Periksa &amp; Aktifkan Paket</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsPaymentSuccessRoute(true);
-                        window.history.pushState({}, "", "/payment-success");
-                      }}
-                      className="h-9 px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold cursor-pointer"
-                    >
-                      Cek dengan Email Lain
-                    </button>
-                  </div>
-                )}
               </div>
             )}
 
@@ -1556,11 +1617,7 @@ export default function App() {
                     onSelectLanguage={handleSelectLanguageFromDashboard}
                     onStartLearning={() => setActiveTab("journey")}
                     onOpenSubscription={() => setCheckoutOpen(true)}
-                    onRefreshPaymentStatus={() =>
-                      void verifyPaymentForCurrentSession({ manual: true })
-                    }
-                    checkingPaymentStatus={manualVerifyInFlight}
-                    onSignOut={logoutUserAccount}
+                    onSignOut={handleSignOut}
                   />
                 ) : hasActivePass && galaxyPass ? (
                   <div className="space-y-5">
@@ -1616,23 +1673,32 @@ export default function App() {
                       checkingRedirect={checkingRedirectAuth}
                       onAuthSuccess={() => setActiveTab("dashboard")}
                     />
-                    <div className="rounded-2xl border border-sky-200 bg-sky-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <p className="text-xs text-sky-900 leading-relaxed">
-                        Sudah menyelesaikan pembayaran via Mayar? Pulihkan status paket aktif langsung dengan email pembayaran Anda.
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <p className="text-xs text-emerald-950 leading-relaxed">
+                        Sudah menyelesaikan pembayaran via Mayar? Konfirmasikan ke Admin melalui WhatsApp agar paket Premium segera diaktifkan.
                       </p>
                       <button
                         type="button"
-                        onClick={() => {
-                          setIsPaymentSuccessRoute(true);
-                          window.history.pushState({}, "", "/payment-success");
-                        }}
-                        className="h-9 px-3.5 rounded-xl bg-white border border-sky-200 text-sky-700 hover:bg-sky-100 text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+                        onClick={() => openSpecialRoute("konfirmasi-pembayaran")}
+                        className="h-9 px-3.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold whitespace-nowrap cursor-pointer shrink-0 inline-flex items-center gap-1.5"
                       >
-                        Cek Pembayaran Mayar
+                        <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>Konfirmasi Pembayaran</span>
                       </button>
                     </div>
                   </div>
                 )}
+
+                <div className="pt-2 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => openSpecialRoute("admin")}
+                    className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0" />
+                    <span>Login Admin</span>
+                  </button>
+                </div>
               </ErrorBoundary>
             )}
           </main>
@@ -1648,6 +1714,8 @@ export default function App() {
             />
           </aside>
         </div>
+
+        <AppFooter />
 
         {/* Mobile Bottom Tab Bar (Thumb Zone) */}
         <nav

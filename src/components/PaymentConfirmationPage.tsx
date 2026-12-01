@@ -14,6 +14,7 @@ import {
 import { getMayarPlan } from "../../shared/mayar";
 import { verifyMayarPaymentWithServer } from "../services/userAccountService";
 import type { GalaxyPass, LanguageItem } from "../types";
+import { AppFooter } from "./AppFooter";
 import { clearPendingMayarCheckout, readPendingMayarCheckout } from "./CheckoutModal";
 
 interface PaymentConfirmationPageProps {
@@ -406,6 +407,7 @@ export function PaymentConfirmationPage({
           </div>
         </div>
       </main>
+      <AppFooter />
     </div>
   );
 }

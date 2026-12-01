@@ -467,10 +467,31 @@ export async function syncRegisteredUserAccount(params: {
   const nowIso = new Date(nowMs).toISOString();
 
   const existingMemory = fallbackAdminUsersMap.get(cleanEmail);
+  const existingStillActive = Boolean(
+    existingMemory?.isPremiumActive &&
+      (!existingMemory.expiresAtMs || existingMemory.expiresAtMs > nowMs)
+  );
+  const existingExpired = Boolean(
+    existingMemory?.isPremiumActive &&
+      existingMemory.expiresAtMs &&
+      existingMemory.expiresAtMs <= nowMs
+  );
   const defaultMemoryUser: AdminManagedUser = existingMemory
     ? {
         ...existingMemory,
         name: existingMemory.name || cleanName,
+        status: existingStillActive
+          ? "Premium Active"
+          : existingExpired
+            ? "Expired"
+            : existingMemory.status,
+        isPremiumActive: existingStillActive,
+        remainingDays:
+          existingStillActive && existingMemory.expiresAtMs
+            ? Math.max(1, Math.ceil((existingMemory.expiresAtMs - nowMs) / DAY_MS))
+            : existingStillActive
+              ? Math.max(1, existingMemory.remainingDays || 30)
+              : 0,
         updatedAt: existingMemory.updatedAt || nowIso,
       }
     : {
@@ -517,12 +538,16 @@ export async function syncRegisteredUserAccount(params: {
       const rows = (await lookupRes.json().catch(() => [])) as Array<Record<string, unknown>>;
       if (Array.isArray(rows) && rows.length > 0) {
         const normalized = normalizeSupabaseRow(rows[0], sb.emailCol, nowMs) || defaultMemoryUser;
-        fallbackAdminUsersMap.set(cleanEmail, normalized);
+        const mergedUser =
+          !normalized.isPremiumActive && defaultMemoryUser.isPremiumActive
+            ? defaultMemoryUser
+            : normalized;
+        fallbackAdminUsersMap.set(cleanEmail, mergedUser);
         return {
           ok: true,
           action: "existing",
           storageMode: "supabase",
-          user: normalized,
+          user: mergedUser,
         };
       }
     }

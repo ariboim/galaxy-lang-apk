@@ -1,13 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Calendar,
   CheckCircle2,
   Clock,
   ExternalLink,
-  Loader2,
   Lock,
   MessageCircle,
-  RefreshCw,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -18,10 +16,7 @@ import {
   MAYAR_SUBSCRIPTION_PLANS,
   MAYAR_TEST_PLAN,
 } from "../../shared/mayar";
-import {
-  markMayarCheckoutPending,
-  verifyMayarPaymentWithServer,
-} from "../services/userAccountService";
+import { markMayarCheckoutPending } from "../services/userAccountService";
 import type { GalaxyPass, LanguageItem, SubscriptionPlanId } from "../types";
 
 export { MAYAR_PAYMENT_LINKS, MAYAR_SUBSCRIPTION_PLANS as SUBSCRIPTION_PLANS };
@@ -124,13 +119,7 @@ export function CheckoutModal({
   const [pendingCheckout, setPendingCheckout] = useState<PendingMayarCheckout | null>(() =>
     readPendingMayarCheckout()
   );
-  const [checkingStatus, setCheckingStatus] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [activationNotice, setActivationNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const checkInFlightRef = useRef(false);
-  const lastCheckAtRef = useRef(0);
 
   useEffect(() => {
     if (isOpen) {
@@ -143,10 +132,6 @@ export function CheckoutModal({
         setPendingCheckout(null);
         setSelectedPlanId(testModeNow ? MAYAR_TEST_PLAN.id : "30_days");
       }
-      setError(null);
-      if (!hasActivePass) {
-        setActivationNotice(null);
-      }
     }
   }, [hasActivePass, isOpen]);
 
@@ -155,136 +140,6 @@ export function CheckoutModal({
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [isOpen, hasActivePass]);
-
-  const checkPaymentNow = useCallback(
-    async (silent = false) => {
-      if ((!isAuthenticated && !pendingCheckout?.email) || !pendingCheckout || hasActivePass) return;
-      if (checkInFlightRef.current) return;
-
-      const nowMs = Date.now();
-      if (silent && nowMs - lastCheckAtRef.current < 3000) {
-        return;
-      }
-
-      checkInFlightRef.current = true;
-      lastCheckAtRef.current = nowMs;
-
-      if (!silent) {
-        setCheckingStatus(true);
-        setError(null);
-      }
-
-      let txIdFromUrl: string | undefined;
-      let refFromUrl: string | undefined;
-      if (typeof window !== "undefined") {
-        try {
-          const urlParams = new URLSearchParams(window.location.search);
-          txIdFromUrl =
-            urlParams.get("transaction_id") ||
-            urlParams.get("tx_id") ||
-            urlParams.get("id") ||
-            undefined;
-          refFromUrl =
-            urlParams.get("ref") ||
-            urlParams.get("order_ref") ||
-            undefined;
-        } catch {
-          // ignore URL parsing errors
-        }
-      }
-
-      try {
-        const result = await verifyMayarPaymentWithServer({
-          planId: pendingCheckout.planId,
-          languageCode: pendingCheckout.languageCode || language.code,
-          languageName: pendingCheckout.languageName || language.name,
-          orderRef: refFromUrl || pendingCheckout.orderRef,
-          startedAt: pendingCheckout.startedAt,
-          transactionId: txIdFromUrl,
-          email: userEmail || pendingCheckout.email,
-        });
-
-        if (result.status === "paid") {
-          const plan = getMayarPlan(result.planId || pendingCheckout.planId);
-          clearPendingMayarCheckout();
-          setPendingCheckout(null);
-          setStatusMessage(null);
-          setError(null);
-          setActivationNotice(
-            `Pembayaran ${plan.label} (${plan.priceLabel}) berhasil terkonfirmasi! Akses penuh Anda kini aktif.`
-          );
-          onActivatePass(
-            {
-              active: true,
-              languageCode: result.languageCode || pendingCheckout.languageCode || language.code,
-              languageName: result.languageName || pendingCheckout.languageName || language.name,
-              activatedAt: result.activatedAt || Date.now(),
-              expiresAt:
-                result.expiresAt ||
-                Date.now() + plan.durationDays * 24 * 60 * 60 * 1000,
-              orderRef: result.orderRef || refFromUrl || pendingCheckout.orderRef,
-              paymentMethod: "Mayar",
-              customerEmail:
-                (result.customerEmail || userEmail || pendingCheckout.email || "")
-                  .trim()
-                  .toLowerCase() || undefined,
-              planId: plan.id,
-              planLabel: result.plan || plan.label,
-              durationDays: result.durationDays || plan.durationDays,
-              priceIdr: result.priceIdr || plan.priceIdr,
-            },
-            {
-              mayarTransactionId: result.mayarTransactionId,
-              mayarCustomerId: result.mayarCustomerId,
-            }
-          );
-          return;
-        }
-
-        if (!silent && result.message) {
-          setStatusMessage(result.message);
-        }
-      } catch (err) {
-        if (!silent) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Tidak dapat memeriksa status pembayaran Mayar."
-          );
-        }
-      } finally {
-        checkInFlightRef.current = false;
-        if (!silent) {
-          setCheckingStatus(false);
-        }
-      }
-    },
-    [hasActivePass, isAuthenticated, language.code, language.name, onActivatePass, pendingCheckout]
-  );
-
-  // Automatic verification polling & instant tab-focus recheck when returning from Mayar
-  useEffect(() => {
-    if (!isOpen || (!isAuthenticated && !pendingCheckout?.email) || !pendingCheckout || hasActivePass) return;
-
-    void checkPaymentNow(true);
-    const intervalId = window.setInterval(() => {
-      void checkPaymentNow(true);
-    }, 4500);
-
-    const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === "visible") {
-        void checkPaymentNow(true);
-      }
-    };
-
-    window.addEventListener("focus", handleVisibilityOrFocus);
-    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
-    return () => {
-      window.clearInterval(intervalId);
-      window.removeEventListener("focus", handleVisibilityOrFocus);
-      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
-    };
-  }, [checkPaymentNow, hasActivePass, isAuthenticated, isOpen, pendingCheckout]);
 
   if (!isOpen) return null;
 
@@ -322,10 +177,6 @@ export function CheckoutModal({
       // ignore storage errors
     }
     setPendingCheckout(record);
-    setError(null);
-    setStatusMessage(
-      `Menunggu konfirmasi otomatis dari Mayar untuk ${userEmail || "akun Anda"}...`
-    );
     void markMayarCheckoutPending({ uid: userUid, orderRef }).catch((err) => {
       console.error("Mayar pending status sync warning:", err);
     });
@@ -334,8 +185,6 @@ export function CheckoutModal({
   const handleCancelPending = () => {
     clearPendingMayarCheckout();
     setPendingCheckout(null);
-    setStatusMessage(null);
-    setError(null);
   };
 
   return (
@@ -356,7 +205,7 @@ export function CheckoutModal({
                 {hasActivePass ? "Superlingo Pass Aktif" : "Pilih Paket Berlangganan"}
               </h2>
               <p className="text-sm text-slate-500">
-                {language.flag} {language.name} · Aktivasi otomatis via Mayar
+                {language.flag} {language.name} · Pembayaran via Mayar
               </p>
             </div>
           </div>
@@ -372,12 +221,6 @@ export function CheckoutModal({
 
         {hasActivePass && activePass ? (
           <div className="py-5 space-y-5">
-            {activationNotice && (
-              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 flex items-start gap-2.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                <span>{activationNotice}</span>
-              </div>
-            )}
             <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-center space-y-2">
               <p className="text-xs font-semibold text-emerald-700">
                 {activePass.planLabel || "Superlingo Pass"} · Ref {activePass.orderRef}
@@ -528,16 +371,10 @@ export function CheckoutModal({
               </div>
             </div>
 
-            {error && (
-              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700">
-                {error}
-              </div>
-            )}
-
             {!isAuthenticated ? (
               <div className="space-y-2.5">
                 <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
-                  Masuk atau daftar akun terlebih dahulu agar pembayaran Mayar otomatis terhubung dan langsung mengaktifkan paket di akun Anda tanpa konfirmasi admin.
+                  Masuk atau daftar akun terlebih dahulu sebelum melakukan pembayaran via Mayar agar aktivasi Premium dapat dihubungkan ke email akun Anda.
                 </div>
                 <button
                   type="button"
@@ -549,32 +386,30 @@ export function CheckoutModal({
               </div>
             ) : pendingCheckout ? (
               <div className="p-4 rounded-2xl bg-sky-50 border border-sky-200 space-y-3">
-                <div className="flex items-start gap-3">
-                  <Loader2 className="w-5 h-5 text-sky-600 animate-spin shrink-0 mt-0.5" />
-                  <div className="space-y-1 min-w-0">
-                    <p className="text-sm font-extrabold text-slate-900">
-                      Menunggu Verifikasi Otomatis Mayar
-                    </p>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      {statusMessage ||
-                        `Selesaikan pembayaran pada halaman Mayar menggunakan email ${userEmail}. Paket akan aktif otomatis tanpa perlu konfirmasi admin.`}
-                    </p>
-                    <p className="text-[11px] font-semibold text-sky-700">
-                      Ref: {pendingCheckout.orderRef} · {getMayarPlan(pendingCheckout.planId).label}
-                    </p>
-                  </div>
+                <div className="space-y-1 min-w-0">
+                  <p className="text-sm font-extrabold text-slate-900">
+                    Selesaikan &amp; Konfirmasi Pembayaran
+                  </p>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Setelah menyelesaikan pembayaran di Mayar menggunakan email{" "}
+                    <span className="font-semibold text-slate-800">{userEmail}</span>, silakan konfirmasi kepada Admin melalui WhatsApp agar paket Premium segera diaktifkan.
+                  </p>
+                  <p className="text-[11px] font-semibold text-sky-700">
+                    Ref: {pendingCheckout.orderRef} · {getMayarPlan(pendingCheckout.planId).label}
+                  </p>
                 </div>
 
                 <div className="flex flex-col sm:flex-row gap-2">
-                  <button
-                    type="button"
-                    disabled={checkingStatus}
-                    onClick={() => void checkPaymentNow(false)}
-                    className="flex-1 h-10 px-3 rounded-xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${checkingStatus ? "animate-spin" : ""}`} />
-                    <span>{checkingStatus ? "Memeriksa..." : "Periksa Status Pembayaran"}</span>
-                  </button>
+                  {onOpenPaymentConfirmation && (
+                    <button
+                      type="button"
+                      onClick={onOpenPaymentConfirmation}
+                      className="flex-1 h-10 px-3 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>Konfirmasi ke Admin via WhatsApp</span>
+                    </button>
+                  )}
 
                   <a
                     href={buildMayarCheckoutUrl(pendingCheckout.planId, {
@@ -590,7 +425,7 @@ export function CheckoutModal({
                   </a>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="pt-1">
                   <button
                     type="button"
                     onClick={handleCancelPending}
@@ -598,17 +433,6 @@ export function CheckoutModal({
                   >
                     Ganti durasi paket / batalkan
                   </button>
-
-                  {onOpenPaymentConfirmation && (
-                    <button
-                      type="button"
-                      onClick={onOpenPaymentConfirmation}
-                      className="text-xs font-bold text-emerald-700 hover:text-emerald-900 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                      <span>Konfirmasi via WhatsApp Admin</span>
-                    </button>
-                  )}
                 </div>
               </div>
             ) : (
