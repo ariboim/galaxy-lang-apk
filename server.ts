@@ -9,11 +9,12 @@ import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import firebaseConfig from "./firebase-applet-config.json" with { type: "json" };
 import {
+  activateVerifiedPaymentInSupabase,
   constantTimeEqual,
   getMayarPlan,
   inspectMayarWebhookEvent,
   recordMayarWebhookPayload,
-  sendFonnteWhatsAppConfirmation,
+  resolveSupabaseApiKey,
   updateSupabaseUserStatusOnPurchase,
   verifyMayarPaymentFast,
   type MayarPlanId,
@@ -1110,27 +1111,19 @@ Include:
     const shouldActivatePurchase = isVerifiedTransaction && inspection.isPurchaseSuccess;
 
     if (shouldActivatePurchase) {
-      void Promise.allSettled([
-        updateSupabaseUserStatusOnPurchase({
-          env: {
-            SUPABASE_URL: process.env.SUPABASE_URL,
-            SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
-            SUPABASE_USERS_TABLE: process.env.SUPABASE_USERS_TABLE,
-            SUPABASE_EMAIL_COLUMN: process.env.SUPABASE_EMAIL_COLUMN,
-            SUPABASE_ACTIVE_STATUS: process.env.SUPABASE_ACTIVE_STATUS,
-          },
-          inspection,
-          recordedPayment: recorded,
-        }),
-        sendFonnteWhatsAppConfirmation({
-          env: {
-            FONNTE_TOKEN: process.env.FONNTE_TOKEN,
-          },
-          inspection,
-          recordedPayment: recorded,
-        }),
-      ]).catch((err) => {
-        console.error("[Mayar Webhook] Background automation error:", err);
+      void updateSupabaseUserStatusOnPurchase({
+        env: {
+          SUPABASE_URL: process.env.SUPABASE_URL,
+          SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+          SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+          SUPABASE_USERS_TABLE: process.env.SUPABASE_USERS_TABLE,
+          SUPABASE_EMAIL_COLUMN: process.env.SUPABASE_EMAIL_COLUMN,
+          SUPABASE_ACTIVE_STATUS: process.env.SUPABASE_ACTIVE_STATUS,
+        },
+        inspection,
+        recordedPayment: recorded,
+      }).catch((err) => {
+        console.error("[Mayar Webhook] Supabase activation error:", err);
       });
     }
 
@@ -1147,17 +1140,43 @@ Include:
     });
   });
 
-  app.get("/api/mayar/verify-payment", (_req, res) => {
-    res.status(200).json({
-      ok: true,
-      status: "ready",
-      message: "Mayar verify-payment endpoint is active. Gunakan POST untuk verifikasi transaksi.",
-      path: "/api/mayar/verify-payment",
-    });
-  });
-
-  app.post("/api/mayar/verify-payment", async (req, res) => {
+  app.all("/api/mayar/verify-payment", async (req, res) => {
     try {
+      const method = req.method.toUpperCase();
+      if (method === "HEAD") {
+        res.status(200).end();
+        return;
+      }
+      if (method !== "GET" && method !== "POST") {
+        res.setHeader("Allow", "GET, POST, HEAD, OPTIONS");
+        res.status(405).json({
+          ok: false,
+          status: "error",
+          error: `Method ${method} tidak diizinkan. Gunakan POST atau GET.`,
+        });
+        return;
+      }
+
+      if (method === "GET") {
+        const qEmail = typeof req.query.email === "string" ? req.query.email : "";
+        const qTxId =
+          (typeof req.query.transactionId === "string" && req.query.transactionId) ||
+          (typeof req.query.transaction_id === "string" && req.query.transaction_id) ||
+          (typeof req.query.tx_id === "string" && req.query.tx_id) ||
+          (typeof req.query.id === "string" && req.query.id) ||
+          "";
+        if (!qEmail.trim() && !qTxId.trim()) {
+          res.status(200).json({
+            ok: true,
+            status: "ready",
+            message:
+              "Mayar verify-payment endpoint is active. Gunakan POST JSON atau GET ?email=... untuk verifikasi transaksi.",
+            path: "/api/mayar/verify-payment",
+          });
+          return;
+        }
+      }
+
       const authHeader =
         typeof req.headers.authorization === "string" ? req.headers.authorization : "";
       const idToken = authHeader.toLowerCase().startsWith("bearer ")
@@ -1175,6 +1194,9 @@ Include:
         }
       }
 
+      const sourceData =
+        method === "GET" ? (req.query as Record<string, unknown>) : ((req.body ?? {}) as Record<string, unknown>);
+
       const {
         languageCode,
         languageName,
@@ -1183,14 +1205,19 @@ Include:
         transactionId,
         orderRef,
         email,
-      } = req.body ?? {};
+      } = sourceData;
 
+      const rawEmail =
+        typeof email === "string"
+          ? email
+          : typeof sourceData.customer_email === "string"
+            ? sourceData.customer_email
+            : "";
       const bodyEmail =
-        typeof email === "string" &&
-        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim().toLowerCase())
-          ? email.trim().toLowerCase().slice(0, 160)
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail.trim().toLowerCase())
+          ? rawEmail.trim().toLowerCase().slice(0, 160)
           : "";
-      const targetEmail = verifiedAuthEmail || bodyEmail;
+      const targetEmail = bodyEmail || verifiedAuthEmail;
 
       const safeLangCode =
         typeof languageCode === "string" && languageCode.trim()
@@ -1200,20 +1227,40 @@ Include:
         typeof languageName === "string" && languageName.trim()
           ? languageName.trim().slice(0, 60)
           : "Spanish";
-      const requestedPlanId =
-        typeof planId === "string" && planId.trim()
-          ? (getMayarPlan(planId.trim()).id as MayarPlanId)
-          : undefined;
+      const rawPlanVal =
+        typeof planId === "string"
+          ? planId
+          : typeof sourceData.plan === "string"
+            ? sourceData.plan
+            : "";
+      const requestedPlanId = rawPlanVal.trim()
+        ? (getMayarPlan(rawPlanVal.trim()).id as MayarPlanId)
+        : undefined;
+      const numericStartedAt = Number(startedAt);
       const safeStartedAt =
-        typeof startedAt === "number" && Number.isFinite(startedAt) ? startedAt : undefined;
-      const safeTxId =
-        typeof transactionId === "string" && transactionId.trim()
-          ? transactionId.trim().slice(0, 128)
-          : undefined;
-      const safeOrderRef =
-        typeof orderRef === "string" && orderRef.trim()
-          ? orderRef.trim().slice(0, 100)
-          : `SLG-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+        Number.isFinite(numericStartedAt) && numericStartedAt > 0 ? numericStartedAt : undefined;
+      const rawTxVal =
+        typeof transactionId === "string"
+          ? transactionId
+          : typeof sourceData.transaction_id === "string"
+            ? sourceData.transaction_id
+            : typeof sourceData.tx_id === "string"
+              ? sourceData.tx_id
+              : typeof sourceData.id === "string"
+                ? sourceData.id
+                : "";
+      const safeTxId = rawTxVal.trim() ? rawTxVal.trim().slice(0, 128) : undefined;
+      const rawOrderRefVal =
+        typeof orderRef === "string"
+          ? orderRef
+          : typeof sourceData.order_ref === "string"
+            ? sourceData.order_ref
+            : typeof sourceData.ref === "string"
+              ? sourceData.ref
+              : "";
+      const safeOrderRef = rawOrderRefVal.trim()
+        ? rawOrderRefVal.trim().slice(0, 100)
+        : `SLG-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 
       if (!targetEmail && !safeTxId) {
         res.json({
@@ -1226,16 +1273,21 @@ Include:
         return;
       }
 
+      const supabaseEnv = {
+        SUPABASE_URL: process.env.SUPABASE_URL,
+        SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+        SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+        SUPABASE_USERS_TABLE: process.env.SUPABASE_USERS_TABLE,
+        SUPABASE_EMAIL_COLUMN: process.env.SUPABASE_EMAIL_COLUMN,
+        SUPABASE_ACTIVE_STATUS: process.env.SUPABASE_ACTIVE_STATUS,
+      };
       const apiKey = (process.env.MAYAR_API_KEY || process.env.MAYAR_KEY || "").trim();
+      const hasSupabaseKey = Boolean(
+        process.env.SUPABASE_URL && resolveSupabaseApiKey(supabaseEnv)
+      );
       const verifiedPayment = await verifyMayarPaymentFast({
         apiKey,
-        env: {
-          SUPABASE_URL: process.env.SUPABASE_URL,
-          SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
-          SUPABASE_USERS_TABLE: process.env.SUPABASE_USERS_TABLE,
-          SUPABASE_EMAIL_COLUMN: process.env.SUPABASE_EMAIL_COLUMN,
-          SUPABASE_ACTIVE_STATUS: process.env.SUPABASE_ACTIVE_STATUS,
-        },
+        env: supabaseEnv,
         email: targetEmail || undefined,
         planId: requestedPlanId,
         startedAt: safeStartedAt,
@@ -1249,15 +1301,23 @@ Include:
           status: "pending",
           needsEmail: false,
           apiConfigured: Boolean(apiKey),
-          supabaseConfigured: Boolean(
-            process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
-          ),
+          supabaseConfigured: hasSupabaseKey,
           message:
-            apiKey || (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY)
-              ? "Pembayaran belum tercatat lunas di Mayar. Jika baru saja membayar, tunggu beberapa detik lalu coba periksa lagi."
-              : "Menunggu konfirmasi otomatis dari Mayar (webhook / API key Mayar). Pastikan pembayaran selesai menggunakan email yang sama.",
+            apiKey || hasSupabaseKey
+              ? "Pembayaran belum tercatat lunas untuk email tersebut. Jika baru saja membayar, tunggu beberapa detik lalu coba periksa lagi."
+              : "Konfigurasi MAYAR_API_KEY atau SUPABASE_URL & SUPABASE_SERVICE_ROLE_KEY belum aktif di server.",
         });
         return;
+      }
+
+      let supabaseSynced = verifiedPayment.source === "supabase_db";
+      if (!supabaseSynced && hasSupabaseKey) {
+        const syncRes = await activateVerifiedPaymentInSupabase({
+          env: supabaseEnv,
+          verifiedPayment,
+          fallbackEmail: targetEmail,
+        });
+        supabaseSynced = syncRes.ok;
       }
 
       const activatedPlan = getMayarPlan(verifiedPayment.planId);
@@ -1270,6 +1330,7 @@ Include:
         ok: true,
         status: "paid",
         verifiedVia: verifiedPayment.source,
+        supabaseSynced,
         customerEmail: verifiedPayment.customerEmail || targetEmail,
         customerName: verifiedPayment.customerName || "",
         planId: activatedPlan.id,

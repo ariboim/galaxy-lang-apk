@@ -531,6 +531,7 @@ export async function markMayarCheckoutPending(params: {
 export interface MayarVerificationResponse {
   status: "paid" | "pending";
   verifiedVia?: string;
+  supabaseSynced?: boolean;
   needsEmail?: boolean;
   apiConfigured?: boolean;
   supabaseConfigured?: boolean;
@@ -587,30 +588,52 @@ export async function verifyMayarPaymentWithServer(params: {
   const timeoutMs = Math.max(3000, Math.min(12000, params.timeoutMs ?? 8000));
   const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
 
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+  const baseHeaders: Record<string, string> = {
     Accept: "application/json",
   };
   if (idToken) {
-    headers.Authorization = `Bearer ${idToken}`;
+    baseHeaders.Authorization = `Bearer ${idToken}`;
   }
+
+  const payload = {
+    planId: params.planId,
+    languageCode: params.languageCode,
+    languageName: params.languageName,
+    orderRef: params.orderRef,
+    startedAt: params.startedAt,
+    transactionId: cleanTxId || undefined,
+    email: cleanEmail || undefined,
+  };
 
   let res: Response;
   try {
     res = await fetch(endpoint, {
       method: "POST",
-      headers,
-      body: JSON.stringify({
-        planId: params.planId,
-        languageCode: params.languageCode,
-        languageName: params.languageName,
-        orderRef: params.orderRef,
-        startedAt: params.startedAt,
-        transactionId: cleanTxId || undefined,
-        email: cleanEmail || undefined,
-      }),
+      headers: {
+        ...baseHeaders,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
       signal: controller.signal,
     });
+
+    if (res.status === 405) {
+      const getUrl = new URL(endpoint);
+      if (cleanEmail) getUrl.searchParams.set("email", cleanEmail);
+      if (cleanTxId) getUrl.searchParams.set("transactionId", cleanTxId);
+      if (params.planId) getUrl.searchParams.set("planId", params.planId);
+      if (params.orderRef) getUrl.searchParams.set("orderRef", params.orderRef);
+      if (params.languageCode) getUrl.searchParams.set("languageCode", params.languageCode);
+      if (params.languageName) getUrl.searchParams.set("languageName", params.languageName);
+      if (params.startedAt) getUrl.searchParams.set("startedAt", String(params.startedAt));
+
+      const getRes = await fetch(getUrl.toString(), {
+        method: "GET",
+        headers: baseHeaders,
+        signal: controller.signal,
+      });
+      res = getRes;
+    }
   } catch (networkErr) {
     if (networkErr instanceof DOMException && networkErr.name === "AbortError") {
       throw new Error(
@@ -626,25 +649,36 @@ export async function verifyMayarPaymentWithServer(params: {
   }
 
   const rawText = await res.text();
+  const trimmedText = rawText.trim();
   let parsed: (MayarVerificationResponse & { error?: string }) | null = null;
 
-  if (rawText.trim()) {
+  if (trimmedText) {
+    if (trimmedText.startsWith("<!") || trimmedText.toLowerCase().startsWith("<html")) {
+      throw new Error(
+        "Request /api/mayar/verify-payment terbelokkan ke halaman HTML SPA, bukan fungsi API Cloudflare. Pastikan _routes.json (Cloudflare Pages) atau worker.ts (Cloudflare Workers) aktif."
+      );
+    }
     try {
-      parsed = JSON.parse(rawText) as MayarVerificationResponse & { error?: string };
+      parsed = JSON.parse(trimmedText) as MayarVerificationResponse & { error?: string };
     } catch (parseErr) {
       console.error("[Mayar Verify] Non-JSON response:", {
         status: res.status,
         endpoint,
-        preview: rawText.slice(0, 200),
+        preview: trimmedText.slice(0, 200),
         parseErr,
       });
       throw new Error(
-        `Server pengecekan pembayaran mengembalikan respons bukan JSON valid (HTTP ${res.status}). Pastikan endpoint /api/mayar/verify-payment aktif di Cloudflare.`
+        `Server pengecekan pembayaran mengembalikan respons bukan JSON valid (HTTP ${res.status}). Pastikan fungsi /api/mayar/verify-payment aktif di Cloudflare.`
       );
     }
   }
 
   if (!parsed) {
+    if (res.status === 405) {
+      throw new Error(
+        "Endpoint /api/mayar/verify-payment mengembalikan HTTP 405 kosong karena request API ditangani aset statis Cloudflare, bukan fungsi backend. Pastikan file _routes.json (Cloudflare Pages) atau Worker router aktif."
+      );
+    }
     throw new Error(
       `Server pengecekan pembayaran mengembalikan respons kosong (HTTP ${res.status}). Coba muat ulang halaman atau periksa fungsi /api/mayar/verify-payment di Cloudflare.`
     );

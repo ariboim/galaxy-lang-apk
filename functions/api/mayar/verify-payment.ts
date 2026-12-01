@@ -1,7 +1,9 @@
 import firebaseConfig from "../../../firebase-applet-config.json";
 import { buildCorsHeaders, verifyFirebaseIdTokenEdge } from "../../../shared/edgeAuthEmail";
 import {
+  activateVerifiedPaymentInSupabase,
   getMayarPlan,
+  resolveSupabaseApiKey,
   verifyMayarPaymentFast,
   type MayarPlanId,
   type SupabaseActivationEnv,
@@ -16,12 +18,14 @@ interface VerifyEnv extends SupabaseActivationEnv {
 interface VerifyContext {
   request: Request;
   env: VerifyEnv;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 function jsonResponse(
   status: number,
   body: Record<string, unknown>,
-  request: Request
+  request: Request,
+  extraHeaders?: Record<string, string>
 ): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -29,6 +33,7 @@ function jsonResponse(
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
       ...buildCorsHeaders(request),
+      ...extraHeaders,
     },
   });
 }
@@ -76,43 +81,100 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
       return new Response(null, { status: 204, headers: buildCorsHeaders(request) });
     }
 
-    if (method === "GET" || method === "HEAD") {
-      const payload = {
-        ok: true,
-        status: "ready",
-        message: "Mayar verify-payment endpoint is active. Gunakan POST untuk verifikasi transaksi.",
-        path: "/api/mayar/verify-payment",
-      };
-      return method === "HEAD"
-        ? new Response(null, {
-            status: 200,
-            headers: {
-              "Content-Type": "application/json; charset=utf-8",
-              "Cache-Control": "no-store",
-              ...buildCorsHeaders(request),
-            },
-          })
-        : jsonResponse(200, payload, request);
+    if (method === "HEAD") {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          ...buildCorsHeaders(request),
+        },
+      });
     }
 
-    if (method !== "POST") {
+    if (method !== "POST" && method !== "GET") {
       return jsonResponse(
         405,
-        { ok: false, status: "error", error: "Method not allowed. Gunakan POST." },
-        request
+        { ok: false, status: "error", error: `Method ${method} tidak diizinkan. Gunakan POST atau GET.` },
+        request,
+        { Allow: "GET, POST, HEAD, OPTIONS" }
       );
     }
 
-    const parsedBody = await readSafeJsonBody(request);
-    if (!parsedBody.ok) {
-      return jsonResponse(
-        400,
-        { ok: false, status: "error", error: parsedBody.error },
-        request
+    let body: Record<string, unknown> = {};
+    const url = new URL(request.url);
+
+    if (method === "POST") {
+      const parsedBody = await readSafeJsonBody(request);
+      if (!parsedBody.ok) {
+        return jsonResponse(
+          400,
+          { ok: false, status: "error", error: parsedBody.error },
+          request
+        );
+      }
+      body = parsedBody.data;
+    } else {
+      const qEmail =
+        url.searchParams.get("email") ||
+        url.searchParams.get("customer_email") ||
+        "";
+      const qTxId =
+        url.searchParams.get("transactionId") ||
+        url.searchParams.get("transaction_id") ||
+        url.searchParams.get("tx_id") ||
+        url.searchParams.get("invoice_id") ||
+        url.searchParams.get("payment_id") ||
+        url.searchParams.get("id") ||
+        "";
+      const qOrderRef =
+        url.searchParams.get("orderRef") ||
+        url.searchParams.get("order_ref") ||
+        url.searchParams.get("order_id") ||
+        url.searchParams.get("ref") ||
+        "";
+      const qPlanId =
+        url.searchParams.get("planId") ||
+        url.searchParams.get("plan_id") ||
+        url.searchParams.get("plan") ||
+        "";
+      const qLangCode =
+        url.searchParams.get("languageCode") ||
+        url.searchParams.get("language_code") ||
+        "";
+      const qLangName =
+        url.searchParams.get("languageName") ||
+        url.searchParams.get("language_name") ||
+        "";
+      const qStartedAt = Number(
+        url.searchParams.get("startedAt") || url.searchParams.get("started_at") || 0
       );
+
+      if (!qEmail.trim() && !qTxId.trim()) {
+        return jsonResponse(
+          200,
+          {
+            ok: true,
+            status: "ready",
+            message:
+              "Mayar verify-payment endpoint is active. Gunakan POST JSON atau GET ?email=... untuk verifikasi transaksi.",
+            path: "/api/mayar/verify-payment",
+          },
+          request
+        );
+      }
+
+      body = {
+        email: qEmail,
+        transactionId: qTxId,
+        orderRef: qOrderRef,
+        planId: qPlanId,
+        languageCode: qLangCode,
+        languageName: qLangName,
+        startedAt: Number.isFinite(qStartedAt) && qStartedAt > 0 ? qStartedAt : undefined,
+      };
     }
 
-    const body = parsedBody.data;
     const authHeader = request.headers.get("authorization") || "";
     const idToken = authHeader.toLowerCase().startsWith("bearer ")
       ? authHeader.slice(7).trim()
@@ -130,7 +192,7 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
     }
 
     const bodyEmail = sanitizeEmail(body.email);
-    const targetEmail = verifiedAuthEmail || bodyEmail;
+    const targetEmail = bodyEmail || verifiedAuthEmail;
 
     const languageCode =
       typeof body.languageCode === "string" && body.languageCode.trim()
@@ -175,6 +237,7 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
     }
 
     const apiKey = (env.MAYAR_API_KEY || env.MAYAR_KEY || "").trim();
+    const hasSupabaseKey = Boolean(env.SUPABASE_URL && resolveSupabaseApiKey(env));
     const verifiedPayment = await verifyMayarPaymentFast({
       apiKey,
       env,
@@ -193,14 +256,24 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
           status: "pending",
           needsEmail: false,
           apiConfigured: Boolean(apiKey),
-          supabaseConfigured: Boolean(env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY),
+          supabaseConfigured: hasSupabaseKey,
           message:
-            apiKey || (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY)
-              ? "Pembayaran belum tercatat lunas di Mayar. Jika baru saja menyelesaikan pembayaran, tunggu beberapa detik lalu klik Periksa Lagi."
-              : "Menunggu konfirmasi otomatis dari Mayar (MAYAR_API_KEY / webhook). Pastikan pembayaran dilakukan menggunakan email yang sama.",
+            apiKey || hasSupabaseKey
+              ? "Pembayaran belum tercatat lunas untuk email tersebut. Jika baru saja menyelesaikan pembayaran, tunggu beberapa detik lalu klik Periksa & Aktifkan Paket lagi."
+              : "Konfigurasi MAYAR_API_KEY atau SUPABASE_URL & SUPABASE_SERVICE_ROLE_KEY belum aktif di Cloudflare.",
         },
         request
       );
+    }
+
+    let supabaseSynced = verifiedPayment.source === "supabase_db";
+    if (!supabaseSynced && hasSupabaseKey) {
+      const syncResult = await activateVerifiedPaymentInSupabase({
+        env,
+        verifiedPayment,
+        fallbackEmail: targetEmail,
+      });
+      supabaseSynced = syncResult.ok;
     }
 
     const activatedPlan = getMayarPlan(verifiedPayment.planId);
@@ -214,6 +287,7 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
         ok: true,
         status: "paid",
         verifiedVia: verifiedPayment.source,
+        supabaseSynced,
         customerEmail: verifiedPayment.customerEmail || targetEmail,
         customerName: verifiedPayment.customerName || "",
         planId: activatedPlan.id,

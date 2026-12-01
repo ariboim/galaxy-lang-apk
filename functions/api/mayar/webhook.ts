@@ -2,13 +2,12 @@ import {
   constantTimeEqual,
   inspectMayarWebhookEvent,
   recordMayarWebhookPayload,
-  sendFonnteWhatsAppConfirmation,
+  resolveSupabaseApiKey,
   updateSupabaseUserStatusOnPurchase,
-  type FonnteWebhookEnv,
   type SupabaseActivationEnv,
 } from "../../../shared/mayar";
 
-interface WebhookEnv extends SupabaseActivationEnv, FonnteWebhookEnv {
+interface WebhookEnv extends SupabaseActivationEnv {
   MAYAR_WEBHOOK_TOKEN?: string;
 }
 
@@ -165,21 +164,12 @@ export async function onRequest(context: WebhookContext): Promise<Response> {
   const shouldActivatePurchase = isVerifiedTransaction && inspection.isPurchaseSuccess;
 
   if (shouldActivatePurchase) {
-    const automationTasks = Promise.allSettled([
-      // 2. Update status user di Supabase menjadi 'active' / 'premium'
-      updateSupabaseUserStatusOnPurchase({
-        env,
-        inspection,
-        recordedPayment: recorded,
-      }),
-      // 3. Kirim pesan WhatsApp konfirmasi akses via Fonnte (FONNTE_TOKEN)
-      sendFonnteWhatsAppConfirmation({
-        env,
-        inspection,
-        recordedPayment: recorded,
-      }),
-    ]).catch((err) => {
-      console.error("[Mayar Webhook] Background automation error:", err);
+    const automationTasks = updateSupabaseUserStatusOnPurchase({
+      env,
+      inspection,
+      recordedPayment: recorded,
+    }).catch((err) => {
+      console.error("[Mayar Webhook] Supabase activation error:", err);
     });
 
     if (typeof context.waitUntil === "function") {
@@ -198,8 +188,7 @@ export async function onRequest(context: WebhookContext): Promise<Response> {
     recorded: Boolean(recorded),
     planId: recorded?.planId || null,
     integrationsConfigured: {
-      supabase: Boolean(env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY),
-      fonnte: Boolean(env.FONNTE_TOKEN),
+      supabase: Boolean(env.SUPABASE_URL && resolveSupabaseApiKey(env)),
     },
   });
 }

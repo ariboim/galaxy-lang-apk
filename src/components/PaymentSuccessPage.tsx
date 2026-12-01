@@ -88,7 +88,8 @@ function parseMayarReturnParams(): ParsedReturnParams {
     ).trim() || undefined;
 
   const orderRef =
-    (params.get("order_ref") || params.get("ref") || "").trim() || undefined;
+    (params.get("order_ref") || params.get("order_id") || params.get("ref") || "").trim() ||
+    undefined;
 
   const email = (
     params.get("email") ||

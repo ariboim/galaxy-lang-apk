@@ -686,9 +686,14 @@ export function isSafeOutboundWebhookUrl(rawUrl: string | undefined | null): str
 export interface SupabaseActivationEnv {
   SUPABASE_URL?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_ANON_KEY?: string;
   SUPABASE_USERS_TABLE?: string;
   SUPABASE_EMAIL_COLUMN?: string;
   SUPABASE_ACTIVE_STATUS?: string;
+}
+
+export function resolveSupabaseApiKey(env: SupabaseActivationEnv): string {
+  return (env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY || "").trim();
 }
 
 export interface SupabaseActivationResult {
@@ -714,7 +719,7 @@ export async function updateSupabaseUserStatusOnPurchase(params: {
 }): Promise<SupabaseActivationResult> {
   const { env, inspection, recordedPayment } = params;
   const safeSupabaseUrl = isSafeOutboundWebhookUrl(env.SUPABASE_URL);
-  const serviceKey = (env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  const serviceKey = resolveSupabaseApiKey(env);
 
   if (!safeSupabaseUrl || !serviceKey) {
     return {
@@ -854,108 +859,46 @@ export async function updateSupabaseUserStatusOnPurchase(params: {
   }
 }
 
-export interface FonnteWebhookEnv {
-  FONNTE_TOKEN?: string;
-}
-
-export interface FonnteSendResult {
-  ok: boolean;
-  skipped?: boolean;
-  status?: number;
-  error?: string;
-}
-
-export async function sendFonnteWhatsAppConfirmation(params: {
-  env: FonnteWebhookEnv;
-  inspection: MayarWebhookInspection;
-  recordedPayment: VerifiedMayarPayment | null;
-}): Promise<FonnteSendResult> {
-  const { env, inspection, recordedPayment } = params;
-  const fonnteToken = (env.FONNTE_TOKEN || "").trim();
-  if (!fonnteToken) {
+export async function activateVerifiedPaymentInSupabase(params: {
+  env: SupabaseActivationEnv;
+  verifiedPayment: VerifiedMayarPayment;
+  fallbackEmail?: string;
+}): Promise<SupabaseActivationResult> {
+  const email = (params.verifiedPayment.customerEmail || params.fallbackEmail || "")
+    .trim()
+    .toLowerCase();
+  if (!email) {
     return {
       ok: false,
       skipped: true,
-      error: "FONNTE_TOKEN belum dikonfigurasi.",
+      error: "Email pembeli tidak tersedia untuk sinkronisasi Supabase.",
     };
   }
 
-  const targetPhone = inspection.customerPhone;
-  if (!targetPhone) {
-    return {
-      ok: false,
-      skipped: true,
-      error: "Nomor HP / WhatsApp pembeli tidak ditemukan di payload Mayar.",
-    };
-  }
+  const plan = getMayarPlan(params.verifiedPayment.planId);
+  const syntheticInspection: MayarWebhookInspection = {
+    eventType: "payment.verified",
+    status: "paid",
+    transactionId: params.verifiedPayment.transactionId,
+    customerEmail: email,
+    customerName: params.verifiedPayment.customerName,
+    customerPhone: "",
+    amount: params.verifiedPayment.amount || plan.priceIdr,
+    productName: plan.label,
+    productHint: plan.id,
+    hasTransactionData: true,
+    isTestEvent: false,
+    isPurchaseSuccess: true,
+  };
 
-  const fonnteUrl = "https://api.fonnte.com/send";
-
-  const planId =
-    recordedPayment?.planId ||
-    resolvePlanFromAmountAndHint(inspection.amount, inspection.productHint);
-  const plan = getMayarPlan(planId);
-
-  const safeName = (inspection.customerName || "Kak").replace(/[\r\n]/g, " ").trim();
-  const email = recordedPayment?.customerEmail || inspection.customerEmail || "-";
-
-  const message = [
-    `Halo ${safeName}!`,
-    "",
-    `Terima kasih telah berlangganan *Superlingo* (${plan.label}).`,
-    `Pembayaran Anda sebesar *${plan.priceLabel}* telah berhasil dikonfirmasi dan akun Anda (*${email}*) kini berstatus *AKTIF (Premium)*.`,
-    "",
-    `Silakan buka kembali https://www.superlingo.my.id untuk menikmati akses penuh selama *${plan.durationDays} hari*.`,
-    "",
-    "Selamat belajar bersama Superlingo!",
-  ].join("\n");
-
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
-    const body = new URLSearchParams({
-      target: targetPhone,
-      message,
-      countryCode: "62",
-    });
-
-    const response = await fetch(fonnteUrl, {
-      method: "POST",
-      headers: {
-        Authorization: fonnteToken,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: body.toString(),
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
-
-    const responseText = await response.text().catch(() => "");
-    if (!response.ok) {
-      console.error(
-        `[Mayar Webhook] Fonnte API failed (${response.status}):`,
-        responseText.slice(0, 300)
-      );
-      return { ok: false, status: response.status, error: `HTTP ${response.status}` };
-    }
-
-    try {
-      const parsed = JSON.parse(responseText) as { status?: boolean; reason?: string };
-      if (parsed && parsed.status === false) {
-        console.error("[Mayar Webhook] Fonnte rejected message:", parsed.reason || responseText);
-        return { ok: false, status: response.status, error: parsed.reason || "Fonnte rejected" };
-      }
-    } catch {
-      // Non-JSON 200 response from Fonnte treated as accepted
-    }
-
-    console.log(`[Mayar Webhook] Fonnte WhatsApp confirmation sent to ${targetPhone}`);
-    return { ok: true, status: response.status };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error("[Mayar Webhook] Fonnte request exception:", msg);
-    return { ok: false, error: msg };
-  }
+  return updateSupabaseUserStatusOnPurchase({
+    env: params.env,
+    inspection: syntheticInspection,
+    recordedPayment: {
+      ...params.verifiedPayment,
+      customerEmail: email,
+    },
+  });
 }
 
 export async function querySupabaseForActiveSubscription(params: {
@@ -966,7 +909,7 @@ export async function querySupabaseForActiveSubscription(params: {
   transactionId?: string;
 }): Promise<VerifiedMayarPayment | null> {
   const safeSupabaseUrl = isSafeOutboundWebhookUrl(params.env.SUPABASE_URL);
-  const serviceKey = (params.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  const serviceKey = resolveSupabaseApiKey(params.env);
   const targetEmail = (params.email || "").trim().toLowerCase();
   const targetTxId = (params.transactionId || "").trim();
   if (!safeSupabaseUrl || !serviceKey || (!targetEmail && !targetTxId)) {
@@ -1097,7 +1040,7 @@ export async function verifyMayarPaymentFast(params: {
   const cleanApiKey = (params.apiKey || "").trim();
   const hasSupabase = Boolean(
     isSafeOutboundWebhookUrl(params.env.SUPABASE_URL) &&
-      (params.env.SUPABASE_SERVICE_ROLE_KEY || "").trim()
+      resolveSupabaseApiKey(params.env)
   );
   if (!cleanApiKey && !hasSupabase) {
     return null;
