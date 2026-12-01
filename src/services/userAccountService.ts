@@ -50,10 +50,7 @@ export function deriveSubscriptionTier(
   if (!pass || !pass.active || pass.expiresAt <= Date.now()) {
     return "Free";
   }
-  if (pass.planId === "90_days" || pass.planId === "180_days" || pass.planId === "365_days") {
-    return "Premium";
-  }
-  return "Pro";
+  return "Premium";
 }
 
 export function extractFirebaseErrorDetails(error: unknown): {
@@ -286,7 +283,46 @@ export async function ensureUserProfileDocument(params: {
   }
 
   if (existingSnap.exists()) {
-    return { profile: existingSnap.data() as UserProfileDoc };
+    const existingProfile = existingSnap.data() as UserProfileDoc;
+    const hasPaidLocalPass = Boolean(
+      galaxyPass && galaxyPass.active && galaxyPass.expiresAt > Date.now()
+    );
+    const localPassEmailMatches =
+      !galaxyPass?.customerEmail ||
+      galaxyPass.customerEmail.trim().toLowerCase() === user.email.trim().toLowerCase();
+
+    if (
+      hasPaidLocalPass &&
+      localPassEmailMatches &&
+      galaxyPass &&
+      (existingProfile.paymentStatus !== "paid" ||
+        existingProfile.subscriptionTier === "Free" ||
+        (existingProfile.subscriptionExpiresAt || 0) < galaxyPass.expiresAt)
+    ) {
+      await syncSubscriptionToFirestore({
+        uid: user.uid,
+        pass: galaxyPass,
+        activeLangCode: galaxyPass.languageCode || activeLanguage.code,
+      });
+      if (!existingProfile.trialUsed) {
+        await syncTrialUsedToFirestore(user.uid, true, true).catch(() => {});
+      }
+      return {
+        profile: {
+          ...existingProfile,
+          subscriptionTier: "Premium",
+          subscriptionPlanLabel: (galaxyPass.planLabel || "Superlingo Pass").slice(0, 80),
+          subscriptionExpiresAt: Math.max(0, Math.round(galaxyPass.expiresAt)),
+          accountStatus: "active_paid",
+          subscriptionStatus: "active",
+          paymentProvider: "mayar",
+          paymentStatus: "paid",
+          mayarOrderRef: (galaxyPass.orderRef || "").slice(0, 100),
+          trialUsed: true,
+        },
+      };
+    }
+    return { profile: existingProfile };
   }
 
   const safeFullName =

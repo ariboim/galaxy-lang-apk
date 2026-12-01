@@ -37,6 +37,8 @@ interface PersonalDashboardProps {
   onSelectLanguage: (langCode: string) => void;
   onStartLearning: () => void;
   onOpenSubscription: () => void;
+  onRefreshPaymentStatus?: () => void;
+  checkingPaymentStatus?: boolean;
   onSignOut: () => Promise<void>;
 }
 
@@ -61,20 +63,12 @@ function getTierStyles(tier: SubscriptionTier): {
   icon: typeof ShieldCheck;
   description: string;
 } {
-  if (tier === "Premium") {
+  if (tier === "Premium" || tier === "Pro") {
     return {
-      label: "Premium",
-      containerClass: "bg-amber-50 border-amber-200 text-amber-800",
+      label: "PREMIUM",
+      containerClass: "bg-emerald-50 border-emerald-200 text-emerald-900",
       icon: Crown,
-      description: "Akses penuh multi-bulan dengan AI Tutor native tanpa batas.",
-    };
-  }
-  if (tier === "Pro") {
-    return {
-      label: "Pro",
-      containerClass: "bg-sky-50 border-sky-200 text-sky-800",
-      icon: Sparkles,
-      description: "Akses penuh 30 hari untuk AI Tutor, pelafalan audio, dan modul.",
+      description: "Akses penuh AI Tutor native, pelafalan audio, & seluruh modul tanpa batas.",
     };
   }
   return {
@@ -102,6 +96,8 @@ export function PersonalDashboard({
   onSelectLanguage,
   onStartLearning,
   onOpenSubscription,
+  onRefreshPaymentStatus,
+  checkingPaymentStatus = false,
   onSignOut,
 }: PersonalDashboardProps) {
   const [editingName, setEditingName] = useState(false);
@@ -127,26 +123,27 @@ export function PersonalDashboard({
   }
 
   const effectiveTier: SubscriptionTier =
-    profile.subscriptionTier !== "Free"
-      ? profile.subscriptionTier
-      : hasActivePass && activePass
-        ? deriveSubscriptionTier(activePass, activeLanguage.code)
+    hasActivePass && activePass
+      ? deriveSubscriptionTier(activePass, activeLanguage.code)
+      : profile.subscriptionTier !== "Free"
+        ? "Premium"
         : "Free";
   const effectiveExpiresAt = Math.max(
     profile.subscriptionExpiresAt || 0,
     hasActivePass && activePass ? activePass.expiresAt : 0
   );
   const effectivePlanLabel =
-    profile.subscriptionTier !== "Free" && profile.subscriptionPlanLabel
-      ? profile.subscriptionPlanLabel
-      : hasActivePass && activePass
-        ? activePass.planLabel || "Superlingo Pass"
+    hasActivePass && activePass
+      ? activePass.planLabel || "Superlingo PREMIUM"
+      : profile.subscriptionTier !== "Free" && profile.subscriptionPlanLabel
+        ? profile.subscriptionPlanLabel
         : profile.subscriptionPlanLabel;
 
   const tierMeta = getTierStyles(effectiveTier);
   const TierIcon = tierMeta.icon;
   const isFreeTrialAvailable =
     effectiveTier === "Free" &&
+    !hasActivePass &&
     (profile.accountStatus === "free_trial" || profile.trialUsed === false);
   const expiryFormatted =
     effectiveExpiresAt > Date.now()
@@ -325,13 +322,26 @@ export function PersonalDashboard({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenSubscription}
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
-          >
-            {effectiveTier === "Free" ? "Upgrade Paket" : "Kelola Paket"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {effectiveTier === "Free" && onRefreshPaymentStatus && (
+              <button
+                type="button"
+                onClick={onRefreshPaymentStatus}
+                disabled={checkingPaymentStatus}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-white hover:bg-sky-50 text-sky-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
+              >
+                <Sparkles className={`w-3.5 h-3.5 ${checkingPaymentStatus ? "animate-spin" : ""}`} />
+                <span>{checkingPaymentStatus ? "Mengecek..." : "Cek Status Mayar"}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenSubscription}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {effectiveTier === "Free" ? "Upgrade Paket" : "Kelola Paket"}
+            </button>
+          </div>
         </div>
       </section>
 

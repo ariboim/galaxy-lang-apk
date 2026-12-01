@@ -155,6 +155,7 @@ export interface GalaxyPass {
   expiresAt: number;
   orderRef: string;
   paymentMethod: string;
+  customerEmail?: string;
   planId?: SubscriptionPlanId;
   planLabel?: string;
   durationDays?: number;

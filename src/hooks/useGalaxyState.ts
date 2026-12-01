@@ -301,6 +301,21 @@ export function useGalaxyState() {
   const activatePass = useCallback((pass: GalaxyPass) => {
     setGalaxyPass(pass);
     setTrialUsed(true);
+    try {
+      localStorage.setItem(STORAGE_KEYS.PASS, JSON.stringify(pass));
+      localStorage.setItem(STORAGE_KEYS.TRIAL_USED, "true");
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const clearPass = useCallback(() => {
+    setGalaxyPass(null);
+    try {
+      localStorage.removeItem(STORAGE_KEYS.PASS);
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   const mergeCloudProgress = useCallback(
@@ -312,7 +327,7 @@ export function useGalaxyState() {
       minutesByLang?: Record<string, number>;
       scoresByLang?: Record<string, number>;
     }) => {
-      if (typeof cloudData.trialUsed === "boolean") {
+      if (typeof cloudData.trialUsed === "boolean" && !hasActivePass) {
         setTrialUsed(cloudData.trialUsed);
       }
       if (typeof cloudData.xp === "number" && cloudData.xp > xp) {
@@ -352,7 +367,7 @@ export function useGalaxyState() {
         });
       }
     },
-    [xp, streak]
+    [hasActivePass, xp, streak]
   );
 
   const setDemoState = useCallback((state: DemoModeState) => {
@@ -390,6 +405,7 @@ export function useGalaxyState() {
     markTrialUsed,
     addXpAndCompleteNode,
     activatePass,
+    clearPass,
     mergeCloudProgress,
     setDemoState,
   };

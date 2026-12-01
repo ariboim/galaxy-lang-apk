@@ -221,6 +221,10 @@ export function CheckoutModal({
                 Date.now() + plan.durationDays * 24 * 60 * 60 * 1000,
               orderRef: result.orderRef || refFromUrl || pendingCheckout.orderRef,
               paymentMethod: "Mayar",
+              customerEmail:
+                (result.customerEmail || userEmail || pendingCheckout.email || "")
+                  .trim()
+                  .toLowerCase() || undefined,
               planId: plan.id,
               planLabel: result.plan || plan.label,
               durationDays: result.durationDays || plan.durationDays,

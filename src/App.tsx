@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import {
+  AlertCircle,
   CalendarClock,
   CheckCircle2,
   ChevronDown,
   Clock,
   Compass,
+  Crown,
   Flame,
   Globe,
   LayoutDashboard,
+  Loader2,
   Lock,
   MessageCircle,
+  RefreshCw,
   Trophy,
   User as UserIcon,
   Zap,
@@ -97,6 +101,7 @@ export default function App() {
     markTrialUsed,
     addXpAndCompleteNode,
     activatePass,
+    clearPass,
     mergeCloudProgress,
     setDemoState,
   } = useGalaxyState();
@@ -209,6 +214,11 @@ export default function App() {
   const [now, setNow] = useState(() => Date.now());
   const [logoFailed, setLogoFailed] = useState(false);
   const [mayarActivationNotice, setMayarActivationNotice] = useState<string | null>(null);
+  const [mayarVerifyStatusBanner, setMayarVerifyStatusBanner] = useState<{
+    kind: "checking" | "pending" | "error";
+    message: string;
+  } | null>(null);
+  const [manualVerifyInFlight, setManualVerifyInFlight] = useState(false);
   const autoVerifyInFlightRef = useRef(false);
   const lastAutoVerifyAtRef = useRef(0);
 
@@ -287,7 +297,8 @@ export default function App() {
                     expiresAt: profile.subscriptionExpiresAt,
                     orderRef: profile.mayarOrderRef || "MAYAR",
                     paymentMethod: "Mayar",
-                    planLabel: profile.subscriptionPlanLabel || "Superlingo Pass",
+                    customerEmail: profile.email?.trim().toLowerCase() || undefined,
+                    planLabel: profile.subscriptionPlanLabel || "Superlingo PREMIUM",
                   });
                 }
               }
@@ -326,7 +337,7 @@ export default function App() {
         return null;
       }
     },
-    [mergeCloudProgress]
+    [activatePass, mergeCloudProgress]
   );
 
   useEffect(() => {
@@ -362,6 +373,16 @@ export default function App() {
 
       setAuthUser(user);
       if (user) {
+        const currentPassEmail = latestStateRef.current.galaxyPass?.customerEmail
+          ?.trim()
+          .toLowerCase();
+        if (
+          currentPassEmail &&
+          user.email &&
+          currentPassEmail !== user.email.trim().toLowerCase()
+        ) {
+          clearPass();
+        }
         void setupVerifiedAccountSession(user, (fn) => {
           if (active) {
             unsubFirestoreRef.current = fn;
@@ -385,7 +406,7 @@ export default function App() {
         unsubFirestoreRef.current = null;
       }
     };
-  }, [setupVerifiedAccountSession]);
+  }, [clearPass, setupVerifiedAccountSession]);
 
   const handleRefreshAccountSession = async () => {
     const current = auth.currentUser;
@@ -657,33 +678,67 @@ export default function App() {
       pass: GalaxyPass,
       mayarMeta?: { mayarTransactionId?: string; mayarCustomerId?: string }
     ) => {
-      activatePass(pass);
+      const normalizedPass: GalaxyPass = {
+        ...pass,
+        customerEmail:
+          pass.customerEmail ||
+          authUser?.email?.trim().toLowerCase() ||
+          undefined,
+      };
+      activatePass(normalizedPass);
+      setMayarVerifyStatusBanner(null);
       setMayarActivationNotice(
-        `${pass.planLabel || "Superlingo Pass"} berhasil aktif otomatis (${pass.orderRef})!`
+        `Status akun PREMIUM berhasil diaktifkan (${normalizedPass.planLabel || "Superlingo PREMIUM"} · ${normalizedPass.orderRef})!`
       );
+      setUserProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              subscriptionTier: "Premium",
+              subscriptionPlanLabel: (
+                normalizedPass.planLabel || "Superlingo PREMIUM"
+              ).slice(0, 80),
+              subscriptionExpiresAt: Math.max(0, Math.round(normalizedPass.expiresAt)),
+              accountStatus: "active_paid",
+              subscriptionStatus: "active",
+              paymentProvider: "mayar",
+              paymentStatus: "paid",
+              mayarOrderRef: (normalizedPass.orderRef || "").slice(0, 100),
+              mayarTransactionId: (
+                mayarMeta?.mayarTransactionId ||
+                prev.mayarTransactionId ||
+                ""
+              ).slice(0, 128),
+              mayarCustomerId: (
+                mayarMeta?.mayarCustomerId ||
+                prev.mayarCustomerId ||
+                ""
+              ).slice(0, 128),
+              trialUsed: true,
+            }
+          : prev
+      );
+
       if (authUser) {
         void syncSubscriptionToFirestore({
           uid: authUser.uid,
-          pass,
-          activeLangCode: pass.languageCode || activeLanguage.code,
+          pass: normalizedPass,
+          activeLangCode: normalizedPass.languageCode || activeLanguage.code,
           mayarTransactionId: mayarMeta?.mayarTransactionId,
           mayarCustomerId: mayarMeta?.mayarCustomerId,
-        }).catch((err) => {
-          console.error("Subscription cloud sync warning:", err);
-        });
+        })
+          .then(() => syncTrialUsedToFirestore(authUser.uid, true, true))
+          .catch((err) => {
+            console.error("Subscription cloud sync warning:", err);
+          });
       }
     },
     [activatePass, activeLanguage.code, authUser]
   );
 
-  // Auto-verify pending Mayar checkout or return-URL callback when user returns/focuses/reloads
-  useEffect(() => {
-    if (isPaymentSuccessRoute || hasActivePass) return;
-
-    let cancelled = false;
-
-    const runAutoVerify = async (fromFocusOrVisibility = false) => {
-      if (cancelled || autoVerifyInFlightRef.current) return;
+  const verifyPaymentForCurrentSession = useCallback(
+    async (options: { manual?: boolean; fromFocusOrVisibility?: boolean } = {}) => {
+      if (autoVerifyInFlightRef.current || hasActivePass) return;
 
       const urlParams = new URLSearchParams(window.location.search);
       const paymentParam = (urlParams.get("payment") || "").toLowerCase();
@@ -697,11 +752,13 @@ export default function App() {
         urlParams.get("transaction_id") ||
         urlParams.get("tx_id") ||
         urlParams.get("invoice_id") ||
+        urlParams.get("payment_id") ||
         urlParams.get("id") ||
         undefined;
       const refParam =
         urlParams.get("ref") ||
         urlParams.get("order_ref") ||
+        urlParams.get("order_id") ||
         undefined;
       const emailParam =
         (urlParams.get("email") || urlParams.get("customer_email") || "").trim().toLowerCase() ||
@@ -717,18 +774,40 @@ export default function App() {
         Boolean(refParam);
 
       const pending = readPendingMayarCheckout();
-      if (!pending && !isMayarReturn) return;
+      const targetEmail =
+        authUser?.email?.trim().toLowerCase() ||
+        emailParam ||
+        pending?.email?.trim().toLowerCase() ||
+        "";
 
-      const targetEmail = authUser?.email || emailParam || pending?.email;
-      if (!targetEmail && !txIdParam) return;
-
-      const nowMs = Date.now();
-      if (fromFocusOrVisibility && nowMs - lastAutoVerifyAtRef.current < 4000) {
+      if (!targetEmail && !txIdParam) {
+        if (options.manual) {
+          setMayarVerifyStatusBanner({
+            kind: "pending",
+            message:
+              "Masuk ke akun Anda atau buka halaman konfirmasi /payment-success untuk memasukkan email pembayaran Mayar.",
+          });
+        }
         return;
       }
 
+      const nowMs = Date.now();
+      if (options.fromFocusOrVisibility && nowMs - lastAutoVerifyAtRef.current < 4000) {
+        return;
+      }
+
+      const shouldSurfaceFeedback = Boolean(options.manual || isMayarReturn || pending);
       autoVerifyInFlightRef.current = true;
       lastAutoVerifyAtRef.current = nowMs;
+      if (options.manual) {
+        setManualVerifyInFlight(true);
+      }
+      if (shouldSurfaceFeedback) {
+        setMayarVerifyStatusBanner({
+          kind: "checking",
+          message: `Memverifikasi status pembayaran Mayar${targetEmail ? ` untuk ${targetEmail}` : ""}...`,
+        });
+      }
 
       const targetPlanId = planParam
         ? getMayarPlan(planParam).id
@@ -739,6 +818,14 @@ export default function App() {
       const targetStartedAt = pending?.startedAt;
 
       try {
+        console.info("[Mayar Verify] Checking payment status:", {
+          email: targetEmail || null,
+          transactionId: txIdParam || null,
+          isMayarReturn,
+          hasPending: Boolean(pending),
+          manual: Boolean(options.manual),
+        });
+
         const result = await verifyMayarPaymentWithServer({
           planId: targetPlanId,
           languageCode: targetLangCode,
@@ -746,11 +833,9 @@ export default function App() {
           orderRef: targetOrderRef,
           startedAt: targetStartedAt,
           transactionId: txIdParam,
-          email: targetEmail,
+          email: targetEmail || undefined,
           timeoutMs: 8000,
         });
-
-        if (cancelled) return;
 
         if (result.status === "paid") {
           clearPendingMayarCheckout();
@@ -766,6 +851,7 @@ export default function App() {
                 Date.now() + activatedPlan.durationDays * 24 * 60 * 60 * 1000,
               orderRef: result.orderRef || targetOrderRef || "MAYAR",
               paymentMethod: "Mayar",
+              customerEmail: result.customerEmail || targetEmail || undefined,
               planId: activatedPlan.id,
               planLabel: result.plan || activatedPlan.label,
               durationDays: result.durationDays || activatedPlan.durationDays,
@@ -787,9 +873,11 @@ export default function App() {
               "transaction_id",
               "tx_id",
               "invoice_id",
+              "payment_id",
               "id",
               "ref",
               "order_ref",
+              "order_id",
               "plan",
               "plan_id",
               "email",
@@ -801,21 +889,56 @@ export default function App() {
               : window.location.pathname;
             window.history.replaceState({}, "", cleanUrl);
           }
-        } else if (!fromFocusOrVisibility && isMayarReturn) {
-          setCheckoutOpen(true);
+          return;
+        }
+
+        if (shouldSurfaceFeedback) {
+          setMayarVerifyStatusBanner({
+            kind: "pending",
+            message:
+              result.message ||
+              `Transaksi sukses untuk ${targetEmail || "akun ini"} belum tercatat di Mayar/Supabase. Jika baru saja menyelesaikan pembayaran, klik "Periksa & Aktifkan Paket".`,
+          });
+        } else {
+          setMayarVerifyStatusBanner(null);
         }
       } catch (err) {
-        console.error("Mayar auto-verify warning:", err);
+        const message =
+          err instanceof Error
+            ? err.message
+            : "Gagal memeriksa status pembayaran Mayar ke server.";
+        console.warn("[Mayar Verify] Verification failed:", message);
+        if (shouldSurfaceFeedback) {
+          setMayarVerifyStatusBanner({
+            kind: "error",
+            message,
+          });
+        }
       } finally {
         autoVerifyInFlightRef.current = false;
+        if (options.manual) {
+          setManualVerifyInFlight(false);
+        }
       }
-    };
+    },
+    [
+      activeLanguage.code,
+      activeLanguage.name,
+      authUser?.email,
+      handleActivatePass,
+      hasActivePass,
+    ]
+  );
 
-    void runAutoVerify(false);
+  // Auto-verify payment status on load, sign-in, reload, and tab focus
+  useEffect(() => {
+    if (isPaymentSuccessRoute || hasActivePass) return;
+
+    void verifyPaymentForCurrentSession({ fromFocusOrVisibility: false });
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === "visible") {
-        void runAutoVerify(true);
+        void verifyPaymentForCurrentSession({ fromFocusOrVisibility: true });
       }
     };
 
@@ -823,18 +946,10 @@ export default function App() {
     document.addEventListener("visibilitychange", handleVisibilityOrFocus);
 
     return () => {
-      cancelled = true;
       window.removeEventListener("focus", handleVisibilityOrFocus);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
-  }, [
-    activeLanguage.code,
-    activeLanguage.name,
-    authUser?.email,
-    handleActivatePass,
-    hasActivePass,
-    isPaymentSuccessRoute,
-  ]);
+  }, [hasActivePass, isPaymentSuccessRoute, verifyPaymentForCurrentSession]);
 
   const navItems: { id: AppTab; label: string; icon: typeof Compass }[] = [
     { id: "journey", label: "Learn", icon: Compass },
@@ -847,7 +962,7 @@ export default function App() {
   const firstName =
     userProfile?.fullName?.split(/\s+/)[0] ||
     authUser?.displayName?.split(/\s+/)[0] ||
-    (hasActivePass ? "Pro" : "Akun");
+    (hasActivePass ? "PREMIUM" : "Akun");
 
   if (isPaymentSuccessRoute) {
     return (
@@ -943,9 +1058,9 @@ export default function App() {
               >
                 {hasActivePass ? (
                   <>
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span className="hidden md:inline">Superlingo Pass</span>
-                    <span className="md:hidden">Active</span>
+                    <Crown className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden md:inline">Superlingo PREMIUM</span>
+                    <span className="md:hidden">PREMIUM</span>
                   </>
                 ) : requiresRegistration ? (
                   <>
@@ -1148,6 +1263,65 @@ export default function App() {
               </div>
             )}
 
+            {mayarVerifyStatusBanner && !hasActivePass && (
+              <div
+                className={`rounded-2xl border p-4 text-xs sm:text-sm space-y-2.5 ${
+                  mayarVerifyStatusBanner.kind === "error"
+                    ? "border-rose-200 bg-rose-50 text-rose-900"
+                    : mayarVerifyStatusBanner.kind === "checking"
+                      ? "border-sky-200 bg-sky-50 text-sky-900"
+                      : "border-amber-200 bg-amber-50 text-amber-900"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {mayarVerifyStatusBanner.kind === "checking" ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0 mt-0.5 text-sky-600" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <p className="font-semibold leading-relaxed">
+                      {mayarVerifyStatusBanner.message}
+                    </p>
+                  </div>
+                  {mayarVerifyStatusBanner.kind !== "checking" && (
+                    <button
+                      type="button"
+                      onClick={() => setMayarVerifyStatusBanner(null)}
+                      className="text-xs font-bold underline shrink-0 cursor-pointer"
+                    >
+                      Tutup
+                    </button>
+                  )}
+                </div>
+                {mayarVerifyStatusBanner.kind !== "checking" && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={manualVerifyInFlight}
+                      onClick={() => void verifyPaymentForCurrentSession({ manual: true })}
+                      className="h-9 px-3.5 rounded-xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${manualVerifyInFlight ? "animate-spin" : ""}`}
+                      />
+                      <span>Periksa &amp; Aktifkan Paket</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsPaymentSuccessRoute(true);
+                        window.history.pushState({}, "", "/payment-success");
+                      }}
+                      className="h-9 px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold cursor-pointer"
+                    >
+                      Cek dengan Email Lain
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {showHeadsetTip && activeTab !== "dashboard" && (
               <HeadsetTipCard
                 language={activeLanguage}
@@ -1233,6 +1407,10 @@ export default function App() {
                     onSelectLanguage={handleSelectLanguageFromDashboard}
                     onStartLearning={() => setActiveTab("journey")}
                     onOpenSubscription={() => setCheckoutOpen(true)}
+                    onRefreshPaymentStatus={() =>
+                      void verifyPaymentForCurrentSession({ manual: true })
+                    }
+                    checkingPaymentStatus={manualVerifyInFlight}
                     onSignOut={logoutUserAccount}
                   />
                 ) : hasActivePass && galaxyPass ? (

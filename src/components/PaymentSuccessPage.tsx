@@ -217,6 +217,9 @@ export function PaymentSuccessPage({
               Date.now() + activatedPlan.durationDays * 24 * 60 * 60 * 1000,
             orderRef: result.orderRef || targetOrderRef || "MAYAR",
             paymentMethod: "Mayar",
+            customerEmail:
+              (result.customerEmail || targetEmail || authUserEmail || "").trim().toLowerCase() ||
+              undefined,
             planId: activatedPlan.id,
             planLabel: result.plan || activatedPlan.label,
             durationDays: result.durationDays || activatedPlan.durationDays,

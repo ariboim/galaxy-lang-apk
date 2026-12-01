@@ -312,10 +312,13 @@ export function findRecordedWebhookPayment(params: {
   const email = (params.email || "").trim().toLowerCase();
   const txId = (params.transactionId || "").trim();
   const requestedPlan = params.planId ? getMayarPlan(params.planId) : null;
-  const minTime =
-    typeof params.startedAt === "number" && Number.isFinite(params.startedAt) && params.startedAt > 0
-      ? params.startedAt - 15 * 60 * 1000
-      : Date.now() - 24 * 60 * 60 * 1000;
+  const now = Date.now();
+
+  const isWithinActiveWindow = (p: VerifiedMayarPayment): boolean => {
+    const plan = getMayarPlan(p.planId);
+    const expiresAt = p.paidAt + plan.durationDays * 24 * 60 * 60 * 1000;
+    return expiresAt > now;
+  };
 
   if (txId) {
     const byTx = verifiedPaymentsByTxId.get(txId);
@@ -332,7 +335,7 @@ export function findRecordedWebhookPayment(params: {
       if (txId && p.transactionId === txId) {
         return !requestedPlan || p.amount >= requestedPlan.priceIdr;
       }
-      return (!requestedPlan || p.amount >= requestedPlan.priceIdr) && p.paidAt >= minTime;
+      return (!requestedPlan || p.amount >= requestedPlan.priceIdr) && isWithinActiveWindow(p);
     }) || null
   );
 }
@@ -400,7 +403,8 @@ export async function queryMayarApiForPaidTransaction(params: {
       for (const rawItem of items) {
         if (typeof rawItem !== "object" || rawItem === null) continue;
         const item = rawItem as Record<string, unknown>;
-        const txStatus = item.status ?? item.paymentStatus;
+        const txStatus =
+          item.status ?? item.paymentStatus ?? item.payment_status ?? item.isPaid ?? item.paid;
         if (!isMayarPaidStatus(txStatus)) continue;
 
         const txEmail = extractCustomerEmail(item);
@@ -420,9 +424,15 @@ export async function queryMayarApiForPaidTransaction(params: {
         const hint = `${String(item.productName || "")} ${String(item.productTitle || "")} ${String(item.paymentLink || "")} ${String(item.link || "")}`;
         const resolvedPlanId =
           requestedPlan?.id || resolvePlanFromAmountAndHint(txAmount, hint);
+        const resolvedPlan = getMayarPlan(resolvedPlanId);
         const txPaidAt = normalizeTimestampMs(item.paidAt ?? item.updatedAt ?? item.createdAt);
+        const txExpiresAt = txPaidAt + resolvedPlan.durationDays * 24 * 60 * 60 * 1000;
 
-        if ((targetTxId && txId === targetTxId) || txPaidAt >= minTime) {
+        if (
+          (targetTxId && txId === targetTxId) ||
+          txExpiresAt > Date.now() ||
+          txPaidAt >= minTime
+        ) {
           const customerObj =
             typeof item.customer === "object" && item.customer !== null
               ? (item.customer as Record<string, unknown>)
@@ -438,7 +448,7 @@ export async function queryMayarApiForPaidTransaction(params: {
             customerId: extractCustomerId(item),
             customerEmail: txEmail || targetEmail,
             customerName: resolvedName,
-            amount: txAmount || getMayarPlan(resolvedPlanId).priceIdr,
+            amount: txAmount || resolvedPlan.priceIdr,
             planId: resolvedPlanId,
             paidAt: txPaidAt,
             source: "mayar_api",
