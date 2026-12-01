@@ -21,6 +21,7 @@ import {
 } from "./shared/mayar.ts";
 import {
   activateUserPremiumByAdmin,
+  changeAdminPassword,
   isValidAdminDuration,
   issueAdminSessionToken,
   listAdminManagedUsers,
@@ -1457,6 +1458,71 @@ Include:
       res.status(400).json({
         ok: false,
         error: err instanceof Error ? err.message : "Gagal memproses login admin.",
+      });
+    }
+  });
+
+  app.post("/api/admin/change-password", async (req, res) => {
+    const authHeader =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const token = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const env = getServerAdminEnv();
+    const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+    if (!adminSession) {
+      res.status(401).json({
+        ok: false,
+        error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang.",
+      });
+      return;
+    }
+
+    const currentPassword =
+      typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
+    const newPassword = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
+    const confirmPassword =
+      typeof req.body?.confirmPassword === "string" ? req.body.confirmPassword : undefined;
+
+    if (confirmPassword !== undefined && newPassword !== confirmPassword) {
+      res.status(400).json({
+        ok: false,
+        error: "Konfirmasi password baru tidak sama.",
+      });
+      return;
+    }
+
+    try {
+      const result = await changeAdminPassword({
+        env,
+        username: adminSession.username,
+        currentPassword,
+        newPassword,
+      });
+
+      if (!result.ok) {
+        const statusCode = result.error?.includes("tidak sesuai") ? 401 : 400;
+        res.status(statusCode).json({
+          ok: false,
+          error: result.error || "Gagal memperbarui password admin.",
+        });
+        return;
+      }
+
+      const refreshedSession = await issueAdminSessionToken(adminSession.username, env);
+      res.json({
+        ok: true,
+        username: adminSession.username,
+        token: refreshedSession.token,
+        expiresAt: refreshedSession.expiresAt,
+        storageMode: result.storageMode,
+        warning: result.warning,
+        message: "Password admin berhasil diperbarui.",
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal memperbarui password admin.",
       });
     }
   });

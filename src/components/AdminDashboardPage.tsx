@@ -8,6 +8,7 @@ import {
   Crown,
   Eye,
   EyeOff,
+  KeyRound,
   Loader2,
   Lock,
   LogOut,
@@ -21,6 +22,7 @@ import {
 } from "lucide-react";
 import {
   activateUserPremiumViaAdmin,
+  changeAdminPasswordViaApi,
   fetchAdminUsers,
   loginAdminSession,
 } from "../services/userAccountService";
@@ -110,6 +112,15 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
   const [quickEmail, setQuickEmail] = useState("");
   const [quickDuration, setQuickDuration] = useState<AdminDurationDays>(30);
   const [quickActivating, setQuickActivating] = useState(false);
+
+  // Change password modal state
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [currentPasswordInput, setCurrentPasswordInput] = useState("");
+  const [newPasswordInput, setNewPasswordInput] = useState("");
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState("");
+  const [showChangePasswords, setShowChangePasswords] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [changePasswordError, setChangePasswordError] = useState<string | null>(null);
 
   // Toast notification
   const [toast, setToast] = useState<{
@@ -233,6 +244,68 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
     setUsers([]);
     setUsersError(null);
     setToast(null);
+    setChangePasswordOpen(false);
+    setCurrentPasswordInput("");
+    setNewPasswordInput("");
+    setConfirmPasswordInput("");
+    setChangePasswordError(null);
+  };
+
+  const openChangePasswordModal = () => {
+    setCurrentPasswordInput("");
+    setNewPasswordInput("");
+    setConfirmPasswordInput("");
+    setChangePasswordError(null);
+    setShowChangePasswords(false);
+    setChangePasswordOpen(true);
+  };
+
+  const handleChangePasswordSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!adminToken) return;
+    setChangePasswordError(null);
+
+    if (!currentPasswordInput) {
+      setChangePasswordError("Password saat ini wajib diisi.");
+      return;
+    }
+    if (newPasswordInput.length < 8) {
+      setChangePasswordError("Password baru minimal 8 karakter.");
+      return;
+    }
+    if (newPasswordInput !== confirmPasswordInput) {
+      setChangePasswordError("Konfirmasi password baru tidak sama.");
+      return;
+    }
+    if (newPasswordInput === currentPasswordInput) {
+      setChangePasswordError("Password baru harus berbeda dari password saat ini.");
+      return;
+    }
+
+    setChangingPassword(true);
+    try {
+      const res = await changeAdminPasswordViaApi(adminToken, {
+        currentPassword: currentPasswordInput,
+        newPassword: newPasswordInput,
+        confirmPassword: confirmPasswordInput,
+      });
+      setAdminToken(res.token);
+      setChangePasswordOpen(false);
+      setCurrentPasswordInput("");
+      setNewPasswordInput("");
+      setConfirmPasswordInput("");
+      showToast(
+        "success",
+        "Password Admin Diperbarui",
+        res.warning ? `${res.message} (${res.warning})` : res.message
+      );
+    } catch (err) {
+      setChangePasswordError(
+        err instanceof Error ? err.message : "Gagal memperbarui password admin."
+      );
+    } finally {
+      setChangingPassword(false);
+    }
   };
 
   const handleActivateUser = async (
@@ -358,9 +431,6 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
               <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
                 Login Dashboard Admin
               </h1>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                Masuk untuk melihat daftar pendaftar baru dan mengaktifkan paket Premium Active pengguna.
-              </p>
             </div>
 
             {loginError && (
@@ -470,9 +540,18 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={openChangePasswordModal}
+              className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-slate-600" />
+              <span className="hidden sm:inline">Ganti Password</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void loadUsers({ silent: true })}
               disabled={refreshing || loadingUsers}
-              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
+              className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${refreshing || loadingUsers ? "animate-spin" : ""}`}
@@ -491,6 +570,141 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
           </div>
         </div>
       </header>
+
+      {/* Change Password Modal */}
+      {changePasswordOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-change-password-title"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 space-y-5 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-700">
+                  <KeyRound className="w-4 h-4 shrink-0" />
+                  <span>Keamanan Akun Admin</span>
+                </div>
+                <h2
+                  id="admin-change-password-title"
+                  className="text-lg font-extrabold text-slate-900"
+                >
+                  Ganti Password Admin
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChangePasswordOpen(false)}
+                disabled={changingPassword}
+                aria-label="Tutup modal ganti password"
+                className="min-w-[36px] min-h-[36px] rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {changePasswordError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{changePasswordError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleChangePasswordSubmit} className="space-y-3.5">
+              <div className="space-y-1">
+                <label
+                  htmlFor="admin-current-password"
+                  className="block text-xs font-bold text-slate-700"
+                >
+                  Password Saat Ini
+                </label>
+                <input
+                  id="admin-current-password"
+                  type={showChangePasswords ? "text" : "password"}
+                  autoComplete="current-password"
+                  value={currentPasswordInput}
+                  onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                  placeholder="Masukkan password saat ini"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 text-sm text-slate-900"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="admin-new-password"
+                  className="block text-xs font-bold text-slate-700"
+                >
+                  Password Baru (minimal 8 karakter)
+                </label>
+                <input
+                  id="admin-new-password"
+                  type={showChangePasswords ? "text" : "password"}
+                  autoComplete="new-password"
+                  value={newPasswordInput}
+                  onChange={(e) => setNewPasswordInput(e.target.value)}
+                  placeholder="Minimal 8 karakter"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 text-sm text-slate-900"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="admin-confirm-password"
+                  className="block text-xs font-bold text-slate-700"
+                >
+                  Konfirmasi Password Baru
+                </label>
+                <input
+                  id="admin-confirm-password"
+                  type={showChangePasswords ? "text" : "password"}
+                  autoComplete="new-password"
+                  value={confirmPasswordInput}
+                  onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                  placeholder="Ulangi password baru"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 text-sm text-slate-900"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowChangePasswords((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                {showChangePasswords ? (
+                  <EyeOff className="w-3.5 h-3.5" />
+                ) : (
+                  <Eye className="w-3.5 h-3.5" />
+                )}
+                <span>{showChangePasswords ? "Sembunyikan password" : "Tampilkan password"}</span>
+              </button>
+
+              <div className="pt-1 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setChangePasswordOpen(false)}
+                  disabled={changingPassword}
+                  className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={changingPassword}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  {changingPassword ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <KeyRound className="w-4 h-4" />
+                  )}
+                  <span>{changingPassword ? "Menyimpan..." : "Simpan Password Baru"}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toast && (

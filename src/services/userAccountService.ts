@@ -964,3 +964,42 @@ export async function activateUserPremiumViaAdmin(
   }>(res);
 }
 
+export async function changeAdminPasswordViaApi(
+  token: string,
+  params: {
+    currentPassword: string;
+    newPassword: string;
+    confirmPassword: string;
+  }
+): Promise<{
+  username: string;
+  token: string;
+  expiresAt: number;
+  storageMode?: "supabase" | "memory";
+  warning?: string;
+  message: string;
+}> {
+  const res = await fetch(buildApiUrl("/api/admin/change-password"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      currentPassword: params.currentPassword,
+      newPassword: params.newPassword,
+      confirmPassword: params.confirmPassword,
+    }),
+  });
+  return parseSafeAdminJson<{
+    username: string;
+    token: string;
+    expiresAt: number;
+    storageMode?: "supabase" | "memory";
+    warning?: string;
+    message: string;
+  }>(res);
+}
+
+

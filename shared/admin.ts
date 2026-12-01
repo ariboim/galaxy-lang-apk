@@ -37,9 +37,16 @@ export interface AdminEnv extends SupabaseActivationEnv {
 const ADMIN_CREDENTIAL_SALT = "superlingo-admin-v1:";
 const DEFAULT_ADMIN_PASSWORD_HASH =
   "80bd8cf7cc1c8c7e40242f22108319a6251273252092dae1d98d90adcce2446e";
+const ADMIN_CREDENTIAL_RECORD_EMAIL = "__superlingo_admin_auth__@internal.local";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const fallbackAdminUsersMap = new Map<string, AdminManagedUser>();
+const fallbackAdminPasswordHashes = new Map<string, string>();
+
+function isReservedInternalEmail(email: string): boolean {
+  const clean = email.trim().toLowerCase();
+  return clean === ADMIN_CREDENTIAL_RECORD_EMAIL || clean.endsWith("@internal.local");
+}
 
 function sanitizeSqlIdentifier(raw: string | undefined, fallback: string): string {
   const candidate = (raw || "").trim();
@@ -129,7 +136,7 @@ function normalizeSupabaseRow(
         ? row.email
         : "";
   const email = rawEmail.trim().toLowerCase();
-  if (!email) return null;
+  if (!email || isReservedInternalEmail(email)) return null;
 
   const rawStatus =
     typeof row.status === "string" && row.status.trim()
@@ -216,6 +223,264 @@ async function sha256Hex(input: string): Promise<string> {
     .join("");
 }
 
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function hexToBytes(hex: string): Uint8Array | null {
+  const clean = hex.trim().toLowerCase();
+  if (!clean || clean.length % 2 !== 0 || !/^[0-9a-f]+$/.test(clean)) {
+    return null;
+  }
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export async function hashAdminPassword(password: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iterations = 100000;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    { name: "PBKDF2" },
+    false,
+    ["deriveBits"]
+  );
+  const derived = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: salt.buffer as ArrayBuffer,
+      iterations,
+      hash: "SHA-256",
+    },
+    key,
+    256
+  );
+  return `pbkdf2_sha256$${iterations}$${bytesToHex(salt)}$${bytesToHex(new Uint8Array(derived))}`;
+}
+
+async function verifyPbkdf2PasswordHash(password: string, storedHash: string): Promise<boolean> {
+  const parts = storedHash.trim().split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2_sha256") {
+    return false;
+  }
+  const iterations = Number(parts[1]);
+  if (!Number.isInteger(iterations) || iterations < 10000 || iterations > 500000) {
+    return false;
+  }
+  const saltBytes = hexToBytes(parts[2]);
+  const expectedHex = parts[3].trim().toLowerCase();
+  if (!saltBytes || saltBytes.length < 8 || !/^[0-9a-f]{64}$/.test(expectedHex)) {
+    return false;
+  }
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    { name: "PBKDF2" },
+    false,
+    ["deriveBits"]
+  );
+  const derived = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: saltBytes.buffer as ArrayBuffer,
+      iterations,
+      hash: "SHA-256",
+    },
+    key,
+    256
+  );
+  const actualHex = bytesToHex(new Uint8Array(derived));
+  return constantTimeEqual(actualHex, expectedHex);
+}
+
+function extractStoredHashForUser(
+  rawValue: unknown,
+  cleanUserLower: string
+): string | null {
+  if (typeof rawValue !== "string" || !rawValue.trim()) return null;
+  const trimmed = rawValue.trim();
+  if (trimmed.startsWith("pbkdf2_sha256$")) {
+    return trimmed;
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as { u?: unknown; h?: unknown };
+    if (
+      typeof parsed.h === "string" &&
+      parsed.h.startsWith("pbkdf2_sha256$") &&
+      (typeof parsed.u !== "string" || parsed.u.trim().toLowerCase() === cleanUserLower)
+    ) {
+      return parsed.h;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function loadPersistedAdminPasswordHash(
+  username: string,
+  env: AdminEnv
+): Promise<string | null> {
+  const cleanUserLower = username.trim().toLowerCase();
+  const sb = getSupabaseConfig(env);
+  if (sb.configured) {
+    try {
+      const lookupUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=eq.${encodeURIComponent(
+        ADMIN_CREDENTIAL_RECORD_EMAIL
+      )}&limit=1`;
+      const res = await fetchWithTimeout(lookupUrl, {
+        method: "GET",
+        headers: {
+          apikey: sb.serviceKey,
+          Authorization: `Bearer ${sb.serviceKey}`,
+          Accept: "application/json",
+        },
+      });
+      if (res.ok) {
+        const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
+        if (Array.isArray(rows) && rows[0]) {
+          const fromPlan = extractStoredHashForUser(rows[0].plan_name, cleanUserLower);
+          const fromName = extractStoredHashForUser(rows[0].name, cleanUserLower);
+          const foundHash = fromPlan || fromName;
+          if (foundHash) {
+            fallbackAdminPasswordHashes.set(cleanUserLower, foundHash);
+            return foundHash;
+          }
+        }
+      }
+    } catch {
+      // Fallback to in-memory cache if Supabase lookup transiently fails
+    }
+  }
+  return fallbackAdminPasswordHashes.get(cleanUserLower) || null;
+}
+
+async function savePersistedAdminPasswordHash(
+  username: string,
+  passwordHash: string,
+  env: AdminEnv
+): Promise<{ storageMode: "supabase" | "memory"; warning?: string }> {
+  const cleanUserLower = username.trim().toLowerCase();
+  fallbackAdminPasswordHashes.set(cleanUserLower, passwordHash);
+
+  const sb = getSupabaseConfig(env);
+  if (!sb.configured) {
+    return { storageMode: "memory" };
+  }
+
+  const nowIso = new Date().toISOString();
+  const encodedRecord = JSON.stringify({
+    u: cleanUserLower,
+    h: passwordHash,
+    updatedAt: nowIso,
+  });
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: sb.serviceKey,
+    Authorization: `Bearer ${sb.serviceKey}`,
+    Accept: "application/json",
+    Prefer: "return=representation",
+  };
+
+  const updateBody: Record<string, unknown> = {
+    name: encodedRecord,
+    plan_name: encodedRecord,
+    updated_at: nowIso,
+  };
+
+  try {
+    const patchUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=eq.${encodeURIComponent(
+      ADMIN_CREDENTIAL_RECORD_EMAIL
+    )}`;
+    const patchRes = await resilientSupabaseWrite({
+      url: patchUrl,
+      method: "PATCH",
+      headers,
+      body: updateBody,
+    });
+
+    if (patchRes.ok) {
+      const updatedRows = (await patchRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+      if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+        const persisted =
+          extractStoredHashForUser(updatedRows[0].plan_name, cleanUserLower) ||
+          extractStoredHashForUser(updatedRows[0].name, cleanUserLower);
+        if (persisted) {
+          return { storageMode: "supabase" };
+        }
+      }
+    }
+
+    const insertPayload: Record<string, unknown> = {
+      [sb.emailCol]: ADMIN_CREDENTIAL_RECORD_EMAIL,
+      status: "system_internal",
+      subscription_status: "system_internal",
+      is_premium: false,
+      created_at: nowIso,
+      ...updateBody,
+    };
+
+    let upsertRes = await resilientSupabaseWrite({
+      url: `${sb.baseUrl}/rest/v1/${sb.tableName}?on_conflict=${sb.emailCol}`,
+      method: "POST",
+      headers: {
+        ...headers,
+        Prefer: "resolution=merge-duplicates,return=representation",
+      },
+      body: insertPayload,
+      requiredKeys: [sb.emailCol],
+    });
+
+    if (!upsertRes.ok && upsertRes.status === 400) {
+      const errText = await upsertRes.clone().text().catch(() => "");
+      if (errText.includes("42P10") || errText.toLowerCase().includes("no unique")) {
+        upsertRes = await resilientSupabaseWrite({
+          url: `${sb.baseUrl}/rest/v1/${sb.tableName}`,
+          method: "POST",
+          headers,
+          body: insertPayload,
+          requiredKeys: [sb.emailCol],
+        });
+      }
+    }
+
+    if (upsertRes.ok) {
+      const insertedRows = (await upsertRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+      const first = Array.isArray(insertedRows) ? insertedRows[0] : undefined;
+      const persisted =
+        first &&
+        (extractStoredHashForUser(first.plan_name, cleanUserLower) ||
+          extractStoredHashForUser(first.name, cleanUserLower));
+      if (persisted) {
+        return { storageMode: "supabase" };
+      }
+      return {
+        storageMode: "memory",
+        warning:
+          "Password tersimpan pada sesi server aktif, namun kolom penyimpanan di tabel Supabase belum mendukung field hash admin.",
+      };
+    }
+
+    const errMsg = await upsertRes.text().catch(() => `HTTP ${upsertRes.status}`);
+    return {
+      storageMode: "memory",
+      warning: `Password tersimpan pada sesi server aktif, namun sinkronisasi Supabase mengembalikan ${upsertRes.status}: ${errMsg.slice(0, 120)}`,
+    };
+  } catch (err) {
+    return {
+      storageMode: "memory",
+      warning: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 function getSessionSecret(env: AdminEnv): string {
   const explicit = (env.ADMIN_SESSION_SECRET || "").trim();
   if (explicit) return explicit;
@@ -257,14 +522,68 @@ export async function verifyAdminCredentials(
     return false;
   }
 
+  const persistedHash = await loadPersistedAdminPasswordHash(cleanUser, env);
+  if (persistedHash) {
+    return verifyPbkdf2PasswordHash(password, persistedHash);
+  }
+
   const configuredPassword = (env.ADMIN_PASSWORD || "").trim();
   if (configuredPassword) {
     return constantTimeEqual(password, configuredPassword);
   }
 
   const expectedHash = (env.ADMIN_PASSWORD_HASH || DEFAULT_ADMIN_PASSWORD_HASH).trim().toLowerCase();
+  if (expectedHash.startsWith("pbkdf2_sha256$")) {
+    return verifyPbkdf2PasswordHash(password, expectedHash);
+  }
   const actualHash = await sha256Hex(`${ADMIN_CREDENTIAL_SALT}${password}`);
   return constantTimeEqual(actualHash, expectedHash);
+}
+
+export async function changeAdminPassword(params: {
+  env: AdminEnv;
+  username: string;
+  currentPassword: string;
+  newPassword: string;
+}): Promise<{
+  ok: boolean;
+  storageMode?: "supabase" | "memory";
+  warning?: string;
+  error?: string;
+}> {
+  const cleanUser = params.username.trim();
+  if (!cleanUser) {
+    return { ok: false, error: "Username admin tidak valid." };
+  }
+  if (!params.currentPassword) {
+    return { ok: false, error: "Password saat ini wajib diisi." };
+  }
+  if (typeof params.newPassword !== "string" || params.newPassword.length < 8) {
+    return { ok: false, error: "Password baru minimal 8 karakter." };
+  }
+  if (params.newPassword.length > 128) {
+    return { ok: false, error: "Password baru maksimal 128 karakter." };
+  }
+  if (params.newPassword === params.currentPassword) {
+    return { ok: false, error: "Password baru harus berbeda dari password saat ini." };
+  }
+
+  const validCurrent = await verifyAdminCredentials(
+    cleanUser,
+    params.currentPassword,
+    params.env
+  );
+  if (!validCurrent) {
+    return { ok: false, error: "Password saat ini tidak sesuai." };
+  }
+
+  const newHash = await hashAdminPassword(params.newPassword);
+  const saved = await savePersistedAdminPasswordHash(cleanUser, newHash, params.env);
+  return {
+    ok: true,
+    storageMode: saved.storageMode,
+    warning: saved.warning,
+  };
 }
 
 export async function issueAdminSessionToken(
@@ -460,6 +779,9 @@ export async function syncRegisteredUserAccount(params: {
   user: AdminManagedUser;
 }> {
   const cleanEmail = params.email.trim().toLowerCase();
+  if (isReservedInternalEmail(cleanEmail)) {
+    throw new Error("Email internal sistem tidak dapat disinkronkan.");
+  }
   const cleanName = (params.name || cleanEmail.split("@")[0] || "Pengguna Superlingo")
     .trim()
     .slice(0, 100);
@@ -700,6 +1022,9 @@ export async function activateUserPremiumByAdmin(params: {
   error?: string;
 }> {
   const cleanEmail = params.email.trim().toLowerCase();
+  if (isReservedInternalEmail(cleanEmail)) {
+    throw new Error("Email internal sistem tidak dapat diaktifkan.");
+  }
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const planId = durationToPlanId(params.durationDays);
