@@ -14,6 +14,7 @@ import {
   getMayarPlan,
   inspectMayarWebhookEvent,
   queryMayarApiForPaidTransaction,
+  querySupabaseForActiveSubscription,
   recordMayarWebhookPayload,
   sendFonnteWhatsAppConfirmation,
   updateSupabaseUserStatusOnPurchase,
@@ -1148,6 +1149,15 @@ Include:
     });
   });
 
+  app.get("/api/mayar/verify-payment", (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      status: "ready",
+      message: "Mayar verify-payment endpoint is active. Gunakan POST untuk verifikasi transaksi.",
+      path: "/api/mayar/verify-payment",
+    });
+  });
+
   app.post("/api/mayar/verify-payment", async (req, res) => {
     try {
       const authHeader =
@@ -1219,14 +1229,33 @@ Include:
             })
           : null;
 
-      const verifiedPayment = webhookMatch || apiMatch;
+      const supabaseMatch =
+        !webhookMatch && !apiMatch
+          ? await querySupabaseForActiveSubscription({
+              env: {
+                SUPABASE_URL: process.env.SUPABASE_URL,
+                SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+                SUPABASE_USERS_TABLE: process.env.SUPABASE_USERS_TABLE,
+                SUPABASE_EMAIL_COLUMN: process.env.SUPABASE_EMAIL_COLUMN,
+                SUPABASE_ACTIVE_STATUS: process.env.SUPABASE_ACTIVE_STATUS,
+              },
+              email: verifiedEmail,
+              planId: requestedPlan.id as MayarPlanId,
+              startedAt: safeStartedAt,
+              transactionId: safeTxId,
+            })
+          : null;
+
+      const verifiedPayment = webhookMatch || apiMatch || supabaseMatch;
       if (!verifiedPayment) {
         res.json({
+          ok: true,
           status: "pending",
           apiConfigured: Boolean(apiKey),
-          message: apiKey
-            ? "Pembayaran belum tercatat lunas di Mayar. Jika baru saja membayar, tunggu beberapa detik hingga sistem selesai memverifikasi."
-            : "Menunggu konfirmasi otomatis dari Mayar (webhook / API key Mayar). Pastikan pembayaran selesai menggunakan email akun Superlingo Anda.",
+          message:
+            apiKey || (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY)
+              ? "Pembayaran belum tercatat lunas di Mayar. Jika baru saja membayar, tunggu beberapa detik hingga sistem selesai memverifikasi."
+              : "Menunggu konfirmasi otomatis dari Mayar (webhook / API key Mayar). Pastikan pembayaran selesai menggunakan email akun Superlingo Anda.",
         });
         return;
       }

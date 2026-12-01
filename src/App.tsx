@@ -150,6 +150,8 @@ export default function App() {
   const [now, setNow] = useState(() => Date.now());
   const [logoFailed, setLogoFailed] = useState(false);
   const [mayarActivationNotice, setMayarActivationNotice] = useState<string | null>(null);
+  const autoVerifyInFlightRef = useRef(false);
+  const lastAutoVerifyAtRef = useRef(0);
 
   const latestStateRef = useRef({
     activeLanguage,
@@ -615,46 +617,70 @@ export default function App() {
     [activatePass, activeLanguage.code, authUser]
   );
 
-  // Auto-verify pending Mayar checkout or return-URL callback when user is signed in
+  // Auto-verify pending Mayar checkout or return-URL callback when user returns/focuses/reloads
   useEffect(() => {
     if (!authUser || hasActivePass) return;
 
-    const urlParams = new URLSearchParams(window.location.search);
-    const paymentParam = (urlParams.get("payment") || "").toLowerCase();
-    const mayarStatusParam = (
-      urlParams.get("mayar_status") ||
-      urlParams.get("status") ||
-      ""
-    ).toLowerCase();
-    const txIdParam = urlParams.get("transaction_id") || urlParams.get("tx_id") || undefined;
-    const planParam = urlParams.get("plan") || undefined;
-    const isMayarReturn =
-      paymentParam.includes("mayar") ||
-      paymentParam === "success" ||
-      mayarStatusParam === "paid" ||
-      mayarStatusParam === "success" ||
-      Boolean(txIdParam);
-
-    const pending = readPendingMayarCheckout();
-    if (!pending && !isMayarReturn) return;
-
-    const targetPlan = getMayarPlan(planParam || pending?.planId || "30_days");
-    const targetLangCode = pending?.languageCode || activeLanguage.code;
-    const targetLangName = pending?.languageName || activeLanguage.name;
-    const targetOrderRef = pending?.orderRef;
-    const targetStartedAt = pending?.startedAt;
-
     let cancelled = false;
-    void verifyMayarPaymentWithServer({
-      planId: targetPlan.id,
-      languageCode: targetLangCode,
-      languageName: targetLangName,
-      orderRef: targetOrderRef,
-      startedAt: targetStartedAt,
-      transactionId: txIdParam,
-    })
-      .then((result) => {
+
+    const runAutoVerify = async (fromFocusOrVisibility = false) => {
+      if (cancelled || autoVerifyInFlightRef.current) return;
+
+      const urlParams = new URLSearchParams(window.location.search);
+      const paymentParam = (urlParams.get("payment") || "").toLowerCase();
+      const mayarStatusParam = (
+        urlParams.get("mayar_status") ||
+        urlParams.get("status") ||
+        ""
+      ).toLowerCase();
+      const txIdParam =
+        urlParams.get("transaction_id") ||
+        urlParams.get("tx_id") ||
+        urlParams.get("id") ||
+        undefined;
+      const refParam =
+        urlParams.get("ref") ||
+        urlParams.get("order_ref") ||
+        undefined;
+      const planParam = urlParams.get("plan") || undefined;
+      const isMayarReturn =
+        paymentParam.includes("mayar") ||
+        paymentParam === "success" ||
+        mayarStatusParam === "paid" ||
+        mayarStatusParam === "success" ||
+        mayarStatusParam === "settled" ||
+        Boolean(txIdParam) ||
+        Boolean(refParam);
+
+      const pending = readPendingMayarCheckout();
+      if (!pending && !isMayarReturn) return;
+
+      const nowMs = Date.now();
+      if (fromFocusOrVisibility && nowMs - lastAutoVerifyAtRef.current < 3000) {
+        return;
+      }
+
+      autoVerifyInFlightRef.current = true;
+      lastAutoVerifyAtRef.current = nowMs;
+
+      const targetPlan = getMayarPlan(planParam || pending?.planId || "30_days");
+      const targetLangCode = pending?.languageCode || activeLanguage.code;
+      const targetLangName = pending?.languageName || activeLanguage.name;
+      const targetOrderRef = refParam || pending?.orderRef;
+      const targetStartedAt = pending?.startedAt;
+
+      try {
+        const result = await verifyMayarPaymentWithServer({
+          planId: targetPlan.id,
+          languageCode: targetLangCode,
+          languageName: targetLangName,
+          orderRef: targetOrderRef,
+          startedAt: targetStartedAt,
+          transactionId: txIdParam,
+        });
+
         if (cancelled) return;
+
         if (result.status === "paid") {
           clearPendingMayarCheckout();
           const activatedPlan = getMayarPlan(result.planId || targetPlan.id);
@@ -679,20 +705,52 @@ export default function App() {
               mayarCustomerId: result.mayarCustomerId,
             }
           );
+
           if (isMayarReturn) {
-            const cleanUrl = window.location.pathname;
+            const cleanedParams = new URLSearchParams(window.location.search);
+            [
+              "payment",
+              "mayar_status",
+              "status",
+              "transaction_id",
+              "tx_id",
+              "id",
+              "ref",
+              "order_ref",
+              "plan",
+              "email",
+            ].forEach((key) => cleanedParams.delete(key));
+            const remainingQuery = cleanedParams.toString();
+            const cleanUrl = remainingQuery
+              ? `${window.location.pathname}?${remainingQuery}`
+              : window.location.pathname;
             window.history.replaceState({}, "", cleanUrl);
           }
-        } else if (isMayarReturn) {
+        } else if (!fromFocusOrVisibility && isMayarReturn) {
           setCheckoutOpen(true);
         }
-      })
-      .catch((err) => {
+      } catch (err) {
         console.error("Mayar auto-verify warning:", err);
-      });
+      } finally {
+        autoVerifyInFlightRef.current = false;
+      }
+    };
+
+    void runAutoVerify(false);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        void runAutoVerify(true);
+      }
+    };
+
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
 
     return () => {
       cancelled = true;
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
   }, [activeLanguage.code, activeLanguage.name, authUser, handleActivatePass, hasActivePass]);
 

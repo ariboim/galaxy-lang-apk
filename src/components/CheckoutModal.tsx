@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Calendar,
   CheckCircle2,
@@ -123,8 +123,11 @@ export function CheckoutModal({
   );
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [activationNotice, setActivationNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const checkInFlightRef = useRef(false);
+  const lastCheckAtRef = useRef(0);
 
   useEffect(() => {
     if (isOpen) {
@@ -138,8 +141,11 @@ export function CheckoutModal({
         setSelectedPlanId(testModeNow ? MAYAR_TEST_PLAN.id : "30_days");
       }
       setError(null);
+      if (!hasActivePass) {
+        setActivationNotice(null);
+      }
     }
-  }, [isOpen]);
+  }, [hasActivePass, isOpen]);
 
   useEffect(() => {
     if (!isOpen && !hasActivePass) return;
@@ -150,17 +156,48 @@ export function CheckoutModal({
   const checkPaymentNow = useCallback(
     async (silent = false) => {
       if (!isAuthenticated || !pendingCheckout || hasActivePass) return;
+      if (checkInFlightRef.current) return;
+
+      const nowMs = Date.now();
+      if (silent && nowMs - lastCheckAtRef.current < 3000) {
+        return;
+      }
+
+      checkInFlightRef.current = true;
+      lastCheckAtRef.current = nowMs;
+
       if (!silent) {
         setCheckingStatus(true);
         setError(null);
       }
+
+      let txIdFromUrl: string | undefined;
+      let refFromUrl: string | undefined;
+      if (typeof window !== "undefined") {
+        try {
+          const urlParams = new URLSearchParams(window.location.search);
+          txIdFromUrl =
+            urlParams.get("transaction_id") ||
+            urlParams.get("tx_id") ||
+            urlParams.get("id") ||
+            undefined;
+          refFromUrl =
+            urlParams.get("ref") ||
+            urlParams.get("order_ref") ||
+            undefined;
+        } catch {
+          // ignore URL parsing errors
+        }
+      }
+
       try {
         const result = await verifyMayarPaymentWithServer({
           planId: pendingCheckout.planId,
           languageCode: pendingCheckout.languageCode || language.code,
           languageName: pendingCheckout.languageName || language.name,
-          orderRef: pendingCheckout.orderRef,
+          orderRef: refFromUrl || pendingCheckout.orderRef,
           startedAt: pendingCheckout.startedAt,
+          transactionId: txIdFromUrl,
         });
 
         if (result.status === "paid") {
@@ -168,6 +205,10 @@ export function CheckoutModal({
           clearPendingMayarCheckout();
           setPendingCheckout(null);
           setStatusMessage(null);
+          setError(null);
+          setActivationNotice(
+            `Pembayaran ${plan.label} (${plan.priceLabel}) berhasil terkonfirmasi! Akses penuh Anda kini aktif.`
+          );
           onActivatePass(
             {
               active: true,
@@ -177,7 +218,7 @@ export function CheckoutModal({
               expiresAt:
                 result.expiresAt ||
                 Date.now() + plan.durationDays * 24 * 60 * 60 * 1000,
-              orderRef: result.orderRef || pendingCheckout.orderRef,
+              orderRef: result.orderRef || refFromUrl || pendingCheckout.orderRef,
               paymentMethod: "Mayar",
               planId: plan.id,
               planLabel: result.plan || plan.label,
@@ -204,6 +245,7 @@ export function CheckoutModal({
           );
         }
       } finally {
+        checkInFlightRef.current = false;
         if (!silent) {
           setCheckingStatus(false);
         }
@@ -219,11 +261,11 @@ export function CheckoutModal({
     void checkPaymentNow(true);
     const intervalId = window.setInterval(() => {
       void checkPaymentNow(true);
-    }, 4000);
+    }, 4500);
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === "visible") {
-        void checkPaymentNow(false);
+        void checkPaymentNow(true);
       }
     };
 
@@ -322,6 +364,12 @@ export function CheckoutModal({
 
         {hasActivePass && activePass ? (
           <div className="py-5 space-y-5">
+            {activationNotice && (
+              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 flex items-start gap-2.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <span>{activationNotice}</span>
+              </div>
+            )}
             <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-center space-y-2">
               <p className="text-xs font-semibold text-emerald-700">
                 {activePass.planLabel || "Superlingo Pass"} · Ref {activePass.orderRef}

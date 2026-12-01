@@ -564,20 +564,59 @@ export async function verifyMayarPaymentWithServer(params: {
   }
 
   const idToken = await currentUser.getIdToken();
-  const res = await fetch(buildApiUrl("/api/mayar/verify-payment"), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify(params),
-  });
+  const endpoint = buildApiUrl("/api/mayar/verify-payment");
 
-  const data = (await res.json()) as MayarVerificationResponse & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || "Gagal memverifikasi status pembayaran Mayar.");
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(params),
+    });
+  } catch (networkErr) {
+    console.error("[Mayar Verify] Network error:", networkErr);
+    throw new Error(
+      "Tidak dapat terhubung ke server pengecekan pembayaran. Periksa koneksi internet Anda lalu coba lagi."
+    );
   }
-  return data;
+
+  const rawText = await res.text();
+  let parsed: (MayarVerificationResponse & { error?: string }) | null = null;
+
+  if (rawText.trim()) {
+    try {
+      parsed = JSON.parse(rawText) as MayarVerificationResponse & { error?: string };
+    } catch (parseErr) {
+      console.error("[Mayar Verify] Non-JSON response:", {
+        status: res.status,
+        endpoint,
+        preview: rawText.slice(0, 200),
+        parseErr,
+      });
+      throw new Error(
+        `Server pengecekan pembayaran mengembalikan respons bukan JSON valid (HTTP ${res.status}). Pastikan endpoint /api/mayar/verify-payment aktif di Cloudflare.`
+      );
+    }
+  }
+
+  if (!parsed) {
+    throw new Error(
+      `Server pengecekan pembayaran mengembalikan respons kosong (HTTP ${res.status}). Coba muat ulang halaman atau periksa fungsi /api/mayar/verify-payment di Cloudflare.`
+    );
+  }
+
+  if (!res.ok) {
+    throw new Error(
+      parsed.error ||
+        `Gagal memverifikasi status pembayaran Mayar (HTTP ${res.status}).`
+    );
+  }
+
+  return parsed;
 }
 
 export async function syncSubscriptionToFirestore(params: {

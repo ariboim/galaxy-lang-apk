@@ -111,7 +111,7 @@ export interface VerifiedMayarPayment {
   amount: number;
   planId: MayarPlanId;
   paidAt: number;
-  source: "mayar_webhook" | "mayar_api";
+  source: "mayar_webhook" | "mayar_api" | "supabase_db";
 }
 
 const verifiedPaymentsByEmail = new Map<string, VerifiedMayarPayment[]>();
@@ -343,23 +343,32 @@ export async function queryMayarApiForPaidTransaction(params: {
   const endpoints = [
     "https://api.mayar.id/hl/v1/transactions?page=1&pageSize=30",
     "https://api.mayar.id/hl/v1/payment/list?page=1&pageSize=30",
+    "https://api.mayar.id/hl/v1/payment?page=1&pageSize=30",
   ];
 
   for (const endpoint of endpoints) {
     try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
       const res = await fetch(endpoint, {
         method: "GET",
         headers: {
           Authorization: `Bearer ${cleanKey}`,
           Accept: "application/json",
         },
+        signal: controller.signal,
       });
+      clearTimeout(timeoutId);
       if (!res.ok) continue;
 
-      const json = (await res.json()) as {
-        data?: unknown[];
-        transactions?: unknown[];
-      };
+      const rawText = await res.text();
+      if (!rawText.trim()) continue;
+      let json: { data?: unknown[]; transactions?: unknown[] };
+      try {
+        json = JSON.parse(rawText) as { data?: unknown[]; transactions?: unknown[] };
+      } catch {
+        continue;
+      }
       const items = Array.isArray(json.data)
         ? json.data
         : Array.isArray(json.transactions)
@@ -920,5 +929,115 @@ export async function sendFonnteWhatsAppConfirmation(params: {
     return { ok: false, error: msg };
   }
 }
+
+export async function querySupabaseForActiveSubscription(params: {
+  env: SupabaseActivationEnv;
+  email: string;
+  planId: MayarPlanId;
+  startedAt?: number;
+  transactionId?: string;
+}): Promise<VerifiedMayarPayment | null> {
+  const safeSupabaseUrl = isSafeOutboundWebhookUrl(params.env.SUPABASE_URL);
+  const serviceKey = (params.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  const targetEmail = params.email.trim().toLowerCase();
+  if (!safeSupabaseUrl || !serviceKey || !targetEmail) {
+    return null;
+  }
+
+  const baseUrl = safeSupabaseUrl.replace(/\/+$/, "");
+  const tableName = sanitizeSqlIdentifier(params.env.SUPABASE_USERS_TABLE, "users");
+  const emailCol = sanitizeSqlIdentifier(params.env.SUPABASE_EMAIL_COLUMN, "email");
+  const activeStatus = (params.env.SUPABASE_ACTIVE_STATUS || "active").trim().toLowerCase();
+
+  const queryUrl = `${baseUrl}/rest/v1/${tableName}?${emailCol}=eq.${encodeURIComponent(targetEmail)}&limit=1`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(queryUrl, {
+      method: "GET",
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        Accept: "application/json",
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (!res.ok) return null;
+
+    const rawText = await res.text();
+    if (!rawText.trim()) return null;
+    const rows = JSON.parse(rawText) as Array<Record<string, unknown>>;
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+
+    const row = rows[0];
+    const rowStatus = typeof row.status === "string" ? row.status.trim().toLowerCase() : "";
+    const rowSubStatus =
+      typeof row.subscription_status === "string"
+        ? row.subscription_status.trim().toLowerCase()
+        : "";
+    const isRowActive =
+      rowStatus === activeStatus ||
+      rowStatus === "active" ||
+      rowStatus === "premium" ||
+      rowSubStatus === "premium" ||
+      row.is_premium === true;
+
+    if (!isRowActive) return null;
+
+    const rowExpiresAt = normalizeTimestampMs(row.expires_at);
+    const hasFutureExpiry =
+      typeof row.expires_at === "string" || typeof row.expires_at === "number"
+        ? rowExpiresAt > Date.now()
+        : true;
+    if (!hasFutureExpiry) return null;
+
+    const rowTxId =
+      typeof row.mayar_transaction_id === "string" ? row.mayar_transaction_id.trim() : "";
+    const rowActivatedAt = normalizeTimestampMs(row.activated_at ?? row.updated_at);
+    const minTime =
+      typeof params.startedAt === "number" &&
+      Number.isFinite(params.startedAt) &&
+      params.startedAt > 0
+        ? params.startedAt - 15 * 60 * 1000
+        : Date.now() - 24 * 60 * 60 * 1000;
+
+    if (params.transactionId && rowTxId && rowTxId !== params.transactionId) {
+      return null;
+    }
+
+    if (!rowTxId && rowActivatedAt < minTime) {
+      return null;
+    }
+
+    const requestedPlan = getMayarPlan(params.planId);
+    const resolvedPlanId =
+      typeof row.plan_id === "string" && row.plan_id.trim()
+        ? getMayarPlan(row.plan_id.trim()).id
+        : requestedPlan.id;
+    const resolvedPlan = getMayarPlan(resolvedPlanId);
+
+    if (resolvedPlan.priceIdr < requestedPlan.priceIdr) {
+      return null;
+    }
+
+    return {
+      transactionId: rowTxId || params.transactionId || `SB-${Date.now()}`,
+      customerId: "",
+      customerEmail: targetEmail,
+      customerName:
+        typeof row.name === "string" ? row.name.trim().slice(0, 100) : "",
+      amount: resolvedPlan.priceIdr,
+      planId: resolvedPlan.id,
+      paidAt: rowActivatedAt,
+      source: "supabase_db",
+    };
+  } catch (err) {
+    console.error("[Mayar Verify] Supabase fallback lookup error:", err);
+    return null;
+  }
+}
+
 
 
