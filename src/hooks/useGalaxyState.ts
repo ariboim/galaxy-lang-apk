@@ -201,8 +201,8 @@ export function useGalaxyState() {
 
   const hasActivePass = useMemo(() => {
     if (!galaxyPass || !galaxyPass.active) return false;
-    return galaxyPass.languageCode === activeLanguage.code && galaxyPass.expiresAt > Date.now();
-  }, [galaxyPass, activeLanguage.code]);
+    return galaxyPass.expiresAt > Date.now();
+  }, [galaxyPass]);
 
   const isTrialAvailable = !trialUsed && !hasActivePass;
   const isPaywalled = trialUsed && !hasActivePass;

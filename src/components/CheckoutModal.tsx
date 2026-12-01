@@ -155,7 +155,7 @@ export function CheckoutModal({
 
   const checkPaymentNow = useCallback(
     async (silent = false) => {
-      if (!isAuthenticated || !pendingCheckout || hasActivePass) return;
+      if ((!isAuthenticated && !pendingCheckout?.email) || !pendingCheckout || hasActivePass) return;
       if (checkInFlightRef.current) return;
 
       const nowMs = Date.now();
@@ -198,6 +198,7 @@ export function CheckoutModal({
           orderRef: refFromUrl || pendingCheckout.orderRef,
           startedAt: pendingCheckout.startedAt,
           transactionId: txIdFromUrl,
+          email: userEmail || pendingCheckout.email,
         });
 
         if (result.status === "paid") {
@@ -256,7 +257,7 @@ export function CheckoutModal({
 
   // Automatic verification polling & instant tab-focus recheck when returning from Mayar
   useEffect(() => {
-    if (!isOpen || !isAuthenticated || !pendingCheckout || hasActivePass) return;
+    if (!isOpen || (!isAuthenticated && !pendingCheckout?.email) || !pendingCheckout || hasActivePass) return;
 
     void checkPaymentNow(true);
     const intervalId = window.setInterval(() => {

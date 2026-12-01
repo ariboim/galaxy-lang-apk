@@ -29,6 +29,7 @@ import { HeadsetTipCard } from "./components/HeadsetTipCard";
 import { JourneyPath } from "./components/JourneyPath";
 import { LanguagePicker } from "./components/LanguagePickerModal";
 import { LessonPracticeModal } from "./components/LessonPracticeModal";
+import { PaymentSuccessPage } from "./components/PaymentSuccessPage";
 import { PersonalDashboard } from "./components/PersonalDashboard";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { StreakAndLeaderboard } from "./components/StreakAndLeaderboard";
@@ -100,8 +101,23 @@ export default function App() {
     setDemoState,
   } = useGalaxyState();
 
+  const [isPaymentSuccessRoute, setIsPaymentSuccessRoute] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      const normalizedPath = window.location.pathname.replace(/\/+$/, "") || "/";
+      const pageParam = (new URLSearchParams(window.location.search).get("page") || "").toLowerCase();
+      return normalizedPath === "/payment-success" || pageParam === "payment-success";
+    } catch {
+      return false;
+    }
+  });
+
   const [activeTab, setActiveTab] = useState<AppTab>(() => {
     try {
+      const normalizedPath = window.location.pathname.replace(/\/+$/, "") || "/";
+      if (normalizedPath === "/dashboard") {
+        return "dashboard";
+      }
       const param = new URLSearchParams(window.location.search).get("tab");
       if (
         param === "journey" ||
@@ -117,6 +133,49 @@ export default function App() {
     }
     return "journey";
   });
+
+  const navigateAppRoute = useCallback((path: string, tab: AppTab) => {
+    setIsPaymentSuccessRoute(false);
+    setActiveTab(tab);
+    if (typeof window !== "undefined") {
+      try {
+        window.history.pushState({}, "", path);
+      } catch {
+        // ignore history API errors
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const normalizedPath = window.location.pathname.replace(/\/+$/, "") || "/";
+      const params = new URLSearchParams(window.location.search);
+      const pageParam = (params.get("page") || "").toLowerCase();
+      if (normalizedPath === "/payment-success" || pageParam === "payment-success") {
+        setIsPaymentSuccessRoute(true);
+        return;
+      }
+      setIsPaymentSuccessRoute(false);
+      if (normalizedPath === "/dashboard") {
+        setActiveTab("dashboard");
+        return;
+      }
+      const tabParam = params.get("tab");
+      if (
+        tabParam === "journey" ||
+        tabParam === "speak" ||
+        tabParam === "leaderboard" ||
+        tabParam === "languages" ||
+        tabParam === "dashboard"
+      ) {
+        setActiveTab(tabParam);
+      } else {
+        setActiveTab("journey");
+      }
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfileDoc | null>(null);
@@ -619,7 +678,7 @@ export default function App() {
 
   // Auto-verify pending Mayar checkout or return-URL callback when user returns/focuses/reloads
   useEffect(() => {
-    if (!authUser || hasActivePass) return;
+    if (isPaymentSuccessRoute || hasActivePass) return;
 
     let cancelled = false;
 
@@ -630,19 +689,24 @@ export default function App() {
       const paymentParam = (urlParams.get("payment") || "").toLowerCase();
       const mayarStatusParam = (
         urlParams.get("mayar_status") ||
+        urlParams.get("payment_status") ||
         urlParams.get("status") ||
         ""
       ).toLowerCase();
       const txIdParam =
         urlParams.get("transaction_id") ||
         urlParams.get("tx_id") ||
+        urlParams.get("invoice_id") ||
         urlParams.get("id") ||
         undefined;
       const refParam =
         urlParams.get("ref") ||
         urlParams.get("order_ref") ||
         undefined;
-      const planParam = urlParams.get("plan") || undefined;
+      const emailParam =
+        (urlParams.get("email") || urlParams.get("customer_email") || "").trim().toLowerCase() ||
+        undefined;
+      const planParam = urlParams.get("plan") || urlParams.get("plan_id") || undefined;
       const isMayarReturn =
         paymentParam.includes("mayar") ||
         paymentParam === "success" ||
@@ -655,15 +719,20 @@ export default function App() {
       const pending = readPendingMayarCheckout();
       if (!pending && !isMayarReturn) return;
 
+      const targetEmail = authUser?.email || emailParam || pending?.email;
+      if (!targetEmail && !txIdParam) return;
+
       const nowMs = Date.now();
-      if (fromFocusOrVisibility && nowMs - lastAutoVerifyAtRef.current < 3000) {
+      if (fromFocusOrVisibility && nowMs - lastAutoVerifyAtRef.current < 4000) {
         return;
       }
 
       autoVerifyInFlightRef.current = true;
       lastAutoVerifyAtRef.current = nowMs;
 
-      const targetPlan = getMayarPlan(planParam || pending?.planId || "30_days");
+      const targetPlanId = planParam
+        ? getMayarPlan(planParam).id
+        : pending?.planId;
       const targetLangCode = pending?.languageCode || activeLanguage.code;
       const targetLangName = pending?.languageName || activeLanguage.name;
       const targetOrderRef = refParam || pending?.orderRef;
@@ -671,19 +740,21 @@ export default function App() {
 
       try {
         const result = await verifyMayarPaymentWithServer({
-          planId: targetPlan.id,
+          planId: targetPlanId,
           languageCode: targetLangCode,
           languageName: targetLangName,
           orderRef: targetOrderRef,
           startedAt: targetStartedAt,
           transactionId: txIdParam,
+          email: targetEmail,
+          timeoutMs: 8000,
         });
 
         if (cancelled) return;
 
         if (result.status === "paid") {
           clearPendingMayarCheckout();
-          const activatedPlan = getMayarPlan(result.planId || targetPlan.id);
+          const activatedPlan = getMayarPlan(result.planId || targetPlanId || "30_days");
           handleActivatePass(
             {
               active: true,
@@ -711,14 +782,18 @@ export default function App() {
             [
               "payment",
               "mayar_status",
+              "payment_status",
               "status",
               "transaction_id",
               "tx_id",
+              "invoice_id",
               "id",
               "ref",
               "order_ref",
               "plan",
+              "plan_id",
               "email",
+              "customer_email",
             ].forEach((key) => cleanedParams.delete(key));
             const remainingQuery = cleanedParams.toString();
             const cleanUrl = remainingQuery
@@ -752,7 +827,14 @@ export default function App() {
       window.removeEventListener("focus", handleVisibilityOrFocus);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
-  }, [activeLanguage.code, activeLanguage.name, authUser, handleActivatePass, hasActivePass]);
+  }, [
+    activeLanguage.code,
+    activeLanguage.name,
+    authUser?.email,
+    handleActivatePass,
+    hasActivePass,
+    isPaymentSuccessRoute,
+  ]);
 
   const navItems: { id: AppTab; label: string; icon: typeof Compass }[] = [
     { id: "journey", label: "Learn", icon: Compass },
@@ -765,7 +847,25 @@ export default function App() {
   const firstName =
     userProfile?.fullName?.split(/\s+/)[0] ||
     authUser?.displayName?.split(/\s+/)[0] ||
-    "Akun";
+    (hasActivePass ? "Pro" : "Akun");
+
+  if (isPaymentSuccessRoute) {
+    return (
+      <ErrorBoundary>
+        <PaymentSuccessPage
+          activeLanguage={activeLanguage}
+          hasActivePass={hasActivePass}
+          galaxyPass={galaxyPass}
+          authUserEmail={authUser?.email}
+          isAuthenticated={isVerifiedAuthenticated}
+          onActivatePass={handleActivatePass}
+          onNavigateDashboard={() => navigateAppRoute("/dashboard", "dashboard")}
+          onNavigateLearn={() => navigateAppRoute("/", "journey")}
+          onOpenCheckout={() => setCheckoutOpen(true)}
+        />
+      </ErrorBoundary>
+    );
+  }
 
   return (
     <ErrorBoundary>
@@ -881,7 +981,7 @@ export default function App() {
               >
                 <UserIcon className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden sm:inline">
-                  {isVerifiedAuthenticated ? firstName : "Masuk"}
+                  {isVerifiedAuthenticated ? firstName : hasActivePass ? "Aktif" : "Masuk"}
                 </span>
               </button>
 
@@ -1127,19 +1227,84 @@ export default function App() {
                     profile={userProfile}
                     languageProgressList={languageProgressList}
                     activeLanguage={activeLanguage}
+                    activePass={galaxyPass}
+                    hasActivePass={hasActivePass}
                     loading={dashboardLoading}
                     onSelectLanguage={handleSelectLanguageFromDashboard}
                     onStartLearning={() => setActiveTab("journey")}
                     onOpenSubscription={() => setCheckoutOpen(true)}
                     onSignOut={logoutUserAccount}
                   />
+                ) : hasActivePass && galaxyPass ? (
+                  <div className="space-y-5">
+                    <section className="rounded-3xl border border-emerald-200 bg-white p-6 sm:p-7 space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="space-y-1">
+                          <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-700 uppercase tracking-wide">
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Status Paket: Aktif</span>
+                          </div>
+                          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                            {galaxyPass.planLabel || "Superlingo Pass"} Sudah Aktif
+                          </h1>
+                          <p className="text-xs sm:text-sm text-slate-600">
+                            Akses penuh terbuka hingga{" "}
+                            <span className="font-bold text-slate-900">
+                              {new Date(galaxyPass.expiresAt).toLocaleDateString("id-ID", {
+                                day: "numeric",
+                                month: "long",
+                                year: "numeric",
+                              })}
+                            </span>{" "}
+                            ({formatCountdown(galaxyPass.expiresAt, now)}) · Ref {galaxyPass.orderRef}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => navigateAppRoute("/", "journey")}
+                          className="h-11 px-5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-xs sm:text-sm font-bold border-b-4 border-sky-700 active:translate-y-0.5 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          Mulai Belajar Sekarang
+                        </button>
+                      </div>
+                    </section>
+
+                    <div className="rounded-3xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-3">
+                      <p className="text-xs sm:text-sm font-bold text-slate-800">
+                        Opsional: Hubungkan atau masuk ke akun Google / Email Anda untuk sinkronisasi progres antar perangkat
+                      </p>
+                      <AuthSection
+                        externalError={authRedirectError}
+                        onClearExternalError={() => setAuthRedirectError(null)}
+                        checkingRedirect={checkingRedirectAuth}
+                        onAuthSuccess={() => setActiveTab("dashboard")}
+                      />
+                    </div>
+                  </div>
                 ) : (
-                  <AuthSection
-                    externalError={authRedirectError}
-                    onClearExternalError={() => setAuthRedirectError(null)}
-                    checkingRedirect={checkingRedirectAuth}
-                    onAuthSuccess={() => setActiveTab("dashboard")}
-                  />
+                  <div className="space-y-4">
+                    <AuthSection
+                      externalError={authRedirectError}
+                      onClearExternalError={() => setAuthRedirectError(null)}
+                      checkingRedirect={checkingRedirectAuth}
+                      onAuthSuccess={() => setActiveTab("dashboard")}
+                    />
+                    <div className="rounded-2xl border border-sky-200 bg-sky-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <p className="text-xs text-sky-900 leading-relaxed">
+                        Sudah menyelesaikan pembayaran via Mayar? Pulihkan status paket aktif langsung dengan email pembayaran Anda.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsPaymentSuccessRoute(true);
+                          window.history.pushState({}, "", "/payment-success");
+                        }}
+                        className="h-9 px-3.5 rounded-xl bg-white border border-sky-200 text-sky-700 hover:bg-sky-100 text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+                      >
+                        Cek Pembayaran Mayar
+                      </button>
+                    </div>
+                  </div>
                 )}
               </ErrorBoundary>
             )}

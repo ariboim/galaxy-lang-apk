@@ -115,6 +115,7 @@ export interface VerifiedMayarPayment {
 }
 
 const verifiedPaymentsByEmail = new Map<string, VerifiedMayarPayment[]>();
+const verifiedPaymentsByTxId = new Map<string, VerifiedMayarPayment>();
 
 export function constantTimeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
@@ -296,45 +297,59 @@ export function recordMayarWebhookPayload(payload: unknown): VerifiedMayarPaymen
   const filtered = existing.filter((p) => p.transactionId !== record.transactionId);
   filtered.unshift(record);
   verifiedPaymentsByEmail.set(email, filtered.slice(0, 20));
+  if (record.transactionId) {
+    verifiedPaymentsByTxId.set(record.transactionId, record);
+  }
   return record;
 }
 
 export function findRecordedWebhookPayment(params: {
-  email: string;
-  planId: MayarPlanId;
+  email?: string;
+  planId?: MayarPlanId;
   startedAt?: number;
   transactionId?: string;
 }): VerifiedMayarPayment | null {
-  const email = params.email.trim().toLowerCase();
-  const plan = getMayarPlan(params.planId);
+  const email = (params.email || "").trim().toLowerCase();
+  const txId = (params.transactionId || "").trim();
+  const requestedPlan = params.planId ? getMayarPlan(params.planId) : null;
   const minTime =
     typeof params.startedAt === "number" && Number.isFinite(params.startedAt) && params.startedAt > 0
       ? params.startedAt - 15 * 60 * 1000
       : Date.now() - 24 * 60 * 60 * 1000;
 
+  if (txId) {
+    const byTx = verifiedPaymentsByTxId.get(txId);
+    if (byTx && (!requestedPlan || byTx.amount >= requestedPlan.priceIdr)) {
+      return byTx;
+    }
+  }
+
+  if (!email) return null;
+
   const list = verifiedPaymentsByEmail.get(email) || [];
   return (
     list.find((p) => {
-      if (params.transactionId && p.transactionId === params.transactionId) {
-        return p.amount >= plan.priceIdr;
+      if (txId && p.transactionId === txId) {
+        return !requestedPlan || p.amount >= requestedPlan.priceIdr;
       }
-      return p.amount >= plan.priceIdr && p.paidAt >= minTime;
+      return (!requestedPlan || p.amount >= requestedPlan.priceIdr) && p.paidAt >= minTime;
     }) || null
   );
 }
 
 export async function queryMayarApiForPaidTransaction(params: {
   apiKey: string;
-  email: string;
-  planId: MayarPlanId;
+  email?: string;
+  planId?: MayarPlanId;
   startedAt?: number;
   transactionId?: string;
 }): Promise<VerifiedMayarPayment | null> {
   const cleanKey = params.apiKey.trim();
-  if (!cleanKey) return null;
+  const targetEmail = (params.email || "").trim().toLowerCase();
+  const targetTxId = (params.transactionId || "").trim();
+  if (!cleanKey || (!targetEmail && !targetTxId)) return null;
 
-  const targetEmail = params.email.trim().toLowerCase();
-  const plan = getMayarPlan(params.planId);
+  const requestedPlan = params.planId ? getMayarPlan(params.planId) : null;
   const minTime =
     typeof params.startedAt === "number" && Number.isFinite(params.startedAt) && params.startedAt > 0
       ? params.startedAt - 15 * 60 * 1000
@@ -346,10 +361,10 @@ export async function queryMayarApiForPaidTransaction(params: {
     "https://api.mayar.id/hl/v1/payment?page=1&pageSize=30",
   ];
 
-  for (const endpoint of endpoints) {
+  const fetchEndpointMatch = async (endpoint: string): Promise<VerifiedMayarPayment | null> => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 2500);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
       const res = await fetch(endpoint, {
         method: "GET",
         headers: {
@@ -358,16 +373,15 @@ export async function queryMayarApiForPaidTransaction(params: {
         },
         signal: controller.signal,
       });
-      clearTimeout(timeoutId);
-      if (!res.ok) continue;
+      if (!res.ok) return null;
 
       const rawText = await res.text();
-      if (!rawText.trim()) continue;
+      if (!rawText.trim()) return null;
       let json: { data?: unknown[]; transactions?: unknown[] };
       try {
         json = JSON.parse(rawText) as { data?: unknown[]; transactions?: unknown[] };
       } catch {
-        continue;
+        return null;
       }
       const items = Array.isArray(json.data)
         ? json.data
@@ -382,50 +396,54 @@ export async function queryMayarApiForPaidTransaction(params: {
         if (!isMayarPaidStatus(txStatus)) continue;
 
         const txEmail = extractCustomerEmail(item);
-        if (!txEmail || txEmail !== targetEmail) continue;
-
-        const txAmount = extractAmount(item);
-        if (txAmount < plan.priceIdr) continue;
-
         const txId = extractTransactionId(item);
-        const txPaidAt = normalizeTimestampMs(item.paidAt ?? item.updatedAt ?? item.createdAt);
-        if (params.transactionId && txId === params.transactionId) {
-          return {
-            transactionId: txId,
-            customerId: extractCustomerId(item),
-            customerEmail: txEmail,
-            customerName:
-              typeof item.customerName === "string"
-                ? item.customerName.trim().slice(0, 100)
-                : "",
-            amount: txAmount,
-            planId: params.planId,
-            paidAt: txPaidAt,
-            source: "mayar_api",
-          };
+
+        if (targetEmail && targetTxId) {
+          if (txEmail !== targetEmail && txId !== targetTxId) continue;
+        } else if (targetEmail) {
+          if (!txEmail || txEmail !== targetEmail) continue;
+        } else if (targetTxId) {
+          if (txId !== targetTxId) continue;
         }
 
-        if (txPaidAt >= minTime) {
+        const txAmount = extractAmount(item);
+        if (requestedPlan && txAmount < requestedPlan.priceIdr) continue;
+
+        const hint = `${String(item.productName || "")} ${String(item.productTitle || "")} ${String(item.paymentLink || "")} ${String(item.link || "")}`;
+        const resolvedPlanId =
+          requestedPlan?.id || resolvePlanFromAmountAndHint(txAmount, hint);
+        const txPaidAt = normalizeTimestampMs(item.paidAt ?? item.updatedAt ?? item.createdAt);
+
+        if ((targetTxId && txId === targetTxId) || txPaidAt >= minTime) {
           return {
             transactionId: txId,
             customerId: extractCustomerId(item),
-            customerEmail: txEmail,
+            customerEmail: txEmail || targetEmail,
             customerName:
               typeof item.customerName === "string"
                 ? item.customerName.trim().slice(0, 100)
                 : "",
-            amount: txAmount,
-            planId: params.planId,
+            amount: txAmount || getMayarPlan(resolvedPlanId).priceIdr,
+            planId: resolvedPlanId,
             paidAt: txPaidAt,
             source: "mayar_api",
           };
         }
       }
+      return null;
     } catch {
-      // Try next Mayar endpoint
+      return null;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  const results = await Promise.allSettled(endpoints.map((ep) => fetchEndpointMatch(ep)));
+  for (const r of results) {
+    if (r.status === "fulfilled" && r.value) {
+      return r.value;
     }
   }
-
   return null;
 }
 
@@ -757,8 +775,18 @@ export async function updateSupabaseUserStatusOnPurchase(params: {
 
   const patchUrl = `${baseUrl}/rest/v1/${tableName}?${emailCol}=eq.${encodeURIComponent(email)}`;
 
+  const fetchWithTimeout = async (url: string, init: RequestInit): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   try {
-    let patchRes = await fetch(patchUrl, {
+    let patchRes = await fetchWithTimeout(patchUrl, {
       method: "PATCH",
       headers,
       body: JSON.stringify(fullUpdateBody),
@@ -769,7 +797,7 @@ export async function updateSupabaseUserStatusOnPurchase(params: {
       const errText = await patchRes.text().catch(() => "");
       if (errText.includes("PGRST204") || errText.toLowerCase().includes("column")) {
         usedMinimalSchema = true;
-        patchRes = await fetch(patchUrl, {
+        patchRes = await fetchWithTimeout(patchUrl, {
           method: "PATCH",
           headers,
           body: JSON.stringify(minimalUpdateBody),
@@ -802,7 +830,7 @@ export async function updateSupabaseUserStatusOnPurchase(params: {
           ...fullUpdateBody,
         };
 
-    const upsertRes = await fetch(upsertUrl, {
+    const upsertRes = await fetchWithTimeout(upsertUrl, {
       method: "POST",
       headers: {
         ...headers,
@@ -932,15 +960,16 @@ export async function sendFonnteWhatsAppConfirmation(params: {
 
 export async function querySupabaseForActiveSubscription(params: {
   env: SupabaseActivationEnv;
-  email: string;
-  planId: MayarPlanId;
+  email?: string;
+  planId?: MayarPlanId;
   startedAt?: number;
   transactionId?: string;
 }): Promise<VerifiedMayarPayment | null> {
   const safeSupabaseUrl = isSafeOutboundWebhookUrl(params.env.SUPABASE_URL);
   const serviceKey = (params.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
-  const targetEmail = params.email.trim().toLowerCase();
-  if (!safeSupabaseUrl || !serviceKey || !targetEmail) {
+  const targetEmail = (params.email || "").trim().toLowerCase();
+  const targetTxId = (params.transactionId || "").trim();
+  if (!safeSupabaseUrl || !serviceKey || (!targetEmail && !targetTxId)) {
     return null;
   }
 
@@ -949,11 +978,14 @@ export async function querySupabaseForActiveSubscription(params: {
   const emailCol = sanitizeSqlIdentifier(params.env.SUPABASE_EMAIL_COLUMN, "email");
   const activeStatus = (params.env.SUPABASE_ACTIVE_STATUS || "active").trim().toLowerCase();
 
-  const queryUrl = `${baseUrl}/rest/v1/${tableName}?${emailCol}=eq.${encodeURIComponent(targetEmail)}&limit=1`;
+  const queryFilter = targetEmail
+    ? `${emailCol}=eq.${encodeURIComponent(targetEmail)}`
+    : `mayar_transaction_id=eq.${encodeURIComponent(targetTxId)}`;
+  const queryUrl = `${baseUrl}/rest/v1/${tableName}?${queryFilter}&limit=1`;
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 2500);
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
     const res = await fetch(queryUrl, {
       method: "GET",
       headers: {
@@ -963,7 +995,6 @@ export async function querySupabaseForActiveSubscription(params: {
       },
       signal: controller.signal,
     });
-    clearTimeout(timeoutId);
     if (!res.ok) return null;
 
     const rawText = await res.text();
@@ -1003,7 +1034,7 @@ export async function querySupabaseForActiveSubscription(params: {
         ? params.startedAt - 15 * 60 * 1000
         : Date.now() - 24 * 60 * 60 * 1000;
 
-    if (params.transactionId && rowTxId && rowTxId !== params.transactionId) {
+    if (targetTxId && rowTxId && rowTxId !== targetTxId) {
       return null;
     }
 
@@ -1011,21 +1042,24 @@ export async function querySupabaseForActiveSubscription(params: {
       return null;
     }
 
-    const requestedPlan = getMayarPlan(params.planId);
+    const requestedPlan = params.planId ? getMayarPlan(params.planId) : null;
     const resolvedPlanId =
       typeof row.plan_id === "string" && row.plan_id.trim()
         ? getMayarPlan(row.plan_id.trim()).id
-        : requestedPlan.id;
+        : requestedPlan?.id || "30_days";
     const resolvedPlan = getMayarPlan(resolvedPlanId);
 
-    if (resolvedPlan.priceIdr < requestedPlan.priceIdr) {
+    if (requestedPlan && resolvedPlan.priceIdr < requestedPlan.priceIdr) {
       return null;
     }
 
+    const rowEmail =
+      typeof row[emailCol] === "string" ? (row[emailCol] as string).trim().toLowerCase() : "";
+
     return {
-      transactionId: rowTxId || params.transactionId || `SB-${Date.now()}`,
+      transactionId: rowTxId || targetTxId || `SB-${Date.now()}`,
       customerId: "",
-      customerEmail: targetEmail,
+      customerEmail: rowEmail || targetEmail,
       customerName:
         typeof row.name === "string" ? row.name.trim().slice(0, 100) : "",
       amount: resolvedPlan.priceIdr,
@@ -1036,6 +1070,80 @@ export async function querySupabaseForActiveSubscription(params: {
   } catch (err) {
     console.error("[Mayar Verify] Supabase fallback lookup error:", err);
     return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+export async function verifyMayarPaymentFast(params: {
+  apiKey?: string;
+  env: SupabaseActivationEnv;
+  email?: string;
+  planId?: MayarPlanId;
+  startedAt?: number;
+  transactionId?: string;
+  timeoutMs?: number;
+}): Promise<VerifiedMayarPayment | null> {
+  const webhookMatch = findRecordedWebhookPayment({
+    email: params.email,
+    planId: params.planId,
+    startedAt: params.startedAt,
+    transactionId: params.transactionId,
+  });
+  if (webhookMatch) {
+    return webhookMatch;
+  }
+
+  const cleanApiKey = (params.apiKey || "").trim();
+  const hasSupabase = Boolean(
+    isSafeOutboundWebhookUrl(params.env.SUPABASE_URL) &&
+      (params.env.SUPABASE_SERVICE_ROLE_KEY || "").trim()
+  );
+  if (!cleanApiKey && !hasSupabase) {
+    return null;
+  }
+
+  const deadlineMs = Math.max(1500, Math.min(6000, params.timeoutMs ?? 3800));
+  const lookupPromise = (async (): Promise<VerifiedMayarPayment | null> => {
+    const [apiResult, supabaseResult] = await Promise.allSettled([
+      cleanApiKey
+        ? queryMayarApiForPaidTransaction({
+            apiKey: cleanApiKey,
+            email: params.email,
+            planId: params.planId,
+            startedAt: params.startedAt,
+            transactionId: params.transactionId,
+          })
+        : Promise.resolve(null),
+      hasSupabase
+        ? querySupabaseForActiveSubscription({
+            env: params.env,
+            email: params.email,
+            planId: params.planId,
+            startedAt: params.startedAt,
+            transactionId: params.transactionId,
+          })
+        : Promise.resolve(null),
+    ]);
+
+    if (apiResult.status === "fulfilled" && apiResult.value) {
+      return apiResult.value;
+    }
+    if (supabaseResult.status === "fulfilled" && supabaseResult.value) {
+      return supabaseResult.value;
+    }
+    return null;
+  })();
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), deadlineMs);
+  });
+
+  try {
+    return await Promise.race([lookupPromise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 

@@ -16,17 +16,23 @@ import {
 } from "lucide-react";
 import { LANGUAGES } from "../data/languages";
 import type {
+  GalaxyPass,
   LanguageItem,
   LanguageProgressDoc,
   SubscriptionTier,
   UserProfileDoc,
 } from "../types";
-import { updateFullNameInFirestore } from "../services/userAccountService";
+import {
+  deriveSubscriptionTier,
+  updateFullNameInFirestore,
+} from "../services/userAccountService";
 
 interface PersonalDashboardProps {
   profile: UserProfileDoc | null;
   languageProgressList: LanguageProgressDoc[];
   activeLanguage: LanguageItem;
+  activePass?: GalaxyPass | null;
+  hasActivePass?: boolean;
   loading: boolean;
   onSelectLanguage: (langCode: string) => void;
   onStartLearning: () => void;
@@ -90,6 +96,8 @@ export function PersonalDashboard({
   profile,
   languageProgressList,
   activeLanguage,
+  activePass,
+  hasActivePass = false,
   loading,
   onSelectLanguage,
   onStartLearning,
@@ -118,14 +126,31 @@ export function PersonalDashboard({
     );
   }
 
-  const tierMeta = getTierStyles(profile.subscriptionTier);
+  const effectiveTier: SubscriptionTier =
+    profile.subscriptionTier !== "Free"
+      ? profile.subscriptionTier
+      : hasActivePass && activePass
+        ? deriveSubscriptionTier(activePass, activeLanguage.code)
+        : "Free";
+  const effectiveExpiresAt = Math.max(
+    profile.subscriptionExpiresAt || 0,
+    hasActivePass && activePass ? activePass.expiresAt : 0
+  );
+  const effectivePlanLabel =
+    profile.subscriptionTier !== "Free" && profile.subscriptionPlanLabel
+      ? profile.subscriptionPlanLabel
+      : hasActivePass && activePass
+        ? activePass.planLabel || "Superlingo Pass"
+        : profile.subscriptionPlanLabel;
+
+  const tierMeta = getTierStyles(effectiveTier);
   const TierIcon = tierMeta.icon;
   const isFreeTrialAvailable =
-    profile.subscriptionTier === "Free" &&
+    effectiveTier === "Free" &&
     (profile.accountStatus === "free_trial" || profile.trialUsed === false);
   const expiryFormatted =
-    profile.subscriptionExpiresAt && profile.subscriptionExpiresAt > Date.now()
-      ? new Date(profile.subscriptionExpiresAt).toLocaleDateString("id-ID", {
+    effectiveExpiresAt > Date.now()
+      ? new Date(effectiveExpiresAt).toLocaleDateString("id-ID", {
           day: "numeric",
           month: "short",
           year: "numeric",
@@ -291,8 +316,8 @@ export function PersonalDashboard({
                 )}
               </div>
               <p className="text-xs opacity-90 leading-relaxed">
-                {profile.subscriptionPlanLabel && profile.subscriptionTier !== "Free"
-                  ? `${profile.subscriptionPlanLabel} · ${tierMeta.description}`
+                {effectivePlanLabel && effectiveTier !== "Free"
+                  ? `${effectivePlanLabel} · ${tierMeta.description}`
                   : isFreeTrialAvailable
                     ? "Free Trial Available aktif — nikmati 1x sesi belajar gratis sebelum berlangganan via Mayar."
                     : tierMeta.description}
@@ -305,7 +330,7 @@ export function PersonalDashboard({
             onClick={onOpenSubscription}
             className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
           >
-            {profile.subscriptionTier === "Free" ? "Upgrade Paket" : "Kelola Paket"}
+            {effectiveTier === "Free" ? "Upgrade Paket" : "Kelola Paket"}
           </button>
         </div>
       </section>

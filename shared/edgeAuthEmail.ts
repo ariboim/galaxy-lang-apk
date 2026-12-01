@@ -74,9 +74,17 @@ async function fetchGoogleJwks(): Promise<GoogleJwk[]> {
     return jwksCache.keys;
   }
 
-  const res = await fetch(GOOGLE_JWKS_URL, {
-    headers: { Accept: "application/json" },
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 3500);
+  let res: Response;
+  try {
+    res = await fetch(GOOGLE_JWKS_URL, {
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeoutId);
+  }
   if (!res.ok) {
     throw new Error(`Failed to fetch Firebase signing keys (HTTP ${res.status}).`);
   }

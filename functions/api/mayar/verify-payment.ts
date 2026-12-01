@@ -1,10 +1,8 @@
 import firebaseConfig from "../../../firebase-applet-config.json";
 import { buildCorsHeaders, verifyFirebaseIdTokenEdge } from "../../../shared/edgeAuthEmail";
 import {
-  findRecordedWebhookPayment,
   getMayarPlan,
-  queryMayarApiForPaidTransaction,
-  querySupabaseForActiveSubscription,
+  verifyMayarPaymentFast,
   type MayarPlanId,
   type SupabaseActivationEnv,
 } from "../../../shared/mayar";
@@ -61,6 +59,13 @@ async function readSafeJsonBody(
   }
 }
 
+function sanitizeEmail(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const clean = raw.trim().toLowerCase().slice(0, 160);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return "";
+  return clean;
+}
+
 export async function onRequest(context: VerifyContext): Promise<Response> {
   const { request, env } = context;
 
@@ -98,41 +103,6 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
       );
     }
 
-    const authHeader = request.headers.get("authorization") || "";
-    const idToken = authHeader.toLowerCase().startsWith("bearer ")
-      ? authHeader.slice(7).trim()
-      : "";
-    if (!idToken) {
-      return jsonResponse(
-        401,
-        {
-          ok: false,
-          status: "unauthorized",
-          error: "Sesi login diperlukan untuk memverifikasi pembayaran.",
-        },
-        request
-      );
-    }
-
-    const projectId = (env.FIREBASE_PROJECT_ID || firebaseConfig.projectId || "").trim();
-    let verifiedUser;
-    try {
-      verifiedUser = await verifyFirebaseIdTokenEdge(idToken, projectId);
-    } catch (err) {
-      return jsonResponse(
-        401,
-        {
-          ok: false,
-          status: "unauthorized",
-          error:
-            err instanceof Error
-              ? `Token sesi tidak valid: ${err.message}`
-              : "Token sesi tidak valid.",
-        },
-        request
-      );
-    }
-
     const parsedBody = await readSafeJsonBody(request);
     if (!parsedBody.ok) {
       return jsonResponse(
@@ -143,6 +113,25 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
     }
 
     const body = parsedBody.data;
+    const authHeader = request.headers.get("authorization") || "";
+    const idToken = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+
+    let verifiedAuthEmail = "";
+    if (idToken) {
+      const projectId = (env.FIREBASE_PROJECT_ID || firebaseConfig.projectId || "").trim();
+      try {
+        const verifiedUser = await verifyFirebaseIdTokenEdge(idToken, projectId);
+        verifiedAuthEmail = verifiedUser.email.trim().toLowerCase();
+      } catch (err) {
+        console.warn("[Mayar Verify Edge] Bearer token skipped:", err);
+      }
+    }
+
+    const bodyEmail = sanitizeEmail(body.email);
+    const targetEmail = verifiedAuthEmail || bodyEmail;
+
     const languageCode =
       typeof body.languageCode === "string" && body.languageCode.trim()
         ? body.languageCode.trim().slice(0, 12)
@@ -151,9 +140,13 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
       typeof body.languageName === "string" && body.languageName.trim()
         ? body.languageName.trim().slice(0, 60)
         : "Spanish";
-    const requestedPlan = getMayarPlan(
-      typeof body.planId === "string" ? body.planId : "30_days"
-    );
+
+    const rawPlanId =
+      typeof body.planId === "string" && body.planId.trim() ? body.planId.trim() : undefined;
+    const requestedPlanId = rawPlanId
+      ? (getMayarPlan(rawPlanId).id as MayarPlanId)
+      : undefined;
+
     const startedAt =
       typeof body.startedAt === "number" && Number.isFinite(body.startedAt)
         ? body.startedAt
@@ -167,49 +160,44 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
         ? body.orderRef.trim().slice(0, 100)
         : `SLG-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 
-    const webhookMatch = findRecordedWebhookPayment({
-      email: verifiedUser.email,
-      planId: requestedPlan.id as MayarPlanId,
-      startedAt,
-      transactionId,
-    });
+    if (!targetEmail && !transactionId) {
+      return jsonResponse(
+        200,
+        {
+          ok: true,
+          status: "pending",
+          needsEmail: true,
+          message:
+            "Masukkan email yang Anda gunakan saat membayar di Mayar atau ID transaksi untuk mengecek aktivasi paket.",
+        },
+        request
+      );
+    }
 
     const apiKey = (env.MAYAR_API_KEY || env.MAYAR_KEY || "").trim();
-    const apiMatch =
-      !webhookMatch && apiKey
-        ? await queryMayarApiForPaidTransaction({
-            apiKey,
-            email: verifiedUser.email,
-            planId: requestedPlan.id as MayarPlanId,
-            startedAt,
-            transactionId,
-          })
-        : null;
+    const verifiedPayment = await verifyMayarPaymentFast({
+      apiKey,
+      env,
+      email: targetEmail || undefined,
+      planId: requestedPlanId,
+      startedAt,
+      transactionId,
+      timeoutMs: 3800,
+    });
 
-    const supabaseMatch =
-      !webhookMatch && !apiMatch
-        ? await querySupabaseForActiveSubscription({
-            env,
-            email: verifiedUser.email,
-            planId: requestedPlan.id as MayarPlanId,
-            startedAt,
-            transactionId,
-          })
-        : null;
-
-    const verifiedPayment = webhookMatch || apiMatch || supabaseMatch;
     if (!verifiedPayment) {
       return jsonResponse(
         200,
         {
           ok: true,
           status: "pending",
+          needsEmail: false,
           apiConfigured: Boolean(apiKey),
           supabaseConfigured: Boolean(env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY),
           message:
             apiKey || (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY)
-              ? "Pembayaran belum tercatat lunas di Mayar. Jika baru saja menyelesaikan pembayaran, tunggu beberapa detik lalu coba periksa lagi."
-              : "Menunggu konfirmasi otomatis dari Mayar (MAYAR_API_KEY / webhook). Pastikan pembayaran dilakukan menggunakan email akun Superlingo Anda.",
+              ? "Pembayaran belum tercatat lunas di Mayar. Jika baru saja menyelesaikan pembayaran, tunggu beberapa detik lalu klik Periksa Lagi."
+              : "Menunggu konfirmasi otomatis dari Mayar (MAYAR_API_KEY / webhook). Pastikan pembayaran dilakukan menggunakan email yang sama.",
         },
         request
       );
@@ -217,7 +205,8 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
 
     const activatedPlan = getMayarPlan(verifiedPayment.planId);
     const now = Date.now();
-    const expiresAt = now + activatedPlan.durationDays * 24 * 60 * 60 * 1000;
+    const paidAt = verifiedPayment.paidAt && verifiedPayment.paidAt <= now ? verifiedPayment.paidAt : now;
+    const expiresAt = paidAt + activatedPlan.durationDays * 24 * 60 * 60 * 1000;
 
     return jsonResponse(
       200,
@@ -225,6 +214,8 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
         ok: true,
         status: "paid",
         verifiedVia: verifiedPayment.source,
+        customerEmail: verifiedPayment.customerEmail || targetEmail,
+        customerName: verifiedPayment.customerName || "",
         planId: activatedPlan.id,
         plan: activatedPlan.label,
         durationDays: activatedPlan.durationDays,
@@ -232,7 +223,7 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
         languageCode,
         languageName,
         paymentMethod: "Mayar",
-        activatedAt: now,
+        activatedAt: paidAt,
         expiresAt,
         orderRef,
         mayarTransactionId: verifiedPayment.transactionId,

@@ -45,12 +45,9 @@ export const TOTAL_CURRICULUM_MODULES = JOURNEY_UNITS.reduce(
 
 export function deriveSubscriptionTier(
   pass: GalaxyPass | null,
-  activeLangCode: string
+  _activeLangCode?: string
 ): SubscriptionTier {
   if (!pass || !pass.active || pass.expiresAt <= Date.now()) {
-    return "Free";
-  }
-  if (pass.languageCode !== activeLangCode) {
     return "Free";
   }
   if (pass.planId === "90_days" || pass.planId === "180_days" || pass.planId === "365_days") {
@@ -534,7 +531,11 @@ export async function markMayarCheckoutPending(params: {
 export interface MayarVerificationResponse {
   status: "paid" | "pending";
   verifiedVia?: string;
+  needsEmail?: boolean;
   apiConfigured?: boolean;
+  supabaseConfigured?: boolean;
+  customerEmail?: string;
+  customerName?: string;
   message?: string;
   planId?: GalaxyPass["planId"];
   plan?: string;
@@ -551,37 +552,77 @@ export interface MayarVerificationResponse {
 }
 
 export async function verifyMayarPaymentWithServer(params: {
-  planId: string;
+  planId?: string;
   languageCode: string;
   languageName: string;
   orderRef?: string;
   startedAt?: number;
   transactionId?: string;
+  email?: string;
+  timeoutMs?: number;
 }): Promise<MayarVerificationResponse> {
   const currentUser = auth.currentUser;
-  if (!currentUser) {
-    throw new Error("Silakan login terlebih dahulu untuk memverifikasi pembayaran Mayar.");
+  let idToken = "";
+  if (currentUser) {
+    try {
+      idToken = await currentUser.getIdToken();
+    } catch {
+      idToken = "";
+    }
   }
 
-  const idToken = await currentUser.getIdToken();
+  const cleanEmail = params.email?.trim().toLowerCase() || "";
+  const cleanTxId = params.transactionId?.trim() || "";
+  if (!idToken && !cleanEmail && !cleanTxId) {
+    return {
+      status: "pending",
+      needsEmail: true,
+      message:
+        "Masukkan email yang Anda gunakan saat membayar di Mayar untuk memeriksa dan mengaktifkan paket.",
+    };
+  }
+
   const endpoint = buildApiUrl("/api/mayar/verify-payment");
+  const controller = new AbortController();
+  const timeoutMs = Math.max(3000, Math.min(12000, params.timeoutMs ?? 8000));
+  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  if (idToken) {
+    headers.Authorization = `Bearer ${idToken}`;
+  }
 
   let res: Response;
   try {
     res = await fetch(endpoint, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify(params),
+      headers,
+      body: JSON.stringify({
+        planId: params.planId,
+        languageCode: params.languageCode,
+        languageName: params.languageName,
+        orderRef: params.orderRef,
+        startedAt: params.startedAt,
+        transactionId: cleanTxId || undefined,
+        email: cleanEmail || undefined,
+      }),
+      signal: controller.signal,
     });
   } catch (networkErr) {
+    if (networkErr instanceof DOMException && networkErr.name === "AbortError") {
+      throw new Error(
+        "Koneksi ke server verifikasi melebihi batas waktu (timeout). Silakan coba periksa status lagi."
+      );
+    }
     console.error("[Mayar Verify] Network error:", networkErr);
     throw new Error(
       "Tidak dapat terhubung ke server pengecekan pembayaran. Periksa koneksi internet Anda lalu coba lagi."
     );
+  } finally {
+    window.clearTimeout(timeoutId);
   }
 
   const rawText = await res.text();
