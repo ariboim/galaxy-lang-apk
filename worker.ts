@@ -39,69 +39,97 @@ export default {
   async fetch(
     request: Request,
     env: WorkerEnv,
-    ctx: WorkerExecutionContext
+    ctx?: WorkerExecutionContext
   ): Promise<Response> {
     const url = new URL(request.url);
     const pathname = url.pathname.replace(/\/+$/, "") || "/";
+    const waitUntil =
+      ctx && typeof ctx.waitUntil === "function"
+        ? ctx.waitUntil.bind(ctx)
+        : undefined;
 
-    if (pathname === "/api/mayar/verify-payment") {
-      return onVerifyPaymentRequest({
-        request,
-        env,
-        waitUntil: ctx.waitUntil.bind(ctx),
-      });
-    }
-
-    if (pathname === "/api/mayar/webhook") {
-      return onMayarWebhookRequest({
-        request,
-        env,
-        waitUntil: ctx.waitUntil.bind(ctx),
-      });
-    }
-
-    if (pathname === "/api/auth/activation-email") {
-      return onActivationEmailRequest({ request, env });
-    }
-
-    if (pathname === "/api/auth/welcome-email") {
-      return onWelcomeEmailRequest({ request, env });
-    }
-
-    if (pathname.startsWith("/__/auth/")) {
-      return onFirebaseAuthProxyRequest({ request });
-    }
-
-    if (pathname.startsWith("/__/firebase/")) {
-      return onFirebaseInitProxyRequest({ request });
-    }
-
-    if (pathname.startsWith("/api/")) {
-      return new Response(
-        JSON.stringify({
-          ok: false,
-          status: "error",
-          error: `Endpoint API ${pathname} tidak ditemukan.`,
-        }),
-        {
-          status: 404,
-          headers: {
-            "Content-Type": "application/json; charset=utf-8",
-            "Cache-Control": "no-store",
-          },
-        }
-      );
-    }
-
-    if (env.ASSETS) {
-      const assetRes = await env.ASSETS.fetch(request);
-      if (assetRes.status === 404 && request.method.toUpperCase() === "GET") {
-        const spaUrl = new URL("/index.html", url.origin);
-        return env.ASSETS.fetch(spaUrl.toString());
+    try {
+      if (pathname === "/api/mayar/verify-payment") {
+        return await onVerifyPaymentRequest({
+          request,
+          env,
+          waitUntil,
+        });
       }
-      return assetRes;
-    }
 
-    return new Response("Not Found", { status: 404 });
+      if (pathname === "/api/mayar/webhook") {
+        return await onMayarWebhookRequest({
+          request,
+          env,
+          waitUntil,
+        });
+      }
+
+      if (pathname === "/api/auth/activation-email") {
+        return await onActivationEmailRequest({ request, env });
+      }
+
+      if (pathname === "/api/auth/welcome-email") {
+        return await onWelcomeEmailRequest({ request, env });
+      }
+
+      if (pathname.startsWith("/__/auth/")) {
+        return await onFirebaseAuthProxyRequest({ request });
+      }
+
+      if (pathname.startsWith("/__/firebase/")) {
+        return await onFirebaseInitProxyRequest({ request });
+      }
+
+      if (pathname.startsWith("/api/")) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            status: "error",
+            error: `Endpoint API ${pathname} tidak ditemukan.`,
+          }),
+          {
+            status: 404,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "no-store",
+            },
+          }
+        );
+      }
+
+      if (env.ASSETS) {
+        const assetRes = await env.ASSETS.fetch(request);
+        if (assetRes.status === 404 && request.method.toUpperCase() === "GET") {
+          const spaUrl = new URL("/", url.origin);
+          return env.ASSETS.fetch(spaUrl.toString());
+        }
+        return assetRes;
+      }
+
+      return new Response("Not Found", { status: 404 });
+    } catch (err) {
+      console.error("[Worker] Unhandled error:", err);
+      if (pathname.startsWith("/api/")) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            status: "error",
+            error:
+              err instanceof Error
+                ? `Terjadi gangguan Worker pada ${pathname}: ${err.message}`
+                : "Terjadi gangguan internal pada Worker API.",
+          }),
+          {
+            status: 500,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "no-store",
+            },
+          }
+        );
+      }
+      return new Response("Internal Server Error", { status: 500 });
+    }
   },
 };

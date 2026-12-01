@@ -356,6 +356,12 @@ export async function queryMayarApiForPaidTransaction(params: {
       : Date.now() - 24 * 60 * 60 * 1000;
 
   const endpoints = [
+    ...(targetTxId
+      ? [
+          `https://api.mayar.id/hl/v1/transactions/${encodeURIComponent(targetTxId)}`,
+          `https://api.mayar.id/hl/v1/payment/${encodeURIComponent(targetTxId)}`,
+        ]
+      : []),
     "https://api.mayar.id/hl/v1/transactions?page=1&pageSize=30",
     "https://api.mayar.id/hl/v1/payment/list?page=1&pageSize=30",
     "https://api.mayar.id/hl/v1/payment?page=1&pageSize=30",
@@ -377,17 +383,19 @@ export async function queryMayarApiForPaidTransaction(params: {
 
       const rawText = await res.text();
       if (!rawText.trim()) return null;
-      let json: { data?: unknown[]; transactions?: unknown[] };
+      let json: { data?: unknown; transactions?: unknown[] };
       try {
-        json = JSON.parse(rawText) as { data?: unknown[]; transactions?: unknown[] };
+        json = JSON.parse(rawText) as { data?: unknown; transactions?: unknown[] };
       } catch {
         return null;
       }
-      const items = Array.isArray(json.data)
+      const items: unknown[] = Array.isArray(json.data)
         ? json.data
         : Array.isArray(json.transactions)
           ? json.transactions
-          : [];
+          : json.data && typeof json.data === "object"
+            ? [json.data]
+            : [];
 
       for (const rawItem of items) {
         if (typeof rawItem !== "object" || rawItem === null) continue;
@@ -415,14 +423,21 @@ export async function queryMayarApiForPaidTransaction(params: {
         const txPaidAt = normalizeTimestampMs(item.paidAt ?? item.updatedAt ?? item.createdAt);
 
         if ((targetTxId && txId === targetTxId) || txPaidAt >= minTime) {
+          const customerObj =
+            typeof item.customer === "object" && item.customer !== null
+              ? (item.customer as Record<string, unknown>)
+              : null;
+          const resolvedName =
+            typeof item.customerName === "string" && item.customerName.trim()
+              ? item.customerName.trim().slice(0, 100)
+              : typeof customerObj?.name === "string"
+                ? customerObj.name.trim().slice(0, 100)
+                : "";
           return {
             transactionId: txId,
             customerId: extractCustomerId(item),
             customerEmail: txEmail || targetEmail,
-            customerName:
-              typeof item.customerName === "string"
-                ? item.customerName.trim().slice(0, 100)
-                : "",
+            customerName: resolvedName,
             amount: txAmount || getMayarPlan(resolvedPlanId).priceIdr,
             planId: resolvedPlanId,
             paidAt: txPaidAt,
@@ -712,6 +727,10 @@ function sanitizeSqlIdentifier(raw: string | undefined, fallback: string): strin
   return fallback;
 }
 
+function escapePostgrestIlikeExact(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
+}
+
 export async function updateSupabaseUserStatusOnPurchase(params: {
   env: SupabaseActivationEnv;
   inspection: MayarWebhookInspection;
@@ -778,7 +797,9 @@ export async function updateSupabaseUserStatusOnPurchase(params: {
     Prefer: "return=representation",
   };
 
-  const patchUrl = `${baseUrl}/rest/v1/${tableName}?${emailCol}=eq.${encodeURIComponent(email)}`;
+  const patchUrl = `${baseUrl}/rest/v1/${tableName}?${emailCol}=ilike.${encodeURIComponent(
+    escapePostgrestIlikeExact(email)
+  )}`;
 
   const fetchWithTimeout = async (url: string, init: RequestInit): Promise<Response> => {
     const controller = new AbortController();
@@ -797,16 +818,34 @@ export async function updateSupabaseUserStatusOnPurchase(params: {
       body: JSON.stringify(fullUpdateBody),
     });
 
-    let usedMinimalSchema = false;
+    let usedMinimalSchema: Record<string, unknown> | null = null;
     if (patchRes.status === 400 || patchRes.status === 404) {
       const errText = await patchRes.text().catch(() => "");
       if (errText.includes("PGRST204") || errText.toLowerCase().includes("column")) {
-        usedMinimalSchema = true;
-        patchRes = await fetchWithTimeout(patchUrl, {
-          method: "PATCH",
-          headers,
-          body: JSON.stringify(minimalUpdateBody),
-        });
+        const fallbackCandidates: Record<string, unknown>[] = [
+          minimalUpdateBody,
+          { subscription_status: activeStatus },
+          { is_premium: true },
+        ];
+        for (const candidate of fallbackCandidates) {
+          patchRes = await fetchWithTimeout(patchUrl, {
+            method: "PATCH",
+            headers,
+            body: JSON.stringify(candidate),
+          });
+          if (patchRes.ok) {
+            usedMinimalSchema = candidate;
+            break;
+          }
+          const retryErr = await patchRes.text().catch(() => "");
+          if (!(retryErr.includes("PGRST204") || retryErr.toLowerCase().includes("column"))) {
+            console.error(`[Mayar Webhook] Supabase PATCH fallback failed (${patchRes.status}):`, retryErr.slice(0, 300));
+            return { ok: false, status: patchRes.status, error: `HTTP ${patchRes.status}` };
+          }
+        }
+        if (!patchRes.ok) {
+          return { ok: false, status: patchRes.status, error: `HTTP ${patchRes.status}` };
+        }
       } else {
         console.error(`[Mayar Webhook] Supabase PATCH failed (${patchRes.status}):`, errText.slice(0, 300));
         return { ok: false, status: patchRes.status, error: `HTTP ${patchRes.status}` };
@@ -825,17 +864,17 @@ export async function updateSupabaseUserStatusOnPurchase(params: {
       return { ok: true, action: "updated", status: patchRes.status };
     }
 
-    // Row did not exist yet -> Upsert user record
+    // Row did not exist yet -> Upsert user record (with plain INSERT fallback if email has no unique index)
     const upsertUrl = `${baseUrl}/rest/v1/${tableName}?on_conflict=${emailCol}`;
     const upsertBody = usedMinimalSchema
-      ? { [emailCol]: email, ...minimalUpdateBody }
+      ? { [emailCol]: email, ...usedMinimalSchema }
       : {
           [emailCol]: email,
           name: inspection.customerName || email.split("@")[0] || "Superlingo User",
           ...fullUpdateBody,
         };
 
-    const upsertRes = await fetchWithTimeout(upsertUrl, {
+    let upsertRes = await fetchWithTimeout(upsertUrl, {
       method: "POST",
       headers: {
         ...headers,
@@ -844,9 +883,23 @@ export async function updateSupabaseUserStatusOnPurchase(params: {
       body: JSON.stringify(upsertBody),
     });
 
+    if (!upsertRes.ok && upsertRes.status === 400) {
+      const errText = await upsertRes.text().catch(() => "");
+      if (errText.includes("42P10") || errText.toLowerCase().includes("no unique")) {
+        upsertRes = await fetchWithTimeout(`${baseUrl}/rest/v1/${tableName}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(upsertBody),
+        });
+      } else {
+        console.error(`[Mayar Webhook] Supabase UPSERT error (${upsertRes.status}):`, errText.slice(0, 300));
+        return { ok: false, status: upsertRes.status, error: `HTTP ${upsertRes.status}` };
+      }
+    }
+
     if (!upsertRes.ok) {
       const errText = await upsertRes.text().catch(() => "");
-      console.error(`[Mayar Webhook] Supabase UPSERT error (${upsertRes.status}):`, errText.slice(0, 300));
+      console.error(`[Mayar Webhook] Supabase INSERT/UPSERT error (${upsertRes.status}):`, errText.slice(0, 300));
       return { ok: false, status: upsertRes.status, error: `HTTP ${upsertRes.status}` };
     }
 
@@ -922,7 +975,7 @@ export async function querySupabaseForActiveSubscription(params: {
   const activeStatus = (params.env.SUPABASE_ACTIVE_STATUS || "active").trim().toLowerCase();
 
   const queryFilter = targetEmail
-    ? `${emailCol}=eq.${encodeURIComponent(targetEmail)}`
+    ? `${emailCol}=ilike.${encodeURIComponent(escapePostgrestIlikeExact(targetEmail))}`
     : `mayar_transaction_id=eq.${encodeURIComponent(targetTxId)}`;
   const queryUrl = `${baseUrl}/rest/v1/${tableName}?${queryFilter}&limit=1`;
 
@@ -955,33 +1008,26 @@ export async function querySupabaseForActiveSubscription(params: {
       rowStatus === activeStatus ||
       rowStatus === "active" ||
       rowStatus === "premium" ||
+      rowSubStatus === activeStatus ||
+      rowSubStatus === "active" ||
       rowSubStatus === "premium" ||
       row.is_premium === true;
 
     if (!isRowActive) return null;
 
-    const rowExpiresAt = normalizeTimestampMs(row.expires_at);
-    const hasFutureExpiry =
-      typeof row.expires_at === "string" || typeof row.expires_at === "number"
-        ? rowExpiresAt > Date.now()
-        : true;
+    const hasExplicitExpiry =
+      (typeof row.expires_at === "string" && row.expires_at.trim() !== "") ||
+      (typeof row.expires_at === "number" && Number.isFinite(row.expires_at) && row.expires_at > 0);
+    const hasFutureExpiry = hasExplicitExpiry
+      ? normalizeTimestampMs(row.expires_at) > Date.now()
+      : true;
     if (!hasFutureExpiry) return null;
 
     const rowTxId =
       typeof row.mayar_transaction_id === "string" ? row.mayar_transaction_id.trim() : "";
     const rowActivatedAt = normalizeTimestampMs(row.activated_at ?? row.updated_at);
-    const minTime =
-      typeof params.startedAt === "number" &&
-      Number.isFinite(params.startedAt) &&
-      params.startedAt > 0
-        ? params.startedAt - 15 * 60 * 1000
-        : Date.now() - 24 * 60 * 60 * 1000;
 
     if (targetTxId && rowTxId && rowTxId !== targetTxId) {
-      return null;
-    }
-
-    if (!rowTxId && rowActivatedAt < minTime) {
       return null;
     }
 

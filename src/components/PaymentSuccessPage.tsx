@@ -11,7 +11,11 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { getMayarPlan, resolvePlanFromAmountAndHint } from "../../shared/mayar";
-import { verifyMayarPaymentWithServer } from "../services/userAccountService";
+import {
+  MayarVerificationError,
+  verifyMayarPaymentWithServer,
+  type MayarVerificationErrorKind,
+} from "../services/userAccountService";
 import type { GalaxyPass, LanguageItem } from "../types";
 import { clearPendingMayarCheckout, readPendingMayarCheckout } from "./CheckoutModal";
 
@@ -159,6 +163,8 @@ export function PaymentSuccessPage({
     return "Memverifikasi status transaksi Mayar secara otomatis...";
   });
   const [needsEmailInput, setNeedsEmailInput] = useState(false);
+  const [errorKind, setErrorKind] = useState<MayarVerificationErrorKind | null>(null);
+  const [supabaseSynced, setSupabaseSynced] = useState<boolean | null>(null);
   const [redirectSeconds, setRedirectSeconds] = useState<number | null>(() =>
     hasActivePass && galaxyPass ? 3 : null
   );
@@ -171,6 +177,7 @@ export function PaymentSuccessPage({
     async (overrideEmail?: string) => {
       if (verifyInFlightRef.current) return;
       verifyInFlightRef.current = true;
+      setErrorKind(null);
       setViewState("checking");
       setStatusMessage("Memeriksa konfirmasi pembayaran dari Mayar...");
 
@@ -224,16 +231,21 @@ export function PaymentSuccessPage({
             mayarTransactionId: result.mayarTransactionId,
             mayarCustomerId: result.mayarCustomerId,
           });
+          setSupabaseSynced(Boolean(result.supabaseSynced));
           setNeedsEmailInput(false);
+          setErrorKind(null);
           setViewState("activated");
           setStatusMessage(
-            `${activatedPlan.label} (${activatedPlan.priceLabel}) berhasil dikonfirmasi dan langsung aktif!`
+            `${activatedPlan.label} (${activatedPlan.priceLabel}) berhasil dikonfirmasi${
+              result.supabaseSynced ? " & tersimpan di Supabase" : ""
+            } dan langsung aktif!`
           );
           setRedirectSeconds(3);
           return;
         }
 
         setNeedsEmailInput(Boolean(result.needsEmail) || !targetEmail);
+        setErrorKind(null);
         setViewState("pending");
         setStatusMessage(
           result.message ||
@@ -241,6 +253,9 @@ export function PaymentSuccessPage({
         );
       } catch (err) {
         setViewState("error");
+        setErrorKind(
+          err instanceof MayarVerificationError ? err.kind : "server"
+        );
         setStatusMessage(
           err instanceof Error
             ? err.message
@@ -387,7 +402,9 @@ export function PaymentSuccessPage({
                   <p className="text-slate-500">Status Paket</p>
                   <p className="font-extrabold text-emerald-700 flex items-center gap-1 mt-0.5">
                     <Crown className="w-3.5 h-3.5" />
-                    <span>Aktif Penuh</span>
+                    <span>
+                      {supabaseSynced ? "Aktif · Supabase Synced" : "Aktif Penuh"}
+                    </span>
                   </p>
                 </div>
                 <div className="rounded-xl bg-white/80 px-3 py-2">
@@ -465,7 +482,11 @@ export function PaymentSuccessPage({
                   {viewState === "failed"
                     ? "Transaksi belum berstatus lunas"
                     : viewState === "error"
-                      ? "Koneksi pemeriksaan sempat terputus"
+                      ? errorKind === "network"
+                        ? "Koneksi jaringan ke server terputus"
+                        : errorKind === "timeout"
+                          ? "Server verifikasi lambat / timeout"
+                          : "Respons API verifikasi tidak valid"
                       : "Menunggu sinkronisasi pembayaran"}
                 </p>
                 <p>{statusMessage}</p>

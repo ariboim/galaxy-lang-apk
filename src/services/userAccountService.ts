@@ -552,6 +552,24 @@ export interface MayarVerificationResponse {
   mayarCustomerId?: string;
 }
 
+export type MayarVerificationErrorKind = "network" | "timeout" | "server";
+
+export class MayarVerificationError extends Error {
+  readonly kind: MayarVerificationErrorKind;
+  readonly httpStatus?: number;
+
+  constructor(
+    message: string,
+    kind: MayarVerificationErrorKind,
+    httpStatus?: number
+  ) {
+    super(message);
+    this.name = "MayarVerificationError";
+    this.kind = kind;
+    this.httpStatus = httpStatus;
+  }
+}
+
 export async function verifyMayarPaymentWithServer(params: {
   planId?: string;
   languageCode: string;
@@ -636,13 +654,15 @@ export async function verifyMayarPaymentWithServer(params: {
     }
   } catch (networkErr) {
     if (networkErr instanceof DOMException && networkErr.name === "AbortError") {
-      throw new Error(
-        "Koneksi ke server verifikasi melebihi batas waktu (timeout). Silakan coba periksa status lagi."
+      throw new MayarVerificationError(
+        "Permintaan ke server verifikasi melebihi batas waktu (timeout). Silakan coba periksa status lagi.",
+        "timeout"
       );
     }
     console.error("[Mayar Verify] Network error:", networkErr);
-    throw new Error(
-      "Tidak dapat terhubung ke server pengecekan pembayaran. Periksa koneksi internet Anda lalu coba lagi."
+    throw new MayarVerificationError(
+      "Tidak dapat terhubung ke server pengecekan pembayaran. Periksa koneksi internet Anda lalu coba lagi.",
+      "network"
     );
   } finally {
     window.clearTimeout(timeoutId);
@@ -654,8 +674,10 @@ export async function verifyMayarPaymentWithServer(params: {
 
   if (trimmedText) {
     if (trimmedText.startsWith("<!") || trimmedText.toLowerCase().startsWith("<html")) {
-      throw new Error(
-        "Request /api/mayar/verify-payment terbelokkan ke halaman HTML SPA, bukan fungsi API Cloudflare. Pastikan _routes.json (Cloudflare Pages) atau worker.ts (Cloudflare Workers) aktif."
+      throw new MayarVerificationError(
+        `Server mengembalikan halaman HTML SPA (HTTP ${res.status}), bukan respons JSON dari API /api/mayar/verify-payment. Pastikan konfigurasi Cloudflare Worker (wrangler.jsonc + worker.ts) atau Cloudflare Pages (_routes.json) sudah ter-deploy.`,
+        "server",
+        res.status
       );
     }
     try {
@@ -667,27 +689,35 @@ export async function verifyMayarPaymentWithServer(params: {
         preview: trimmedText.slice(0, 200),
         parseErr,
       });
-      throw new Error(
-        `Server pengecekan pembayaran mengembalikan respons bukan JSON valid (HTTP ${res.status}). Pastikan fungsi /api/mayar/verify-payment aktif di Cloudflare.`
+      throw new MayarVerificationError(
+        `Server API mengembalikan respons bukan JSON valid (HTTP ${res.status}). Periksa log fungsi /api/mayar/verify-payment di Cloudflare.`,
+        "server",
+        res.status
       );
     }
   }
 
   if (!parsed) {
     if (res.status === 405) {
-      throw new Error(
-        "Endpoint /api/mayar/verify-payment mengembalikan HTTP 405 kosong karena request API ditangani aset statis Cloudflare, bukan fungsi backend. Pastikan file _routes.json (Cloudflare Pages) atau Worker router aktif."
+      throw new MayarVerificationError(
+        "Server mengembalikan HTTP 405 kosong karena request /api/mayar/verify-payment ditangani aset statis Cloudflare, bukan backend Worker/Functions. Pastikan wrangler.jsonc (run_worker_first) atau _routes.json aktif.",
+        "server",
+        405
       );
     }
-    throw new Error(
-      `Server pengecekan pembayaran mengembalikan respons kosong (HTTP ${res.status}). Coba muat ulang halaman atau periksa fungsi /api/mayar/verify-payment di Cloudflare.`
+    throw new MayarVerificationError(
+      `Server pengecekan pembayaran mengembalikan respons kosong (HTTP ${res.status}). Periksa fungsi /api/mayar/verify-payment di Cloudflare.`,
+      "server",
+      res.status
     );
   }
 
   if (!res.ok) {
-    throw new Error(
+    throw new MayarVerificationError(
       parsed.error ||
-        `Gagal memverifikasi status pembayaran Mayar (HTTP ${res.status}).`
+        `Server verifikasi pembayaran Mayar mengembalikan error (HTTP ${res.status}).`,
+      "server",
+      res.status
     );
   }
 
