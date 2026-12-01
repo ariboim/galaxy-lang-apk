@@ -19,6 +19,7 @@ import {
   User as UserIcon,
   Zap,
 } from "lucide-react";
+import { AdminDashboardPage } from "./components/AdminDashboardPage";
 import { AuthSection } from "./components/AuthSection";
 import { BasicFoundationModal } from "./components/BasicFoundationModal";
 import {
@@ -33,6 +34,7 @@ import { HeadsetTipCard } from "./components/HeadsetTipCard";
 import { JourneyPath } from "./components/JourneyPath";
 import { LanguagePicker } from "./components/LanguagePickerModal";
 import { LessonPracticeModal } from "./components/LessonPracticeModal";
+import { PaymentConfirmationPage } from "./components/PaymentConfirmationPage";
 import { PaymentSuccessPage } from "./components/PaymentSuccessPage";
 import { PersonalDashboard } from "./components/PersonalDashboard";
 import { PWAInstallButton } from "./components/PWAInstallButton";
@@ -51,6 +53,7 @@ import {
   logoutUserAccount,
   mapFirebaseAuthError,
   subscribeToUserAccount,
+  syncRegisteredUserToBackend,
   syncSubscriptionToFirestore,
   syncTrialUsedToFirestore,
   syncUserProgressToFirestore,
@@ -117,6 +120,28 @@ export default function App() {
     }
   });
 
+  const [isPaymentConfirmationRoute, setIsPaymentConfirmationRoute] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      const normalizedPath = window.location.pathname.replace(/\/+$/, "") || "/";
+      const pageParam = (new URLSearchParams(window.location.search).get("page") || "").toLowerCase();
+      return normalizedPath === "/konfirmasi-pembayaran" || pageParam === "konfirmasi-pembayaran";
+    } catch {
+      return false;
+    }
+  });
+
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      const normalizedPath = window.location.pathname.replace(/\/+$/, "") || "/";
+      const pageParam = (new URLSearchParams(window.location.search).get("page") || "").toLowerCase();
+      return normalizedPath === "/admin" || pageParam === "admin";
+    } catch {
+      return false;
+    }
+  });
+
   const [activeTab, setActiveTab] = useState<AppTab>(() => {
     try {
       const normalizedPath = window.location.pathname.replace(/\/+$/, "") || "/";
@@ -141,6 +166,8 @@ export default function App() {
 
   const navigateAppRoute = useCallback((path: string, tab: AppTab) => {
     setIsPaymentSuccessRoute(false);
+    setIsPaymentConfirmationRoute(false);
+    setIsAdminRoute(false);
     setActiveTab(tab);
     if (typeof window !== "undefined") {
       try {
@@ -151,16 +178,49 @@ export default function App() {
     }
   }, []);
 
+  const openSpecialRoute = useCallback(
+    (route: "payment-success" | "konfirmasi-pembayaran" | "admin", query?: string) => {
+      setIsPaymentSuccessRoute(route === "payment-success");
+      setIsPaymentConfirmationRoute(route === "konfirmasi-pembayaran");
+      setIsAdminRoute(route === "admin");
+      if (typeof window !== "undefined") {
+        try {
+          const targetPath = `/${route}${query ? (query.startsWith("?") ? query : `?${query}`) : ""}`;
+          window.history.pushState({}, "", targetPath);
+        } catch {
+          // ignore history API errors
+        }
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     const handlePopState = () => {
       const normalizedPath = window.location.pathname.replace(/\/+$/, "") || "/";
       const params = new URLSearchParams(window.location.search);
       const pageParam = (params.get("page") || "").toLowerCase();
+      if (normalizedPath === "/admin" || pageParam === "admin") {
+        setIsAdminRoute(true);
+        setIsPaymentSuccessRoute(false);
+        setIsPaymentConfirmationRoute(false);
+        return;
+      }
+      if (normalizedPath === "/konfirmasi-pembayaran" || pageParam === "konfirmasi-pembayaran") {
+        setIsPaymentConfirmationRoute(true);
+        setIsPaymentSuccessRoute(false);
+        setIsAdminRoute(false);
+        return;
+      }
       if (normalizedPath === "/payment-success" || pageParam === "payment-success") {
         setIsPaymentSuccessRoute(true);
+        setIsPaymentConfirmationRoute(false);
+        setIsAdminRoute(false);
         return;
       }
       setIsPaymentSuccessRoute(false);
+      setIsPaymentConfirmationRoute(false);
+      setIsAdminRoute(false);
       if (normalizedPath === "/dashboard") {
         setActiveTab("dashboard");
         return;
@@ -267,6 +327,51 @@ export default function App() {
         if (ensuredProfile) {
           setUserProfile(ensuredProfile);
         }
+
+        // Sync registered/logged-in user to backend/Supabase so Admin Dashboard sees new registrations immediately
+        // and auto-applies Admin-activated Premium Active status/extensions.
+        void syncRegisteredUserToBackend(
+          user,
+          ensuredProfile?.fullName || user.displayName || undefined
+        ).then((synced) => {
+          const backendUser = synced.user;
+          if (
+            synced.ok &&
+            backendUser?.isPremiumActive &&
+            backendUser.expiresAtMs &&
+            backendUser.expiresAtMs > Date.now()
+          ) {
+            const currentPass = latestStateRef.current.galaxyPass;
+            if (
+              !currentPass ||
+              !currentPass.active ||
+              currentPass.expiresAt < backendUser.expiresAtMs
+            ) {
+              const activatedPass: GalaxyPass = {
+                active: true,
+                languageCode: latestStateRef.current.activeLanguage.code,
+                languageName: latestStateRef.current.activeLanguage.name,
+                activatedAt: Date.now(),
+                expiresAt: backendUser.expiresAtMs,
+                orderRef: `ADM-${backendUser.remainingDays || 30}D`,
+                paymentMethod: "Mayar / Admin",
+                customerEmail: backendUser.email,
+                planLabel: backendUser.planLabel || "Superlingo PREMIUM",
+                durationDays: backendUser.remainingDays || 30,
+              };
+              activatePass(activatedPass);
+              void syncSubscriptionToFirestore({
+                uid: user.uid,
+                pass: activatedPass,
+                activeLangCode: latestStateRef.current.activeLanguage.code,
+              })
+                .then(() => syncTrialUsedToFirestore(user.uid, true, true))
+                .catch((syncErr) => {
+                  console.error("Backend premium sync warning:", syncErr);
+                });
+            }
+          }
+        });
 
         const unsub = subscribeToUserAccount(
           user.uid,
@@ -738,7 +843,8 @@ export default function App() {
 
   const verifyPaymentForCurrentSession = useCallback(
     async (options: { manual?: boolean; fromFocusOrVisibility?: boolean } = {}) => {
-      if (autoVerifyInFlightRef.current || hasActivePass) return;
+      if (autoVerifyInFlightRef.current) return;
+      if (hasActivePass && !options.manual) return;
 
       const urlParams = new URLSearchParams(window.location.search);
       const paymentParam = (urlParams.get("payment") || "").toLowerCase();
@@ -840,28 +946,38 @@ export default function App() {
         if (result.status === "paid") {
           clearPendingMayarCheckout();
           const activatedPlan = getMayarPlan(result.planId || targetPlanId || "30_days");
-          handleActivatePass(
-            {
-              active: true,
-              languageCode: result.languageCode || targetLangCode,
-              languageName: result.languageName || targetLangName,
-              activatedAt: result.activatedAt || Date.now(),
-              expiresAt:
-                result.expiresAt ||
-                Date.now() + activatedPlan.durationDays * 24 * 60 * 60 * 1000,
-              orderRef: result.orderRef || targetOrderRef || "MAYAR",
-              paymentMethod: "Mayar",
-              customerEmail: result.customerEmail || targetEmail || undefined,
-              planId: activatedPlan.id,
-              planLabel: result.plan || activatedPlan.label,
-              durationDays: result.durationDays || activatedPlan.durationDays,
-              priceIdr: result.priceIdr || activatedPlan.priceIdr,
-            },
-            {
-              mayarTransactionId: result.mayarTransactionId,
-              mayarCustomerId: result.mayarCustomerId,
-            }
-          );
+          const nextExpiresAt =
+            result.expiresAt ||
+            Date.now() + activatedPlan.durationDays * 24 * 60 * 60 * 1000;
+          const currentPass = latestStateRef.current.galaxyPass;
+          const shouldApplyPass =
+            !currentPass ||
+            !currentPass.active ||
+            nextExpiresAt > currentPass.expiresAt ||
+            options.manual;
+
+          if (shouldApplyPass) {
+            handleActivatePass(
+              {
+                active: true,
+                languageCode: result.languageCode || targetLangCode,
+                languageName: result.languageName || targetLangName,
+                activatedAt: result.activatedAt || Date.now(),
+                expiresAt: nextExpiresAt,
+                orderRef: result.orderRef || targetOrderRef || "MAYAR",
+                paymentMethod: result.paymentMethod || "Mayar",
+                customerEmail: result.customerEmail || targetEmail || undefined,
+                planId: activatedPlan.id,
+                planLabel: result.plan || activatedPlan.label,
+                durationDays: result.durationDays || activatedPlan.durationDays,
+                priceIdr: result.priceIdr || activatedPlan.priceIdr,
+              },
+              {
+                mayarTransactionId: result.mayarTransactionId,
+                mayarCustomerId: result.mayarCustomerId,
+              }
+            );
+          }
 
           if (isMayarReturn) {
             const cleanedParams = new URLSearchParams(window.location.search);
@@ -932,7 +1048,9 @@ export default function App() {
 
   // Auto-verify payment status on load, sign-in, reload, and tab focus
   useEffect(() => {
-    if (isPaymentSuccessRoute || hasActivePass) return;
+    if (isPaymentSuccessRoute || isPaymentConfirmationRoute || isAdminRoute || hasActivePass) {
+      return;
+    }
 
     void verifyPaymentForCurrentSession({ fromFocusOrVisibility: false });
 
@@ -949,7 +1067,13 @@ export default function App() {
       window.removeEventListener("focus", handleVisibilityOrFocus);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
-  }, [hasActivePass, isPaymentSuccessRoute, verifyPaymentForCurrentSession]);
+  }, [
+    hasActivePass,
+    isAdminRoute,
+    isPaymentConfirmationRoute,
+    isPaymentSuccessRoute,
+    verifyPaymentForCurrentSession,
+  ]);
 
   const navItems: { id: AppTab; label: string; icon: typeof Compass }[] = [
     { id: "journey", label: "Learn", icon: Compass },
@@ -964,6 +1088,30 @@ export default function App() {
     authUser?.displayName?.split(/\s+/)[0] ||
     (hasActivePass ? "PREMIUM" : "Akun");
 
+  if (isAdminRoute) {
+    return (
+      <ErrorBoundary>
+        <AdminDashboardPage onNavigateHome={() => navigateAppRoute("/", "journey")} />
+      </ErrorBoundary>
+    );
+  }
+
+  if (isPaymentConfirmationRoute) {
+    return (
+      <ErrorBoundary>
+        <PaymentConfirmationPage
+          activeLanguage={activeLanguage}
+          hasActivePass={hasActivePass}
+          galaxyPass={galaxyPass}
+          authUserEmail={authUser?.email}
+          onActivatePass={handleActivatePass}
+          onNavigateDashboard={() => navigateAppRoute("/dashboard", "dashboard")}
+          onNavigateHome={() => navigateAppRoute("/", "journey")}
+        />
+      </ErrorBoundary>
+    );
+  }
+
   if (isPaymentSuccessRoute) {
     return (
       <ErrorBoundary>
@@ -977,6 +1125,7 @@ export default function App() {
           onNavigateDashboard={() => navigateAppRoute("/dashboard", "dashboard")}
           onNavigateLearn={() => navigateAppRoute("/", "journey")}
           onOpenCheckout={() => setCheckoutOpen(true)}
+          onOpenPaymentConfirmation={() => openSpecialRoute("konfirmasi-pembayaran")}
         />
       </ErrorBoundary>
     );
@@ -1579,6 +1728,10 @@ export default function App() {
             setActiveTab("dashboard");
           }}
           onActivatePass={handleActivatePass}
+          onOpenPaymentConfirmation={() => {
+            setCheckoutOpen(false);
+            openSpecialRoute("konfirmasi-pembayaran");
+          }}
         />
 
         <DemoControls

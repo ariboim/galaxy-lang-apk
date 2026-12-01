@@ -143,6 +143,7 @@ export interface MistakeExplanation {
 export type SubscriptionPlanId =
   | "test_1_day"
   | "30_days"
+  | "60_days"
   | "90_days"
   | "180_days"
   | "365_days";
@@ -248,5 +249,23 @@ export interface WelcomeEmailResult {
   error?: string;
   from?: string;
   messageId?: string;
+}
+
+export type AdminDurationDays = 30 | 60 | 180 | 365;
+
+export interface AdminManagedUser {
+  id: string;
+  email: string;
+  name: string;
+  status: "Premium Active" | "Free / Trial" | "Expired";
+  rawStatus: string;
+  isPremiumActive: boolean;
+  planLabel: string;
+  activatedAt: string | null;
+  expiresAt: string | null;
+  expiresAtMs: number | null;
+  remainingDays: number;
+  createdAt: string | null;
+  updatedAt: string | null;
 }
 

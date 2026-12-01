@@ -1,6 +1,7 @@
 export type MayarPlanId =
   | "test_1_day"
   | "30_days"
+  | "60_days"
   | "90_days"
   | "180_days"
   | "365_days";
@@ -19,6 +20,7 @@ export interface MayarSubscriptionPlan {
 export const MAYAR_PAYMENT_LINKS: Record<MayarPlanId, string> = {
   test_1_day: "https://indo-digital.myr.id/plink/mode-test-1000",
   "30_days": "https://indo-digital.myr.id/plink/link-pembayaran-langganan-30-hari",
+  "60_days": "https://indo-digital.myr.id/plink/link-pembayaran-langganan-30-hari",
   "90_days": "https://indo-digital.myr.id/plink/link-pembayaran-superlingo-90-hari",
   "180_days": "https://indo-digital.myr.id/plink/link-pembayaran-superlingo-180-hari",
   "365_days": "https://indo-digital.myr.id/plink/link-pembayaran-superlingo-365-hari",
@@ -78,9 +80,23 @@ export const MAYAR_TEST_PLAN: MayarSubscriptionPlan = {
   paymentUrl: MAYAR_PAYMENT_LINKS["test_1_day"],
 };
 
+export const MAYAR_ADMIN_60_PLAN: MayarSubscriptionPlan = {
+  id: "60_days",
+  label: "Superlingo Premium (60 Hari)",
+  shortLabel: "60 Hari",
+  durationDays: 60,
+  priceIdr: 280000,
+  priceLabel: "Rp 280.000",
+  detail: "Aktivasi Premium 60 hari",
+  paymentUrl: MAYAR_PAYMENT_LINKS["30_days"],
+};
+
 export function getMayarPlan(planId: string | undefined | null): MayarSubscriptionPlan {
   if (planId === "test_1_day") {
     return MAYAR_TEST_PLAN;
+  }
+  if (planId === "60_days") {
+    return MAYAR_ADMIN_60_PLAN;
   }
   const match = MAYAR_SUBSCRIPTION_PLANS.find((plan) => plan.id === planId);
   return match || MAYAR_SUBSCRIPTION_PLANS[0];
@@ -111,11 +127,40 @@ export interface VerifiedMayarPayment {
   amount: number;
   planId: MayarPlanId;
   paidAt: number;
-  source: "mayar_webhook" | "mayar_api" | "supabase_db";
+  expiresAt?: number;
+  durationDays?: number;
+  source: "mayar_webhook" | "mayar_api" | "supabase_db" | "admin_manual";
 }
 
 const verifiedPaymentsByEmail = new Map<string, VerifiedMayarPayment[]>();
 const verifiedPaymentsByTxId = new Map<string, VerifiedMayarPayment>();
+
+export function recordAdminActivatedPayment(params: {
+  email: string;
+  name?: string;
+  planId: MayarPlanId;
+  durationDays: number;
+  activatedAt: number;
+  expiresAt: number;
+}): VerifiedMayarPayment {
+  const email = params.email.trim().toLowerCase();
+  const plan = getMayarPlan(params.planId);
+  const record: VerifiedMayarPayment = {
+    transactionId: `ADM-${Date.now()}`,
+    customerId: "",
+    customerEmail: email,
+    customerName: (params.name || "").trim().slice(0, 100),
+    amount: plan.priceIdr,
+    planId: plan.id,
+    paidAt: params.activatedAt,
+    expiresAt: params.expiresAt,
+    durationDays: params.durationDays,
+    source: "admin_manual",
+  };
+  const existing = verifiedPaymentsByEmail.get(email) || [];
+  verifiedPaymentsByEmail.set(email, [record, ...existing].slice(0, 20));
+  return record;
+}
 
 export function constantTimeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
@@ -316,7 +361,7 @@ export function findRecordedWebhookPayment(params: {
 
   const isWithinActiveWindow = (p: VerifiedMayarPayment): boolean => {
     const plan = getMayarPlan(p.planId);
-    const expiresAt = p.paidAt + plan.durationDays * 24 * 60 * 60 * 1000;
+    const expiresAt = p.expiresAt ?? p.paidAt + plan.durationDays * 24 * 60 * 60 * 1000;
     return expiresAt > now;
   };
 
@@ -1018,19 +1063,23 @@ export async function querySupabaseForActiveSubscription(params: {
       rowStatus === activeStatus ||
       rowStatus === "active" ||
       rowStatus === "premium" ||
+      rowStatus === "premium active" ||
+      rowStatus.includes("premium") ||
       rowSubStatus === activeStatus ||
       rowSubStatus === "active" ||
       rowSubStatus === "premium" ||
+      rowSubStatus === "premium active" ||
+      rowSubStatus.includes("premium") ||
       row.is_premium === true;
 
     if (!isRowActive) return null;
 
+    const rawExpiry = row.premium_until ?? row.expires_at;
     const hasExplicitExpiry =
-      (typeof row.expires_at === "string" && row.expires_at.trim() !== "") ||
-      (typeof row.expires_at === "number" && Number.isFinite(row.expires_at) && row.expires_at > 0);
-    const hasFutureExpiry = hasExplicitExpiry
-      ? normalizeTimestampMs(row.expires_at) > Date.now()
-      : true;
+      (typeof rawExpiry === "string" && rawExpiry.trim() !== "") ||
+      (typeof rawExpiry === "number" && Number.isFinite(rawExpiry) && rawExpiry > 0);
+    const explicitExpiryMs = hasExplicitExpiry ? normalizeTimestampMs(rawExpiry) : undefined;
+    const hasFutureExpiry = explicitExpiryMs ? explicitExpiryMs > Date.now() : true;
     if (!hasFutureExpiry) return null;
 
     const rowTxId =
@@ -1054,6 +1103,10 @@ export async function querySupabaseForActiveSubscription(params: {
 
     const rowEmail =
       typeof row[emailCol] === "string" ? (row[emailCol] as string).trim().toLowerCase() : "";
+    const computedDurationDays =
+      explicitExpiryMs && explicitExpiryMs > rowActivatedAt
+        ? Math.max(1, Math.round((explicitExpiryMs - rowActivatedAt) / (24 * 60 * 60 * 1000)))
+        : resolvedPlan.durationDays;
 
     return {
       transactionId: rowTxId || targetTxId || `SB-${Date.now()}`,
@@ -1064,6 +1117,8 @@ export async function querySupabaseForActiveSubscription(params: {
       amount: resolvedPlan.priceIdr,
       planId: resolvedPlan.id,
       paidAt: rowActivatedAt,
+      expiresAt: explicitExpiryMs,
+      durationDays: computedDurationDays,
       source: "supabase_db",
     };
   } catch (err) {

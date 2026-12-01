@@ -19,6 +19,16 @@ import {
   verifyMayarPaymentFast,
   type MayarPlanId,
 } from "./shared/mayar.ts";
+import {
+  activateUserPremiumByAdmin,
+  isValidAdminDuration,
+  issueAdminSessionToken,
+  listAdminManagedUsers,
+  syncRegisteredUserAccount,
+  verifyAdminCredentials,
+  verifyAdminSessionToken,
+  type AdminEnv,
+} from "./shared/admin.ts";
 
 const firebaseAdminApp =
   getApps().length > 0
@@ -1324,7 +1334,11 @@ Include:
       const now = Date.now();
       const paidAt =
         verifiedPayment.paidAt && verifiedPayment.paidAt <= now ? verifiedPayment.paidAt : now;
-      const expiresAt = paidAt + activatedPlan.durationDays * 24 * 60 * 60 * 1000;
+      const resolvedDurationDays = verifiedPayment.durationDays || activatedPlan.durationDays;
+      const expiresAt =
+        typeof verifiedPayment.expiresAt === "number" && verifiedPayment.expiresAt > now
+          ? verifiedPayment.expiresAt
+          : paidAt + resolvedDurationDays * 24 * 60 * 60 * 1000;
 
       res.json({
         ok: true,
@@ -1334,12 +1348,15 @@ Include:
         customerEmail: verifiedPayment.customerEmail || targetEmail,
         customerName: verifiedPayment.customerName || "",
         planId: activatedPlan.id,
-        plan: activatedPlan.label,
-        durationDays: activatedPlan.durationDays,
+        plan:
+          verifiedPayment.source === "admin_manual"
+            ? `Superlingo Premium (${resolvedDurationDays} Hari)`
+            : activatedPlan.label,
+        durationDays: resolvedDurationDays,
         priceIdr: activatedPlan.priceIdr,
         languageCode: safeLangCode,
         languageName: safeLangName,
-        paymentMethod: "Mayar",
+        paymentMethod: verifiedPayment.source === "admin_manual" ? "Admin / Mayar" : "Mayar",
         activatedAt: paidAt,
         expiresAt,
         orderRef: safeOrderRef,
@@ -1349,6 +1366,198 @@ Include:
     } catch (error) {
       const { status, message } = parseFriendlyApiError(error);
       res.status(status).json({ error: message });
+    }
+  });
+
+  const getServerAdminEnv = (): AdminEnv => ({
+    ADMIN_USERNAME: process.env.ADMIN_USERNAME,
+    ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
+    ADMIN_PASSWORD_HASH: process.env.ADMIN_PASSWORD_HASH,
+    ADMIN_SESSION_SECRET: process.env.ADMIN_SESSION_SECRET,
+    MAYAR_API_KEY: process.env.MAYAR_API_KEY,
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+    SUPABASE_USERS_TABLE: process.env.SUPABASE_USERS_TABLE,
+    SUPABASE_EMAIL_COLUMN: process.env.SUPABASE_EMAIL_COLUMN,
+    SUPABASE_ACTIVE_STATUS: process.env.SUPABASE_ACTIVE_STATUS,
+  });
+
+  app.post("/api/users/register-sync", async (req, res) => {
+    try {
+      const authHeader =
+        typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+      if (!authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ ok: false, error: "Unauthorized: Token tidak ditemukan." });
+        return;
+      }
+
+      const idToken = authHeader.slice("Bearer ".length).trim();
+      if (!idToken) {
+        res.status(401).json({ ok: false, error: "Unauthorized: Token tidak valid." });
+        return;
+      }
+
+      const decoded = await firebaseAdminAuth.verifyIdToken(idToken);
+      if (!decoded.email) {
+        res.status(400).json({ ok: false, error: "Email akun tidak tersedia." });
+        return;
+      }
+
+      const rawFullName =
+        typeof req.body?.fullName === "string" && req.body.fullName.trim().length >= 2
+          ? req.body.fullName.trim().slice(0, 100)
+          : typeof decoded.name === "string"
+            ? decoded.name
+            : undefined;
+
+      const synced = await syncRegisteredUserAccount({
+        env: getServerAdminEnv(),
+        email: decoded.email,
+        name: rawFullName,
+        uid: decoded.uid,
+      });
+
+      res.json({
+        ok: true,
+        action: synced.action,
+        storageMode: synced.storageMode,
+        user: synced.user,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Gagal menyinkronkan akun.";
+      res.status(401).json({ ok: false, error: message });
+    }
+  });
+
+  app.post("/api/admin/login", async (req, res) => {
+    try {
+      const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
+      const password = typeof req.body?.password === "string" ? req.body.password : "";
+      if (!username || !password) {
+        res.status(400).json({ ok: false, error: "Username dan password wajib diisi." });
+        return;
+      }
+
+      const env = getServerAdminEnv();
+      const valid = await verifyAdminCredentials(username, password, env);
+      if (!valid) {
+        res.status(401).json({ ok: false, error: "Username atau password admin tidak sesuai." });
+        return;
+      }
+
+      const session = await issueAdminSessionToken(username, env);
+      res.json({
+        ok: true,
+        username,
+        token: session.token,
+        expiresAt: session.expiresAt,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal memproses login admin.",
+      });
+    }
+  });
+
+  app.get("/api/admin/users", async (req, res) => {
+    const authHeader =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const token = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const env = getServerAdminEnv();
+    const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+    if (!adminSession) {
+      res.status(401).json({
+        ok: false,
+        error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang.",
+      });
+      return;
+    }
+
+    try {
+      const result = await listAdminManagedUsers(env);
+      res.json({
+        ok: true,
+        users: result.users,
+        storageMode: result.storageMode,
+        supabaseError: result.supabaseError,
+        fetchedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal memuat daftar pengguna.",
+      });
+    }
+  });
+
+  app.post("/api/admin/activate", async (req, res) => {
+    const authHeader =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const token = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const env = getServerAdminEnv();
+    const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+    if (!adminSession) {
+      res.status(401).json({
+        ok: false,
+        error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang.",
+      });
+      return;
+    }
+
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const durationDays = Number(req.body?.durationDays);
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : undefined;
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ ok: false, error: "Format email pengguna tidak valid." });
+      return;
+    }
+    if (!isValidAdminDuration(durationDays)) {
+      res.status(400).json({
+        ok: false,
+        error: "Durasi aktivasi harus 30, 60, 180, atau 365 hari.",
+      });
+      return;
+    }
+
+    try {
+      const activated = await activateUserPremiumByAdmin({
+        env,
+        email,
+        durationDays,
+        name,
+      });
+
+      const expiryLabel = activated.user.expiresAt
+        ? new Date(activated.user.expiresAt).toLocaleDateString("id-ID", {
+            day: "numeric",
+            month: "long",
+            year: "numeric",
+          })
+        : "-";
+
+      res.json({
+        ok: true,
+        user: activated.user,
+        extendedFromExisting: activated.extendedFromExisting,
+        previousExpiresAt: activated.previousExpiresAt,
+        storageMode: activated.storageMode,
+        warning: activated.error,
+        message: activated.extendedFromExisting
+          ? `Masa aktif ${email} diperpanjang +${durationDays} hari dari tanggal kedaluwarsa sebelumnya (aktif hingga ${expiryLabel}).`
+          : `Akun ${email} berhasil diaktifkan sebagai Premium Active selama ${durationDays} hari (hingga ${expiryLabel}).`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal mengaktifkan paket premium.",
+      });
     }
   });
 

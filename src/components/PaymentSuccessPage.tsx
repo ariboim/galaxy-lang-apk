@@ -7,6 +7,7 @@ import {
   Crown,
   Loader2,
   Mail,
+  MessageCircle,
   RefreshCw,
   ShieldCheck,
 } from "lucide-react";
@@ -32,6 +33,7 @@ interface PaymentSuccessPageProps {
   onNavigateDashboard: () => void;
   onNavigateLearn: () => void;
   onOpenCheckout: () => void;
+  onOpenPaymentConfirmation?: () => void;
 }
 
 type VerificationViewState =
@@ -138,6 +140,7 @@ export function PaymentSuccessPage({
   onNavigateDashboard,
   onNavigateLearn,
   onOpenCheckout,
+  onOpenPaymentConfirmation,
 }: PaymentSuccessPageProps) {
   const initialParams = useMemo(() => parseMayarReturnParams(), []);
   const pendingCheckout = useMemo(() => readPendingMayarCheckout(), []);
@@ -528,6 +531,17 @@ export function PaymentSuccessPage({
                   <span>Periksa &amp; Aktifkan Paket</span>
                 </button>
               </form>
+            )}
+
+            {onOpenPaymentConfirmation && viewState !== "failed" && (
+              <button
+                type="button"
+                onClick={onOpenPaymentConfirmation}
+                className="w-full h-11 px-4 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>Konfirmasi Pembayaran ke Admin via WhatsApp</span>
+              </button>
             )}
 
             <div className="flex flex-col sm:flex-row gap-2.5 pt-1">

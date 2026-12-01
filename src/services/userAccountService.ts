@@ -30,6 +30,8 @@ import {
   OperationType,
 } from "../lib/firebase";
 import type {
+  AdminDurationDays,
+  AdminManagedUser,
   DifficultyLevel,
   GalaxyPass,
   LanguageItem,
@@ -842,3 +844,123 @@ export async function updateFullNameInFirestore(uid: string, fullName: string): 
     handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
 }
+
+export async function syncRegisteredUserToBackend(
+  user: User,
+  fullName?: string
+): Promise<{ ok: boolean; user?: AdminManagedUser }> {
+  if (!user.email) return { ok: false };
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch(buildApiUrl("/api/users/register-sync"), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        fullName: fullName || user.displayName || undefined,
+      }),
+    });
+    const raw = await res.text();
+    if (!raw.trim()) return { ok: false };
+    const data = JSON.parse(raw) as { ok?: boolean; user?: AdminManagedUser };
+    return { ok: Boolean(data.ok), user: data.user };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function parseSafeAdminJson<T>(res: Response): Promise<T & { ok?: boolean; error?: string }> {
+  const raw = await res.text();
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error(`Server mengembalikan respons kosong (HTTP ${res.status}).`);
+  }
+  if (trimmed.startsWith("<!") || trimmed.toLowerCase().startsWith("<html")) {
+    throw new Error(
+      `Endpoint admin mengembalikan HTML SPA (HTTP ${res.status}), bukan JSON API. Pastikan Cloudflare Worker sudah di-deploy.`
+    );
+  }
+  const parsed = JSON.parse(trimmed) as T & { ok?: boolean; error?: string };
+  if (!res.ok) {
+    throw new Error(parsed.error || `Permintaan gagal (HTTP ${res.status}).`);
+  }
+  return parsed;
+}
+
+export async function loginAdminSession(
+  username: string,
+  password: string
+): Promise<{ token: string; username: string; expiresAt: number }> {
+  const res = await fetch(buildApiUrl("/api/admin/login"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({ username: username.trim(), password }),
+  });
+  return parseSafeAdminJson<{ token: string; username: string; expiresAt: number }>(res);
+}
+
+export async function fetchAdminUsers(token: string): Promise<{
+  users: AdminManagedUser[];
+  storageMode: "supabase" | "memory";
+  supabaseError?: string;
+  fetchedAt: string;
+}> {
+  const res = await fetch(buildApiUrl("/api/admin/users"), {
+    method: "GET",
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  return parseSafeAdminJson<{
+    users: AdminManagedUser[];
+    storageMode: "supabase" | "memory";
+    supabaseError?: string;
+    fetchedAt: string;
+  }>(res);
+}
+
+export async function activateUserPremiumViaAdmin(
+  token: string,
+  params: {
+    email: string;
+    durationDays: AdminDurationDays;
+    name?: string;
+  }
+): Promise<{
+  user: AdminManagedUser;
+  extendedFromExisting: boolean;
+  previousExpiresAt: string | null;
+  storageMode: "supabase" | "memory";
+  warning?: string;
+  message: string;
+}> {
+  const res = await fetch(buildApiUrl("/api/admin/activate"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      email: params.email.trim().toLowerCase(),
+      durationDays: params.durationDays,
+      name: params.name?.trim() || undefined,
+    }),
+  });
+  return parseSafeAdminJson<{
+    user: AdminManagedUser;
+    extendedFromExisting: boolean;
+    previousExpiresAt: string | null;
+    storageMode: "supabase" | "memory";
+    warning?: string;
+    message: string;
+  }>(res);
+}
+

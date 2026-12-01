@@ -1,0 +1,81 @@
+import firebaseConfig from "../../../firebase-applet-config.json";
+import { syncRegisteredUserAccount, type AdminEnv } from "../../../shared/admin";
+import { buildCorsHeaders, verifyFirebaseIdTokenEdge } from "../../../shared/edgeAuthEmail";
+
+interface RegisterSyncContext {
+  request: Request;
+  env: AdminEnv & { FIREBASE_PROJECT_ID?: string };
+}
+
+function jsonRes(
+  status: number,
+  body: Record<string, unknown>,
+  request: Request
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...buildCorsHeaders(request),
+    },
+  });
+}
+
+export async function onRequest(context: RegisterSyncContext): Promise<Response> {
+  const { request, env } = context;
+  const method = request.method.toUpperCase();
+
+  if (method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: buildCorsHeaders(request) });
+  }
+
+  if (method !== "POST") {
+    return jsonRes(
+      405,
+      { ok: false, error: `Method ${method} tidak diizinkan. Gunakan POST.` },
+      request
+    );
+  }
+
+  try {
+    const authHeader = request.headers.get("authorization") || "";
+    if (!authHeader.startsWith("Bearer ")) {
+      return jsonRes(401, { ok: false, error: "Unauthorized: Token tidak ditemukan." }, request);
+    }
+
+    const idToken = authHeader.slice("Bearer ".length).trim();
+    const projectId = (env.FIREBASE_PROJECT_ID || firebaseConfig.projectId || "").trim();
+    if (!idToken || !projectId) {
+      return jsonRes(401, { ok: false, error: "Unauthorized: Konfigurasi sesi tidak valid." }, request);
+    }
+
+    const decoded = await verifyFirebaseIdTokenEdge(idToken, projectId);
+    const body = (await request.json().catch(() => ({}))) as { fullName?: unknown };
+    const fullName =
+      typeof body?.fullName === "string" && body.fullName.trim().length >= 2
+        ? body.fullName.trim().slice(0, 100)
+        : decoded.name;
+
+    const synced = await syncRegisteredUserAccount({
+      env,
+      email: decoded.email,
+      name: fullName,
+      uid: decoded.uid,
+    });
+
+    return jsonRes(
+      200,
+      {
+        ok: true,
+        action: synced.action,
+        storageMode: synced.storageMode,
+        user: synced.user,
+      },
+      request
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Gagal menyinkronkan registrasi akun.";
+    return jsonRes(401, { ok: false, error: message }, request);
+  }
+}

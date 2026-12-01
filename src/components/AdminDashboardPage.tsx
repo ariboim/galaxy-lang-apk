@@ -1,0 +1,913 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  AlertCircle,
+  ArrowLeft,
+  CalendarPlus,
+  CheckCircle2,
+  Clock,
+  Crown,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  LogOut,
+  Mail,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  UserCheck,
+  Users,
+  X,
+} from "lucide-react";
+import {
+  activateUserPremiumViaAdmin,
+  fetchAdminUsers,
+  loginAdminSession,
+} from "../services/userAccountService";
+import type { AdminDurationDays, AdminManagedUser } from "../types";
+
+interface AdminDashboardPageProps {
+  onNavigateHome: () => void;
+}
+
+const DURATION_OPTIONS: { days: AdminDurationDays; label: string }[] = [
+  { days: 30, label: "30 Hari" },
+  { days: 60, label: "60 Hari" },
+  { days: 180, label: "180 Hari" },
+  { days: 365, label: "365 Hari" },
+];
+
+type StatusFilter = "all" | "free" | "premium" | "expired";
+
+function formatDateId(iso: string | null): string {
+  if (!iso) return "—";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "—";
+  return new Date(ms).toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+function formatDateTimeId(iso: string | null): string {
+  if (!iso) return "—";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "—";
+  return new Date(ms).toLocaleString("id-ID", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function previewExpiryText(user: AdminManagedUser, days: AdminDurationDays): string {
+  const nowMs = Date.now();
+  const baseMs =
+    user.isPremiumActive && user.expiresAtMs && user.expiresAtMs > nowMs
+      ? user.expiresAtMs
+      : nowMs;
+  const nextMs = baseMs + days * 24 * 60 * 60 * 1000;
+  const formatted = new Date(nextMs).toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+  return user.isPremiumActive && user.expiresAtMs && user.expiresAtMs > nowMs
+    ? `Tambah dari tgl akhir -> ${formatted}`
+    : `Mulai hari ini -> ${formatted}`;
+}
+
+export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) {
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminUsername, setAdminUsername] = useState<string>("admin");
+
+  // Login form state
+  const [loginUsername, setLoginUsername] = useState("admin");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [loggingIn, setLoggingIn] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+
+  // Dashboard state
+  const [users, setUsers] = useState<AdminManagedUser[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const [storageMode, setStorageMode] = useState<"supabase" | "memory">("supabase");
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+
+  // Filtering & selection state
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [selectedDurations, setSelectedDurations] = useState<Record<string, AdminDurationDays>>({});
+  const [activatingEmail, setActivatingEmail] = useState<string | null>(null);
+
+  // Quick activation by email (from WhatsApp message)
+  const [quickEmail, setQuickEmail] = useState("");
+  const [quickDuration, setQuickDuration] = useState<AdminDurationDays>(30);
+  const [quickActivating, setQuickActivating] = useState(false);
+
+  // Toast notification
+  const [toast, setToast] = useState<{
+    kind: "success" | "error";
+    title: string;
+    detail: string;
+  } | null>(null);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const fetchInFlightRef = useRef(false);
+
+  const showToast = useCallback(
+    (kind: "success" | "error", title: string, detail: string) => {
+      setToast({ kind, title, detail });
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+      }, 6000);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const loadUsers = useCallback(
+    async (options: { silent?: boolean; tokenOverride?: string } = {}) => {
+      const token = options.tokenOverride || adminToken;
+      if (!token || fetchInFlightRef.current) return;
+
+      fetchInFlightRef.current = true;
+      if (options.silent) {
+        setRefreshing(true);
+      } else {
+        setLoadingUsers(true);
+      }
+      setUsersError(null);
+
+      try {
+        const res = await fetchAdminUsers(token);
+        setUsers(res.users);
+        setStorageMode(res.storageMode);
+        setLastSyncedAt(res.fetchedAt);
+        if (res.supabaseError) {
+          setUsersError(`Catatan Supabase: ${res.supabaseError}`);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Gagal memuat data pengguna.";
+        if (msg.toLowerCase().includes("sesi admin") || msg.toLowerCase().includes("kedaluwarsa")) {
+          setAdminToken(null);
+          setLoginError("Sesi admin telah berakhir. Silakan login kembali.");
+        } else {
+          setUsersError(msg);
+        }
+      } finally {
+        fetchInFlightRef.current = false;
+        setLoadingUsers(false);
+        setRefreshing(false);
+      }
+    },
+    [adminToken]
+  );
+
+  // Auto-refresh on login, every 10s, and on window focus/visibility
+  useEffect(() => {
+    if (!adminToken) return;
+
+    void loadUsers({ silent: false });
+
+    const intervalId = window.setInterval(() => {
+      void loadUsers({ silent: true });
+    }, 10000);
+
+    const handleFocusOrVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void loadUsers({ silent: true });
+      }
+    };
+
+    window.addEventListener("focus", handleFocusOrVisibility);
+    document.addEventListener("visibilitychange", handleFocusOrVisibility);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", handleFocusOrVisibility);
+      document.removeEventListener("visibilitychange", handleFocusOrVisibility);
+    };
+  }, [adminToken, loadUsers]);
+
+  const handleLoginSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    const cleanUser = loginUsername.trim();
+    if (!cleanUser || !loginPassword) {
+      setLoginError("Masukkan username dan password admin.");
+      return;
+    }
+
+    setLoggingIn(true);
+    try {
+      const session = await loginAdminSession(cleanUser, loginPassword);
+      setAdminUsername(session.username);
+      setAdminToken(session.token);
+      setLoginPassword("");
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : "Login admin gagal.");
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const handleLogout = () => {
+    setAdminToken(null);
+    setUsers([]);
+    setUsersError(null);
+    setToast(null);
+  };
+
+  const handleActivateUser = async (
+    email: string,
+    durationDays: AdminDurationDays,
+    name?: string,
+    isQuick = false
+  ) => {
+    if (!adminToken) return;
+    if (isQuick) {
+      setQuickActivating(true);
+    } else {
+      setActivatingEmail(email);
+    }
+
+    try {
+      const res = await activateUserPremiumViaAdmin(adminToken, {
+        email,
+        durationDays,
+        name,
+      });
+
+      setUsers((prev) => {
+        const idx = prev.findIndex((u) => u.email.toLowerCase() === res.user.email.toLowerCase());
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = res.user;
+          return next;
+        }
+        return [res.user, ...prev];
+      });
+
+      if (isQuick) {
+        setQuickEmail("");
+      }
+
+      showToast(
+        "success",
+        res.extendedFromExisting ? "Masa Aktif Premium Diperpanjang" : "Premium Active Berhasil",
+        res.warning ? `${res.message} (${res.warning})` : res.message
+      );
+      void loadUsers({ silent: true });
+    } catch (err) {
+      showToast(
+        "error",
+        "Gagal Mengaktifkan Premium",
+        err instanceof Error ? err.message : "Terjadi kesalahan saat menyimpan aktivasi."
+      );
+    } finally {
+      setActivatingEmail(null);
+      setQuickActivating(false);
+    }
+  };
+
+  const handleQuickActivateSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const clean = quickEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      showToast("error", "Email Tidak Valid", "Masukkan alamat email pengguna yang benar.");
+      return;
+    }
+    const matched = users.find((u) => u.email.toLowerCase() === clean);
+    await handleActivateUser(clean, quickDuration, matched?.name, true);
+  };
+
+  const stats = useMemo(() => {
+    const total = users.length;
+    const premiumCount = users.filter((u) => u.status === "Premium Active").length;
+    const pendingCount = users.filter((u) => u.status !== "Premium Active").length;
+    return { total, premiumCount, pendingCount };
+  }, [users]);
+
+  const filteredUsers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return users.filter((user) => {
+      if (statusFilter === "free" && user.status !== "Free / Trial") return false;
+      if (statusFilter === "premium" && user.status !== "Premium Active") return false;
+      if (statusFilter === "expired" && user.status !== "Expired") return false;
+      if (q) {
+        return (
+          user.email.toLowerCase().includes(q) ||
+          user.name.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [searchQuery, statusFilter, users]);
+
+  if (!adminToken) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
+        <header className="border-b border-slate-200 bg-white">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5">
+              <img
+                src="/assets/aistudio/1796017701864_ec9fc373.jpg"
+                alt="Superlingo"
+                className="w-9 h-9 rounded-xl object-contain mix-blend-multiply"
+              />
+              <span className="font-display text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap">
+                Superlingo Admin
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={onNavigateHome}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Kembali ke Beranda</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center px-4 py-10">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 space-y-6">
+            <div className="space-y-2">
+              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500">
+                <ShieldCheck className="w-4 h-4 text-sky-600 shrink-0" />
+                <span>Portal Aktivasi Premium</span>
+              </div>
+              <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+                Login Dashboard Admin
+              </h1>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Masuk untuk melihat daftar pendaftar baru dan mengaktifkan paket Premium Active pengguna.
+              </p>
+            </div>
+
+            {loginError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs font-semibold text-rose-800 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{loginError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleLoginSubmit} className="space-y-4">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="admin-username"
+                  className="block text-xs font-bold text-slate-700"
+                >
+                  Username
+                </label>
+                <div className="relative">
+                  <UserCheck className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="admin-username"
+                    type="text"
+                    autoComplete="username"
+                    value={loginUsername}
+                    onChange={(e) => setLoginUsername(e.target.value)}
+                    placeholder="admin"
+                    className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 text-sm text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="admin-password"
+                  className="block text-xs font-bold text-slate-700"
+                >
+                  Password
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="admin-password"
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    placeholder="Masukkan password admin"
+                    className="w-full min-h-[44px] pl-10 pr-12 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 text-sm text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? "Sembunyikan password" : "Tampilkan password"}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loggingIn}
+                className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {loggingIn ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4" />
+                )}
+                <span>{loggingIn ? "Memverifikasi..." : "Masuk ke Dashboard Admin"}</span>
+              </button>
+            </form>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onNavigateHome}
+              className="flex items-center gap-2 shrink-0 cursor-pointer"
+            >
+              <img
+                src="/assets/aistudio/1796017701864_ec9fc373.jpg"
+                alt="Superlingo"
+                className="w-8 h-8 rounded-lg object-contain mix-blend-multiply"
+              />
+              <span className="font-display text-base sm:text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap">
+                Superlingo Admin
+              </span>
+            </button>
+            <span className="hidden sm:inline text-slate-300">/</span>
+            <span className="hidden sm:inline text-xs font-semibold text-slate-500 truncate">
+              Aktivasi Premium ({adminUsername})
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void loadUsers({ silent: true })}
+              disabled={refreshing || loadingUsers}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${refreshing || loadingUsers ? "animate-spin" : ""}`}
+              />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Keluar</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-4 right-4 left-4 sm:left-auto sm:w-[420px] z-50">
+          <div
+            role="status"
+            className={`rounded-2xl border p-4 shadow-lg flex items-start gap-3 ${
+              toast.kind === "success"
+                ? "border-emerald-200 bg-white text-slate-900"
+                : "border-rose-200 bg-white text-rose-900"
+            }`}
+          >
+            {toast.kind === "success" ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            )}
+            <div className="flex-1 min-w-0 space-y-0.5">
+              <p className="text-xs font-extrabold">{toast.title}</p>
+              <p className="text-xs text-slate-600 leading-relaxed">{toast.detail}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              aria-label="Tutup notifikasi"
+              className="text-slate-400 hover:text-slate-700 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {/* Summary Header + KPIs */}
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="space-y-1">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+              Aktivasi &amp; Masa Aktif Pengguna
+            </h1>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span>Auto-refresh aktif setiap 10 detik</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Sumber data: {storageMode === "supabase" ? "Supabase Database" : "Memori Sesi Server"}
+              </span>
+              {lastSyncedAt && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">
+                    Diperbarui {formatDateTimeId(lastSyncedAt)}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-1">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+              <Users className="w-4 h-4 text-sky-600 shrink-0" />
+              <span>Total Pengguna Terdaftar</span>
+            </div>
+            <p className="text-2xl font-extrabold text-slate-900 tabular-nums">{stats.total}</p>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-1">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+              <Crown className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Premium Active</span>
+            </div>
+            <p className="text-2xl font-extrabold text-emerald-700 tabular-nums">
+              {stats.premiumCount}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-1">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+              <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>Free / Expired</span>
+            </div>
+            <p className="text-2xl font-extrabold text-amber-700 tabular-nums">
+              {stats.pendingCount}
+            </p>
+          </div>
+        </div>
+
+        {/* Quick Activation by Email */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+            <h2 className="text-sm font-extrabold text-slate-900">
+              Aktivasi Cepat Berdasarkan Email
+            </h2>
+            <p className="text-xs text-slate-500">
+              Jika status masih aktif, durasi otomatis ditambahkan dari tanggal kedaluwarsa sebelumnya.
+            </p>
+          </div>
+
+          <form
+            onSubmit={handleQuickActivateSubmit}
+            className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+          >
+            <div className="relative flex-1">
+              <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="email"
+                value={quickEmail}
+                onChange={(e) => setQuickEmail(e.target.value)}
+                placeholder="Tempel email pembeli dari WhatsApp (contoh: user@gmail.com)"
+                className="w-full min-h-[42px] pl-10 pr-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-sky-500 focus:outline-none text-sm text-slate-900"
+              />
+            </div>
+
+            <select
+              aria-label="Pilih durasi aktivasi cepat"
+              value={quickDuration}
+              onChange={(e) => setQuickDuration(Number(e.target.value) as AdminDurationDays)}
+              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-sm font-bold text-slate-800 focus:border-sky-500 focus:outline-none"
+            >
+              {DURATION_OPTIONS.map((opt) => (
+                <option key={opt.days} value={opt.days}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="submit"
+              disabled={quickActivating}
+              className="min-h-[42px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
+            >
+              {quickActivating ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <CalendarPlus className="w-4 h-4" />
+              )}
+              <span>Aktifkan Premium</span>
+            </button>
+          </form>
+        </section>
+
+        {usersError && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-semibold text-amber-900 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{usersError}</span>
+          </div>
+        )}
+
+        {/* Filter Bar + Table */}
+        <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl self-start">
+              {(
+                [
+                  { id: "all", label: "Semua" },
+                  { id: "free", label: "Baru Daftar / Free" },
+                  { id: "premium", label: "Premium Active" },
+                  { id: "expired", label: "Expired" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                    statusFilter === tab.id
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full lg:w-72">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari email atau nama..."
+                className="w-full min-h-[40px] pl-9 pr-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white focus:border-sky-500 focus:outline-none text-xs sm:text-sm text-slate-900"
+              />
+            </div>
+          </div>
+
+          {loadingUsers ? (
+            <div className="p-5 space-y-3 animate-pulse">
+              <div className="h-12 bg-slate-100 rounded-xl" />
+              <div className="h-12 bg-slate-100 rounded-xl" />
+              <div className="h-12 bg-slate-100 rounded-xl" />
+            </div>
+          ) : filteredUsers.length === 0 ? (
+            <div className="p-10 text-center space-y-2">
+              <Users className="w-8 h-8 text-slate-300 mx-auto" />
+              <p className="text-sm font-bold text-slate-800">
+                {users.length === 0
+                  ? "Belum ada pengguna terdaftar yang tersinkronisasi"
+                  : "Tidak ada pengguna yang cocok dengan filter"}
+              </p>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                {users.length === 0
+                  ? "Pengguna baru yang mendaftar atau login akan muncul otomatis di sini setiap 10 detik. Anda juga dapat langsung mengaktifkan email melalui form Aktivasi Cepat di atas."
+                  : "Coba ubah kata kunci pencarian atau pilih tab filter status lainnya."}
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Desktop Data Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-bold text-slate-500">
+                      <th className="py-3 px-5">Pengguna &amp; Email</th>
+                      <th className="py-3 px-4">Status Akun</th>
+                      <th className="py-3 px-4">Masa Aktif Premium</th>
+                      <th className="py-3 px-5 text-right">Aktivasi / Perpanjang Paket</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {filteredUsers.map((user) => {
+                      const chosenDays = selectedDurations[user.email] || 30;
+                      const isActivating = activatingEmail === user.email;
+                      return (
+                        <tr key={user.email} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="py-3.5 px-5 align-middle">
+                            <p className="font-bold text-slate-900 break-all">{user.email}</p>
+                            <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
+                              <span>{user.name}</span>
+                              {user.createdAt && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="tabular-nums">
+                                    Daftar {formatDateId(user.createdAt)}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 px-4 align-middle whitespace-nowrap">
+                            {user.status === "Premium Active" ? (
+                              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-700">
+                                <Crown className="w-4 h-4 shrink-0" />
+                                <span>Premium Active</span>
+                              </span>
+                            ) : user.status === "Expired" ? (
+                              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-rose-700">
+                                <AlertCircle className="w-4 h-4 shrink-0" />
+                                <span>Expired</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600">
+                                <Clock className="w-4 h-4 shrink-0 text-amber-600" />
+                                <span>Free / Trial</span>
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-3.5 px-4 align-middle tabular-nums">
+                            {user.expiresAt ? (
+                              <div>
+                                <p className="font-bold text-slate-900">
+                                  {formatDateId(user.expiresAt)}
+                                </p>
+                                <p className="text-xs text-slate-500">
+                                  {user.isPremiumActive
+                                    ? `Sisa ${user.remainingDays} hari`
+                                    : "Masa aktif berakhir"}
+                                </p>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-slate-400">Belum aktif</span>
+                            )}
+                          </td>
+
+                          <td className="py-3.5 px-5 align-middle text-right">
+                            <div className="inline-flex flex-col items-end gap-1">
+                              <div className="inline-flex items-center gap-2">
+                                <select
+                                  aria-label={`Pilih durasi untuk ${user.email}`}
+                                  value={chosenDays}
+                                  disabled={isActivating}
+                                  onChange={(e) =>
+                                    setSelectedDurations((prev) => ({
+                                      ...prev,
+                                      [user.email]: Number(e.target.value) as AdminDurationDays,
+                                    }))
+                                  }
+                                  className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:border-sky-500 focus:outline-none"
+                                >
+                                  {DURATION_OPTIONS.map((opt) => (
+                                    <option key={opt.days} value={opt.days}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+
+                                <button
+                                  type="button"
+                                  disabled={isActivating}
+                                  onClick={() =>
+                                    void handleActivateUser(user.email, chosenDays, user.name)
+                                  }
+                                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                                >
+                                  {isActivating ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>
+                                    {user.isPremiumActive ? "Perpanjang" : "Aktifkan"}
+                                  </span>
+                                </button>
+                              </div>
+                              <span className="text-[11px] text-slate-400 tabular-nums">
+                                {previewExpiryText(user, chosenDays)}
+                              </span>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile Card List */}
+              <div className="md:hidden divide-y divide-slate-200">
+                {filteredUsers.map((user) => {
+                  const chosenDays = selectedDurations[user.email] || 30;
+                  const isActivating = activatingEmail === user.email;
+                  return (
+                    <div key={user.email} className="p-4 space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-900 break-all">{user.email}</p>
+                          <p className="text-xs text-slate-500">
+                            {user.name}
+                            {user.createdAt ? ` · Daftar ${formatDateId(user.createdAt)}` : ""}
+                          </p>
+                        </div>
+                        {user.status === "Premium Active" ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-extrabold text-emerald-700 shrink-0">
+                            <Crown className="w-3.5 h-3.5" />
+                            <span>Premium Active</span>
+                          </span>
+                        ) : user.status === "Expired" ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-extrabold text-rose-700 shrink-0">
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            <span>Expired</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 shrink-0">
+                            <Clock className="w-3.5 h-3.5 text-amber-600" />
+                            <span>Free / Trial</span>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="text-xs text-slate-600 tabular-nums">
+                        <span>Masa aktif: </span>
+                        <span className="font-bold text-slate-900">
+                          {user.expiresAt
+                            ? `${formatDateId(user.expiresAt)}${
+                                user.isPremiumActive ? ` (Sisa ${user.remainingDays} hari)` : " (Habis)"
+                              }`
+                            : "Belum aktif"}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {DURATION_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.days}
+                            type="button"
+                            onClick={() =>
+                              setSelectedDurations((prev) => ({ ...prev, [user.email]: opt.days }))
+                            }
+                            className={`min-h-[38px] px-2 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
+                              chosenDays === opt.days
+                                ? "border-sky-600 bg-sky-50 text-sky-700"
+                                : "border-slate-200 bg-white text-slate-700"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-[11px] text-slate-500 tabular-nums">
+                          {previewExpiryText(user, chosenDays)}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isActivating}
+                          onClick={() => void handleActivateUser(user.email, chosenDays, user.name)}
+                          className="min-h-[40px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
+                        >
+                          {isActivating ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>{user.isPremiumActive ? "Perpanjang" : "Aktifkan"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </section>
+      </main>
+    </div>
+  );
+}

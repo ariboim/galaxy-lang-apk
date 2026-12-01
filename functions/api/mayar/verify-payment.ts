@@ -279,7 +279,11 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
     const activatedPlan = getMayarPlan(verifiedPayment.planId);
     const now = Date.now();
     const paidAt = verifiedPayment.paidAt && verifiedPayment.paidAt <= now ? verifiedPayment.paidAt : now;
-    const expiresAt = paidAt + activatedPlan.durationDays * 24 * 60 * 60 * 1000;
+    const resolvedDurationDays = verifiedPayment.durationDays || activatedPlan.durationDays;
+    const expiresAt =
+      typeof verifiedPayment.expiresAt === "number" && verifiedPayment.expiresAt > now
+        ? verifiedPayment.expiresAt
+        : paidAt + resolvedDurationDays * 24 * 60 * 60 * 1000;
 
     return jsonResponse(
       200,
@@ -291,12 +295,15 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
         customerEmail: verifiedPayment.customerEmail || targetEmail,
         customerName: verifiedPayment.customerName || "",
         planId: activatedPlan.id,
-        plan: activatedPlan.label,
-        durationDays: activatedPlan.durationDays,
+        plan:
+          verifiedPayment.source === "admin_manual"
+            ? `Superlingo Premium (${resolvedDurationDays} Hari)`
+            : activatedPlan.label,
+        durationDays: resolvedDurationDays,
         priceIdr: activatedPlan.priceIdr,
         languageCode,
         languageName,
-        paymentMethod: "Mayar",
+        paymentMethod: verifiedPayment.source === "admin_manual" ? "Admin / Mayar" : "Mayar",
         activatedAt: paidAt,
         expiresAt,
         orderRef,

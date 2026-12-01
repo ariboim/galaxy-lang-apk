@@ -2,6 +2,10 @@ import { onRequest as onVerifyPaymentRequest } from "./functions/api/mayar/verif
 import { onRequest as onMayarWebhookRequest } from "./functions/api/mayar/webhook";
 import { onRequest as onActivationEmailRequest } from "./functions/api/auth/activation-email";
 import { onRequest as onWelcomeEmailRequest } from "./functions/api/auth/welcome-email";
+import { onRequest as onRegisterSyncRequest } from "./functions/api/users/register-sync";
+import { onRequest as onAdminLoginRequest } from "./functions/api/admin/login";
+import { onRequest as onAdminUsersRequest } from "./functions/api/admin/users";
+import { onRequest as onAdminActivateRequest } from "./functions/api/admin/activate";
 import { onRequest as onFirebaseAuthProxyRequest } from "./functions/__/auth/[[path]]";
 import { onRequest as onFirebaseInitProxyRequest } from "./functions/__/firebase/[[path]]";
 
@@ -20,6 +24,10 @@ interface WorkerEnv {
   SUPABASE_USERS_TABLE?: string;
   SUPABASE_EMAIL_COLUMN?: string;
   SUPABASE_ACTIVE_STATUS?: string;
+  ADMIN_USERNAME?: string;
+  ADMIN_PASSWORD?: string;
+  ADMIN_PASSWORD_HASH?: string;
+  ADMIN_SESSION_SECRET?: string;
   FIREBASE_PROJECT_ID?: string;
   RESEND_API_KEY?: string;
   EMAIL_API_KEY?: string;
@@ -63,6 +71,22 @@ export default {
           env,
           waitUntil,
         });
+      }
+
+      if (pathname === "/api/users/register-sync") {
+        return await onRegisterSyncRequest({ request, env });
+      }
+
+      if (pathname === "/api/admin/login") {
+        return await onAdminLoginRequest({ request, env });
+      }
+
+      if (pathname === "/api/admin/users") {
+        return await onAdminUsersRequest({ request, env });
+      }
+
+      if (pathname === "/api/admin/activate") {
+        return await onAdminActivateRequest({ request, env });
       }
 
       if (pathname === "/api/auth/activation-email") {

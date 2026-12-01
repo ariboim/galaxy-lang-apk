@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Loader2,
   Lock,
+  MessageCircle,
   RefreshCw,
   ShieldCheck,
   X,
@@ -63,6 +64,7 @@ interface CheckoutModalProps {
     pass: GalaxyPass,
     mayarMeta?: { mayarTransactionId?: string; mayarCustomerId?: string }
   ) => void;
+  onOpenPaymentConfirmation?: () => void;
 }
 
 export function formatCountdown(expiresAt: number, now: number): string {
@@ -111,6 +113,7 @@ export function CheckoutModal({
   userName,
   onRequireAuth,
   onActivatePass,
+  onOpenPaymentConfirmation,
 }: CheckoutModalProps) {
   const isAdminTestMode = isAdminPaymentTestModeActive();
   const visiblePlans = isAdminTestMode ? [MAYAR_TEST_PLAN] : MAYAR_SUBSCRIPTION_PLANS;
@@ -587,13 +590,26 @@ export function CheckoutModal({
                   </a>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleCancelPending}
-                  className="text-xs font-semibold text-slate-500 hover:text-slate-800 underline cursor-pointer"
-                >
-                  Ganti durasi paket / batalkan
-                </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleCancelPending}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 underline cursor-pointer"
+                  >
+                    Ganti durasi paket / batalkan
+                  </button>
+
+                  {onOpenPaymentConfirmation && (
+                    <button
+                      type="button"
+                      onClick={onOpenPaymentConfirmation}
+                      className="text-xs font-bold text-emerald-700 hover:text-emerald-900 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>Konfirmasi via WhatsApp Admin</span>
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -610,15 +626,27 @@ export function CheckoutModal({
                   <ExternalLink className="w-4 h-4 shrink-0" />
                 </a>
                 <p className="text-[11px] text-slate-500 text-center leading-relaxed">
-                  Email akun Anda (<span className="font-semibold text-slate-700">{userEmail}</span>) akan terisi otomatis. Setelah pembayaran lunas di Mayar, paket langsung aktif otomatis.
+                  Email akun Anda (<span className="font-semibold text-slate-700">{userEmail}</span>) akan terisi otomatis. Setelah pembayaran lunas di Mayar, paket akan aktif atau dapat dikonfirmasi ke Admin.
                 </p>
+                {onOpenPaymentConfirmation && (
+                  <div className="text-center">
+                    <button
+                      type="button"
+                      onClick={onOpenPaymentConfirmation}
+                      className="text-xs font-bold text-emerald-700 hover:text-emerald-900 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>Sudah bayar? Konfirmasi via WhatsApp ke Admin</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
             <p className="flex items-center justify-center gap-1.5 text-xs text-slate-400 text-center">
               <ShieldCheck className="w-4 h-4 text-slate-400 shrink-0" />
               <span>
-                Pembayaran diproses otomatis oleh Mayar tanpa perlu konfirmasi admin
+                Pembayaran aman via Mayar · Bantuan aktivasi WhatsApp tersedia 09.00–21.00 WIB
               </span>
             </p>
           </div>
