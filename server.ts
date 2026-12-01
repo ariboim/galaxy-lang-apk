@@ -1417,6 +1417,11 @@ Include:
         email: decoded.email,
         name: rawFullName,
         uid: decoded.uid,
+        firestoreAuth: {
+          projectId: firebaseConfig.projectId,
+          databaseId: firebaseConfig.firestoreDatabaseId,
+          idToken,
+        },
       });
 
       res.json({

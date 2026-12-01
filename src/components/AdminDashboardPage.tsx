@@ -131,6 +131,7 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
 
   const toastTimerRef = useRef<number | null>(null);
   const fetchInFlightRef = useRef(false);
+  const mutationEpochRef = useRef(0);
 
   const showToast = useCallback(
     (kind: "success" | "error", title: string, detail: string) => {
@@ -158,6 +159,7 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
       const token = options.tokenOverride || adminToken;
       if (!token || fetchInFlightRef.current) return;
 
+      const startEpoch = mutationEpochRef.current;
       fetchInFlightRef.current = true;
       if (options.silent) {
         setRefreshing(true);
@@ -168,6 +170,9 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
 
       try {
         const res = await fetchAdminUsers(token);
+        if (mutationEpochRef.current !== startEpoch) {
+          return;
+        }
         setUsers(res.users);
         setStorageMode(res.storageMode);
         setLastSyncedAt(res.fetchedAt);
@@ -191,15 +196,17 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
     [adminToken]
   );
 
-  // Auto-refresh on login, every 10s, and on window focus/visibility
+  // Real-time auto-refresh on login, every 3s while visible, on tab focus, and via BroadcastChannel
   useEffect(() => {
     if (!adminToken) return;
 
     void loadUsers({ silent: false });
 
     const intervalId = window.setInterval(() => {
-      void loadUsers({ silent: true });
-    }, 10000);
+      if (document.visibilityState === "visible") {
+        void loadUsers({ silent: true });
+      }
+    }, 3000);
 
     const handleFocusOrVisibility = () => {
       if (document.visibilityState === "visible") {
@@ -210,10 +217,25 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
     window.addEventListener("focus", handleFocusOrVisibility);
     document.addEventListener("visibilitychange", handleFocusOrVisibility);
 
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        channel = new BroadcastChannel("superlingo-admin-sync");
+        channel.onmessage = () => {
+          void loadUsers({ silent: true });
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
     return () => {
       window.clearInterval(intervalId);
       window.removeEventListener("focus", handleFocusOrVisibility);
       document.removeEventListener("visibilitychange", handleFocusOrVisibility);
+      if (channel) {
+        channel.close();
+      }
     };
   }, [adminToken, loadUsers]);
 
@@ -321,6 +343,7 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
       setActivatingEmail(email);
     }
 
+    mutationEpochRef.current += 1;
     try {
       const res = await activateUserPremiumViaAdmin(adminToken, {
         email,
@@ -328,6 +351,7 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
         name,
       });
 
+      mutationEpochRef.current += 1;
       setUsers((prev) => {
         const idx = prev.findIndex((u) => u.email.toLowerCase() === res.user.email.toLowerCase());
         if (idx >= 0) {
@@ -337,17 +361,23 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
         }
         return [res.user, ...prev];
       });
+      setStorageMode(res.storageMode);
+      setLastSyncedAt(new Date().toISOString());
 
       if (isQuick) {
         setQuickEmail("");
       }
 
       showToast(
-        "success",
+        res.warning ? "error" : "success",
         res.extendedFromExisting ? "Masa Aktif Premium Diperpanjang" : "Premium Active Berhasil",
         res.warning ? `${res.message} (${res.warning})` : res.message
       );
-      void loadUsers({ silent: true });
+      if (!res.warning) {
+        window.setTimeout(() => {
+          void loadUsers({ silent: true });
+        }, 400);
+      }
     } catch (err) {
       showToast(
         "error",
@@ -746,7 +776,7 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
               Aktivasi &amp; Masa Aktif Pengguna
             </h1>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              <span>Auto-refresh aktif setiap 10 detik</span>
+              <span>Sinkronisasi real-time aktif</span>
               <span aria-hidden="true">·</span>
               <span>
                 Sumber data: {storageMode === "supabase" ? "Supabase Database" : "Memori Sesi Server"}

@@ -308,31 +308,22 @@ export default function App() {
       setDashboardError(null);
       try {
         const snap = latestStateRef.current;
-        const { profile: ensuredProfile } = await ensureUserProfileDocument({
-          user,
-          activeLanguage: snap.activeLanguage,
-          level: snap.level,
-          xp: snap.xp,
-          streak: snap.streak,
-          completedNodeIds: snap.completedForLanguage,
-          galaxyPass: snap.galaxyPass,
-          totalPracticeMinutes: snap.totalPracticeMinutes,
-          lastScore: snap.lastScore,
-        });
 
-        if (ensuredProfile) {
-          setUserProfile(ensuredProfile);
-        }
-
-        const syncUserStatusFromBackend = async () => {
+        const syncUserStatusFromBackend = async (retryOnFailure = true) => {
           if (backendSyncInFlightRef.current) return;
           backendSyncInFlightRef.current = true;
           lastBackendSyncAtRef.current = Date.now();
           try {
             const synced = await syncRegisteredUserToBackend(
               user,
-              ensuredProfile?.fullName || user.displayName || undefined
+              user.displayName || undefined
             );
+            if (!synced.ok && retryOnFailure) {
+              window.setTimeout(() => {
+                void syncUserStatusFromBackend(false);
+              }, 1500);
+              return;
+            }
             const backendUser = synced.user;
             if (
               synced.ok &&
@@ -403,7 +394,26 @@ export default function App() {
           }
         };
 
-        void syncUserStatusFromBackend();
+        void syncUserStatusFromBackend(true);
+
+        const { profile: ensuredProfile } = await ensureUserProfileDocument({
+          user,
+          activeLanguage: snap.activeLanguage,
+          level: snap.level,
+          xp: snap.xp,
+          streak: snap.streak,
+          completedNodeIds: snap.completedForLanguage,
+          galaxyPass: snap.galaxyPass,
+          totalPracticeMinutes: snap.totalPracticeMinutes,
+          lastScore: snap.lastScore,
+        });
+
+        if (ensuredProfile) {
+          setUserProfile(ensuredProfile);
+          if (ensuredProfile.subscriptionTier === "Premium" || ensuredProfile.paymentStatus === "paid") {
+            void syncRegisteredUserToBackend(user, ensuredProfile.fullName || user.displayName || undefined);
+          }
+        }
 
         const unsub = subscribeToUserAccount(
           user.uid,
@@ -1081,16 +1091,17 @@ export default function App() {
     ]
   );
 
-  // Sync Admin-activated Premium / extensions whenever the user logs in, reloads, or returns to the tab
+  // Sync Admin-activated Premium / extensions whenever the user logs in, reloads, focuses, or keeps tab open
   useEffect(() => {
     if (!authUser || isPaymentSuccessRoute || isPaymentConfirmationRoute || isAdminRoute) {
       return;
     }
 
-    const syncOnFocus = () => {
+    const runBackendSync = (force = false) => {
       if (document.visibilityState !== "visible") return;
       const nowMs = Date.now();
-      if (backendSyncInFlightRef.current || nowMs - lastBackendSyncAtRef.current < 8000) {
+      if (backendSyncInFlightRef.current) return;
+      if (!force && nowMs - lastBackendSyncAtRef.current < 8000) {
         return;
       }
       backendSyncInFlightRef.current = true;
@@ -1135,9 +1146,15 @@ export default function App() {
         });
     };
 
+    const syncOnFocus = () => runBackendSync(false);
+    const intervalId = window.setInterval(() => {
+      runBackendSync(false);
+    }, 15000);
+
     window.addEventListener("focus", syncOnFocus);
     document.addEventListener("visibilitychange", syncOnFocus);
     return () => {
+      window.clearInterval(intervalId);
       window.removeEventListener("focus", syncOnFocus);
       document.removeEventListener("visibilitychange", syncOnFocus);
     };

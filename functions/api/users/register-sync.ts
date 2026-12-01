@@ -62,6 +62,11 @@ export async function onRequest(context: RegisterSyncContext): Promise<Response>
       email: decoded.email,
       name: fullName,
       uid: decoded.uid,
+      firestoreAuth: {
+        projectId,
+        databaseId: firebaseConfig.firestoreDatabaseId,
+        idToken,
+      },
     });
 
     return jsonRes(

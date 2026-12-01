@@ -162,6 +162,22 @@ export function recordAdminActivatedPayment(params: {
   return record;
 }
 
+export function getLatestVerifiedPaymentForEmail(
+  email: string,
+  nowMs = Date.now()
+): VerifiedMayarPayment | null {
+  const clean = email.trim().toLowerCase();
+  if (!clean) return null;
+  const list = verifiedPaymentsByEmail.get(clean);
+  if (!list || list.length === 0) return null;
+  for (const item of list) {
+    if (!item.expiresAt || item.expiresAt > nowMs) {
+      return item;
+    }
+  }
+  return null;
+}
+
 export function constantTimeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;

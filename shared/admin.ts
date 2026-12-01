@@ -1,12 +1,13 @@
 import {
   constantTimeEqual,
+  getLatestVerifiedPaymentForEmail,
   getMayarPlan,
   isSafeOutboundWebhookUrl,
   recordAdminActivatedPayment,
   resolveSupabaseApiKey,
   type MayarPlanId,
   type SupabaseActivationEnv,
-} from "./mayar";
+} from "./mayar.ts";
 
 export type AdminDurationDays = 30 | 60 | 180 | 365;
 
@@ -138,36 +139,68 @@ function normalizeSupabaseRow(
   const email = rawEmail.trim().toLowerCase();
   if (!email || isReservedInternalEmail(email)) return null;
 
-  const rawStatus =
-    typeof row.status === "string" && row.status.trim()
-      ? row.status.trim()
-      : typeof row.subscription_status === "string" && row.subscription_status.trim()
-        ? row.subscription_status.trim()
-        : row.is_premium === true
-          ? "Premium Active"
-          : "Free / Trial";
-  const lowerStatus = rawStatus.toLowerCase();
-  const lowerSub =
-    typeof row.subscription_status === "string" ? row.subscription_status.trim().toLowerCase() : "";
+  const statusCandidates = [
+    row.status,
+    row.subscription_status,
+    row.subscriptionStatus,
+    row.subscription_tier,
+    row.subscriptionTier,
+    row.tier,
+    row.account_status,
+    row.accountStatus,
+    row.payment_status,
+    row.paymentStatus,
+    row.plan,
+  ]
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .map((v) => v.trim());
 
-  const rawExpiry = row.premium_until ?? row.expires_at;
+  const rawStatus =
+    statusCandidates[0] ||
+    (row.is_premium === true || row.isPremium === true || row.premium === true
+      ? "Premium Active"
+      : "Free / Trial");
+
+  const lowerValues = statusCandidates.map((s) => s.toLowerCase());
+  const rawExpiry =
+    row.premium_until ??
+    row.expires_at ??
+    row.subscriptionExpiresAt ??
+    row.subscription_expires_at;
   const expiresAtMs = parseTimestampMs(rawExpiry);
   const activatedAtMs = parseTimestampMs(row.activated_at);
   const createdAtMs = parseTimestampMs(row.created_at ?? row.inserted_at);
   const updatedAtMs = parseTimestampMs(row.updated_at);
 
-  const hasPremiumFlag =
-    lowerStatus === "premium active" ||
-    lowerStatus === "active" ||
-    lowerStatus === "premium" ||
-    lowerStatus.includes("premium") ||
-    lowerSub === "premium active" ||
-    lowerSub === "active" ||
-    lowerSub === "premium" ||
-    lowerSub.includes("premium") ||
-    row.is_premium === true;
+  const explicitlyRevokedOrExpired = lowerValues.some(
+    (s) => s === "expired" || s === "cancelled" || s === "canceled" || s === "revoked"
+  );
 
-  const isExpired = Boolean(expiresAtMs && expiresAtMs <= nowMs);
+  const hasPremiumText = lowerValues.some(
+    (s) =>
+      s === "premium active" ||
+      s === "active" ||
+      s === "premium" ||
+      s === "active_paid" ||
+      s === "paid" ||
+      s === "pro" ||
+      s === "lunas" ||
+      s === "success" ||
+      s.includes("premium") ||
+      s.includes("active_paid")
+  );
+
+  const hasPremiumBool =
+    row.is_premium === true || row.isPremium === true || row.premium === true;
+
+  const hasFutureExpiry = Boolean(
+    expiresAtMs && expiresAtMs > nowMs && !explicitlyRevokedOrExpired
+  );
+
+  const hasPremiumFlag = hasPremiumText || hasPremiumBool || hasFutureExpiry;
+  const isExpired = Boolean(
+    explicitlyRevokedOrExpired || (expiresAtMs && expiresAtMs <= nowMs)
+  );
   const isPremiumActive = hasPremiumFlag && !isExpired;
 
   const status: AdminManagedUser["status"] = isPremiumActive
@@ -191,9 +224,11 @@ function normalizeSupabaseRow(
   const planLabel =
     typeof row.plan_name === "string" && row.plan_name.trim()
       ? row.plan_name.trim()
-      : isPremiumActive
-        ? "Superlingo Premium"
-        : "Free / Trial";
+      : typeof row.planName === "string" && row.planName.trim()
+        ? row.planName.trim()
+        : isPremiumActive
+          ? "Superlingo Premium"
+          : "Free / Trial";
 
   return {
     id:
@@ -767,11 +802,265 @@ function getSupabaseConfig(env: AdminEnv): {
   };
 }
 
+function readFirestoreFieldString(
+  fields: Record<string, unknown>,
+  key: string
+): string {
+  const entry = fields[key] as { stringValue?: unknown } | undefined;
+  return typeof entry?.stringValue === "string" ? entry.stringValue.trim() : "";
+}
+
+function readFirestoreFieldNumber(
+  fields: Record<string, unknown>,
+  key: string
+): number | null {
+  const entry = fields[key] as { integerValue?: unknown; doubleValue?: unknown } | undefined;
+  if (!entry) return null;
+  const raw = entry.integerValue ?? entry.doubleValue;
+  const num = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+  return Number.isFinite(num) ? num : null;
+}
+
+export async function readOwnFirestoreSubscriptionStatus(params: {
+  projectId: string;
+  databaseId?: string;
+  uid: string;
+  idToken: string;
+}): Promise<{
+  isPremiumActive: boolean;
+  planLabel: string;
+  expiresAtMs: number | null;
+} | null> {
+  const cleanProject = params.projectId.trim();
+  const cleanDb = (params.databaseId || "(default)").trim() || "(default)";
+  const cleanUid = params.uid.trim();
+  if (!cleanProject || !cleanUid || !params.idToken) return null;
+
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      cleanProject
+    )}/databases/${encodeURIComponent(cleanDb)}/documents/users/${encodeURIComponent(cleanUid)}`;
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${params.idToken}`,
+        },
+      },
+      2200
+    );
+    if (!res.ok) return null;
+    const docData = (await res.json().catch(() => null)) as {
+      fields?: Record<string, unknown>;
+    } | null;
+    const fields = docData?.fields;
+    if (!fields) return null;
+
+    const tier = readFirestoreFieldString(fields, "subscriptionTier").toLowerCase();
+    const accountStatus = readFirestoreFieldString(fields, "accountStatus").toLowerCase();
+    const subStatus = readFirestoreFieldString(fields, "subscriptionStatus").toLowerCase();
+    const paymentStatus = readFirestoreFieldString(fields, "paymentStatus").toLowerCase();
+    const expiresAtRaw = readFirestoreFieldNumber(fields, "subscriptionExpiresAt");
+    const expiresAtMs =
+      expiresAtRaw && expiresAtRaw > 0
+        ? expiresAtRaw < 1e12
+          ? expiresAtRaw * 1000
+          : expiresAtRaw
+        : null;
+
+    const hasPremiumFlag =
+      tier === "premium" ||
+      tier === "pro" ||
+      accountStatus === "active_paid" ||
+      subStatus === "active" ||
+      paymentStatus === "paid";
+
+    if (!hasPremiumFlag) return null;
+    if (expiresAtMs && expiresAtMs <= Date.now()) return null;
+
+    const planLabel =
+      readFirestoreFieldString(fields, "subscriptionPlanLabel") || "Superlingo PREMIUM";
+    return {
+      isPremiumActive: true,
+      planLabel,
+      expiresAtMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function writeSupabasePremiumWithFallback(params: {
+  sb: ReturnType<typeof getSupabaseConfig>;
+  env: AdminEnv;
+  cleanEmail: string;
+  resolvedName: string;
+  planId: MayarPlanId;
+  planLabel: string;
+  activatedAtIso: string;
+  expiresAtIso: string;
+  nowIso: string;
+  nowMs: number;
+  insertIfMissing: boolean;
+}): Promise<{
+  ok: boolean;
+  user?: AdminManagedUser;
+  error?: string;
+}> {
+  const { sb, cleanEmail, resolvedName, planId, planLabel, activatedAtIso, expiresAtIso, nowIso, nowMs } =
+    params;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: sb.serviceKey,
+    Authorization: `Bearer ${sb.serviceKey}`,
+    Accept: "application/json",
+    Prefer: "return=representation",
+  };
+
+  const activeStatusEnv = (params.env.SUPABASE_ACTIVE_STATUS || "").trim();
+  const payloadVariants: Array<Record<string, unknown>> = [
+    {
+      status: "Premium Active",
+      subscription_status: "Premium Active",
+      is_premium: true,
+      plan_id: planId,
+      plan_name: planLabel,
+      activated_at: activatedAtIso,
+      expires_at: expiresAtIso,
+      premium_until: expiresAtIso,
+      updated_at: nowIso,
+    },
+    {
+      status: activeStatusEnv || "active",
+      subscription_status: "premium",
+      is_premium: true,
+      plan_id: planId,
+      plan_name: planLabel,
+      activated_at: activatedAtIso,
+      expires_at: expiresAtIso,
+      premium_until: expiresAtIso,
+      updated_at: nowIso,
+    },
+    {
+      status: "premium",
+      subscription_status: "active",
+      is_premium: true,
+      plan_name: planLabel,
+      expires_at: expiresAtIso,
+      premium_until: expiresAtIso,
+      updated_at: nowIso,
+    },
+    {
+      status: "active",
+      is_premium: true,
+      expires_at: expiresAtIso,
+      updated_at: nowIso,
+    },
+    {
+      is_premium: true,
+      expires_at: expiresAtIso,
+      updated_at: nowIso,
+    },
+  ];
+
+  const patchUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
+    escapePostgrestIlikeExact(cleanEmail)
+  )}`;
+
+  let lastError = "";
+  let rowMissing = false;
+
+  for (const variant of payloadVariants) {
+    const patchRes = await resilientSupabaseWrite({
+      url: patchUrl,
+      method: "PATCH",
+      headers,
+      body: variant,
+    });
+
+    if (patchRes.ok) {
+      const updatedRows = (await patchRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+      if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+        const normalized = normalizeSupabaseRow(updatedRows[0], sb.emailCol, nowMs);
+        if (normalized && normalized.isPremiumActive) {
+          return { ok: true, user: normalized };
+        }
+        lastError = "Kolom status/premium belum ter-update pada baris Supabase.";
+        continue;
+      }
+      rowMissing = true;
+      break;
+    }
+
+    const errText = await patchRes.text().catch(() => `HTTP ${patchRes.status}`);
+    lastError = `HTTP ${patchRes.status}: ${errText.slice(0, 140)}`;
+  }
+
+  if (rowMissing || params.insertIfMissing) {
+    const upsertUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?on_conflict=${sb.emailCol}`;
+    for (const variant of payloadVariants) {
+      const insertPayload: Record<string, unknown> = {
+        [sb.emailCol]: cleanEmail,
+        name: resolvedName,
+        created_at: nowIso,
+        ...variant,
+      };
+
+      let upsertRes = await resilientSupabaseWrite({
+        url: upsertUrl,
+        method: "POST",
+        headers: {
+          ...headers,
+          Prefer: "resolution=merge-duplicates,return=representation",
+        },
+        body: insertPayload,
+        requiredKeys: [sb.emailCol],
+      });
+
+      if (!upsertRes.ok && upsertRes.status === 400) {
+        const errText = await upsertRes.clone().text().catch(() => "");
+        if (errText.includes("42P10") || errText.toLowerCase().includes("no unique")) {
+          upsertRes = await resilientSupabaseWrite({
+            url: `${sb.baseUrl}/rest/v1/${sb.tableName}`,
+            method: "POST",
+            headers,
+            body: insertPayload,
+            requiredKeys: [sb.emailCol],
+          });
+        }
+      }
+
+      if (upsertRes.ok) {
+        const insertedRows = (await upsertRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+        const normalized =
+          Array.isArray(insertedRows) && insertedRows[0]
+            ? normalizeSupabaseRow(insertedRows[0], sb.emailCol, nowMs)
+            : null;
+        if (!normalized || normalized.isPremiumActive) {
+          return { ok: true, user: normalized || undefined };
+        }
+      } else {
+        const errText = await upsertRes.text().catch(() => `HTTP ${upsertRes.status}`);
+        lastError = `HTTP ${upsertRes.status}: ${errText.slice(0, 140)}`;
+      }
+    }
+  }
+
+  return { ok: false, error: lastError || "Gagal menulis status Premium ke Supabase." };
+}
+
 export async function syncRegisteredUserAccount(params: {
   env: AdminEnv;
   email: string;
   name?: string;
   uid?: string;
+  firestoreAuth?: {
+    projectId: string;
+    databaseId?: string;
+    idToken: string;
+  };
 }): Promise<{
   ok: boolean;
   action: "existing" | "created";
@@ -782,52 +1071,102 @@ export async function syncRegisteredUserAccount(params: {
   if (isReservedInternalEmail(cleanEmail)) {
     throw new Error("Email internal sistem tidak dapat disinkronkan.");
   }
-  const cleanName = (params.name || cleanEmail.split("@")[0] || "Pengguna Superlingo")
-    .trim()
-    .slice(0, 100);
+  const emailPrefix = cleanEmail.split("@")[0] || "Pengguna Superlingo";
+  const providedName = (params.name || "").trim().slice(0, 100);
+  const cleanName = providedName.length >= 2 ? providedName : emailPrefix.slice(0, 100);
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
 
+  const [firestorePremium, memoryPayment] = await Promise.all([
+    params.firestoreAuth && params.uid
+      ? readOwnFirestoreSubscriptionStatus({
+          projectId: params.firestoreAuth.projectId,
+          databaseId: params.firestoreAuth.databaseId,
+          uid: params.uid,
+          idToken: params.firestoreAuth.idToken,
+        })
+      : Promise.resolve(null),
+    Promise.resolve(getLatestVerifiedPaymentForEmail(cleanEmail, nowMs)),
+  ]);
+
+  const externalPremiumExpiresMs =
+    firestorePremium?.isPremiumActive
+      ? firestorePremium.expiresAtMs ?? nowMs + 30 * DAY_MS
+      : memoryPayment
+        ? memoryPayment.expiresAt ?? nowMs + (memoryPayment.durationDays || 30) * DAY_MS
+        : null;
+  const externalPremiumLabel =
+    firestorePremium?.planLabel ||
+    (memoryPayment ? getMayarPlan(memoryPayment.planId).label : "Superlingo PREMIUM");
+
   const existingMemory = fallbackAdminUsersMap.get(cleanEmail);
   const existingStillActive = Boolean(
-    existingMemory?.isPremiumActive &&
-      (!existingMemory.expiresAtMs || existingMemory.expiresAtMs > nowMs)
+    (existingMemory?.isPremiumActive &&
+      (!existingMemory.expiresAtMs || existingMemory.expiresAtMs > nowMs)) ||
+      (externalPremiumExpiresMs && externalPremiumExpiresMs > nowMs)
   );
+  const effectiveExpiresMs =
+    existingMemory?.expiresAtMs && externalPremiumExpiresMs
+      ? Math.max(existingMemory.expiresAtMs, externalPremiumExpiresMs)
+      : existingMemory?.expiresAtMs ?? externalPremiumExpiresMs;
+
   const existingExpired = Boolean(
-    existingMemory?.isPremiumActive &&
+    !existingStillActive &&
+      existingMemory?.isPremiumActive &&
       existingMemory.expiresAtMs &&
       existingMemory.expiresAtMs <= nowMs
   );
+
+  const resolvedMemoryName =
+    providedName.length >= 2 &&
+    (!existingMemory?.name || existingMemory.name.toLowerCase() === emailPrefix.toLowerCase())
+      ? providedName
+      : existingMemory?.name || cleanName;
+
   const defaultMemoryUser: AdminManagedUser = existingMemory
     ? {
         ...existingMemory,
-        name: existingMemory.name || cleanName,
+        name: resolvedMemoryName,
         status: existingStillActive
           ? "Premium Active"
           : existingExpired
             ? "Expired"
             : existingMemory.status,
+        rawStatus: existingStillActive ? "Premium Active" : existingMemory.rawStatus,
         isPremiumActive: existingStillActive,
+        planLabel: existingStillActive
+          ? existingMemory.isPremiumActive
+            ? existingMemory.planLabel
+            : externalPremiumLabel
+          : existingMemory.planLabel,
+        activatedAt: existingStillActive
+          ? existingMemory.activatedAt || nowIso
+          : existingMemory.activatedAt,
+        expiresAt: existingStillActive ? toIsoOrNull(effectiveExpiresMs) : existingMemory.expiresAt,
+        expiresAtMs: existingStillActive ? effectiveExpiresMs : existingMemory.expiresAtMs,
         remainingDays:
-          existingStillActive && existingMemory.expiresAtMs
-            ? Math.max(1, Math.ceil((existingMemory.expiresAtMs - nowMs) / DAY_MS))
+          existingStillActive && effectiveExpiresMs
+            ? Math.max(1, Math.ceil((effectiveExpiresMs - nowMs) / DAY_MS))
             : existingStillActive
               ? Math.max(1, existingMemory.remainingDays || 30)
               : 0,
-        updatedAt: existingMemory.updatedAt || nowIso,
+        updatedAt: existingStillActive && !existingMemory.isPremiumActive ? nowIso : existingMemory.updatedAt || nowIso,
       }
     : {
         id: params.uid || `usr-${cleanEmail}`,
         email: cleanEmail,
         name: cleanName,
-        status: "Free / Trial",
-        rawStatus: "Free / Trial",
-        isPremiumActive: false,
-        planLabel: "Free / Trial",
-        activatedAt: null,
-        expiresAt: null,
-        expiresAtMs: null,
-        remainingDays: 0,
+        status: existingStillActive ? "Premium Active" : "Free / Trial",
+        rawStatus: existingStillActive ? "Premium Active" : "Free / Trial",
+        isPremiumActive: existingStillActive,
+        planLabel: existingStillActive ? externalPremiumLabel : "Free / Trial",
+        activatedAt: existingStillActive ? nowIso : null,
+        expiresAt: existingStillActive ? toIsoOrNull(effectiveExpiresMs) : null,
+        expiresAtMs: existingStillActive ? effectiveExpiresMs : null,
+        remainingDays:
+          existingStillActive && effectiveExpiresMs
+            ? Math.max(1, Math.ceil((effectiveExpiresMs - nowMs) / DAY_MS))
+            : 0,
         createdAt: nowIso,
         updatedAt: nowIso,
       };
@@ -859,52 +1198,133 @@ export async function syncRegisteredUserAccount(params: {
     if (lookupRes.ok) {
       const rows = (await lookupRes.json().catch(() => [])) as Array<Record<string, unknown>>;
       if (Array.isArray(rows) && rows.length > 0) {
-        const normalized = normalizeSupabaseRow(rows[0], sb.emailCol, nowMs) || defaultMemoryUser;
-        const mergedUser =
-          !normalized.isPremiumActive && defaultMemoryUser.isPremiumActive
-            ? defaultMemoryUser
-            : normalized;
-        fallbackAdminUsersMap.set(cleanEmail, mergedUser);
+        let normalized = normalizeSupabaseRow(rows[0], sb.emailCol, nowMs) || defaultMemoryUser;
+
+        if (!normalized.isPremiumActive && defaultMemoryUser.isPremiumActive) {
+          const promotedExpiresIso =
+            defaultMemoryUser.expiresAt || new Date(nowMs + 30 * DAY_MS).toISOString();
+          const promoted = await writeSupabasePremiumWithFallback({
+            sb,
+            env: params.env,
+            cleanEmail,
+            resolvedName: resolvedMemoryName,
+            planId: "30_days",
+            planLabel: defaultMemoryUser.planLabel || externalPremiumLabel,
+            activatedAtIso: defaultMemoryUser.activatedAt || nowIso,
+            expiresAtIso: promotedExpiresIso,
+            nowIso,
+            nowMs,
+            insertIfMissing: false,
+          });
+          normalized = promoted.user || defaultMemoryUser;
+        } else if (
+          providedName.length >= 2 &&
+          normalized.name.toLowerCase() === emailPrefix.toLowerCase() &&
+          providedName !== normalized.name
+        ) {
+          await resilientSupabaseWrite({
+            url: `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
+              escapePostgrestIlikeExact(cleanEmail)
+            )}`,
+            method: "PATCH",
+            headers,
+            body: { name: providedName, updated_at: nowIso },
+          }).catch(() => null);
+          normalized = { ...normalized, name: providedName };
+        }
+
+        fallbackAdminUsersMap.set(cleanEmail, normalized);
         return {
           ok: true,
           action: "existing",
           storageMode: "supabase",
-          user: mergedUser,
+          user: normalized,
         };
       }
     }
 
-    const insertBody: Record<string, unknown> = {
-      [sb.emailCol]: cleanEmail,
-      name: cleanName,
-      status: "Free / Trial",
-      subscription_status: "free_trial",
-      is_premium: false,
-      created_at: nowIso,
-      updated_at: nowIso,
-    };
-
-    const insertRes = await resilientSupabaseWrite({
-      url: `${sb.baseUrl}/rest/v1/${sb.tableName}`,
-      method: "POST",
-      headers,
-      body: insertBody,
-      requiredKeys: [sb.emailCol],
-    });
-
-    if (insertRes.ok) {
-      const createdRows = (await insertRes.json().catch(() => [])) as Array<Record<string, unknown>>;
-      const normalized =
-        Array.isArray(createdRows) && createdRows[0]
-          ? normalizeSupabaseRow(createdRows[0], sb.emailCol, nowMs) || defaultMemoryUser
-          : defaultMemoryUser;
-      fallbackAdminUsersMap.set(cleanEmail, normalized);
+    if (defaultMemoryUser.isPremiumActive) {
+      const promotedExpiresIso =
+        defaultMemoryUser.expiresAt || new Date(nowMs + 30 * DAY_MS).toISOString();
+      const promoted = await writeSupabasePremiumWithFallback({
+        sb,
+        env: params.env,
+        cleanEmail,
+        resolvedName: cleanName,
+        planId: "30_days",
+        planLabel: defaultMemoryUser.planLabel || externalPremiumLabel,
+        activatedAtIso: nowIso,
+        expiresAtIso: promotedExpiresIso,
+        nowIso,
+        nowMs,
+        insertIfMissing: true,
+      });
+      const finalUser = promoted.user || defaultMemoryUser;
+      fallbackAdminUsersMap.set(cleanEmail, finalUser);
       return {
         ok: true,
         action: "created",
-        storageMode: "supabase",
-        user: normalized,
+        storageMode: promoted.ok ? "supabase" : "memory",
+        user: finalUser,
       };
+    }
+
+    const freeInsertVariants: Array<Record<string, unknown>> = [
+      {
+        [sb.emailCol]: cleanEmail,
+        name: cleanName,
+        status: "Free / Trial",
+        subscription_status: "free_trial",
+        is_premium: false,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        [sb.emailCol]: cleanEmail,
+        name: cleanName,
+        status: "free_trial",
+        subscription_status: "free",
+        is_premium: false,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        [sb.emailCol]: cleanEmail,
+        name: cleanName,
+        status: "free",
+        is_premium: false,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        [sb.emailCol]: cleanEmail,
+        name: cleanName,
+      },
+    ];
+
+    for (const insertBody of freeInsertVariants) {
+      const insertRes = await resilientSupabaseWrite({
+        url: `${sb.baseUrl}/rest/v1/${sb.tableName}`,
+        method: "POST",
+        headers,
+        body: insertBody,
+        requiredKeys: [sb.emailCol],
+      });
+
+      if (insertRes.ok) {
+        const createdRows = (await insertRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+        const normalized =
+          Array.isArray(createdRows) && createdRows[0]
+            ? normalizeSupabaseRow(createdRows[0], sb.emailCol, nowMs) || defaultMemoryUser
+            : defaultMemoryUser;
+        fallbackAdminUsersMap.set(cleanEmail, normalized);
+        return {
+          ok: true,
+          action: "created",
+          storageMode: "supabase",
+          user: normalized,
+        };
+      }
     }
   } catch (err) {
     console.warn("[AdminSync] Supabase register sync warning:", err);
@@ -947,8 +1367,8 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
   const sb = getSupabaseConfig(env);
   if (!sb.configured) {
     const users = Array.from(byEmail.values()).sort((a, b) => {
-      const ta = Date.parse(a.updatedAt || a.createdAt || "") || 0;
-      const tb = Date.parse(b.updatedAt || b.createdAt || "") || 0;
+      const ta = Math.max(Date.parse(a.updatedAt || "") || 0, Date.parse(a.createdAt || "") || 0);
+      const tb = Math.max(Date.parse(b.updatedAt || "") || 0, Date.parse(b.createdAt || "") || 0);
       return tb - ta;
     });
     return { users, storageMode: "memory" };
@@ -981,10 +1401,44 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
       if (Array.isArray(rows)) {
         for (const row of rows) {
           const normalized = normalizeSupabaseRow(row, sb.emailCol, nowMs);
-          if (normalized) {
-            byEmail.set(normalized.email, normalized);
-            fallbackAdminUsersMap.set(normalized.email, normalized);
+          if (!normalized) continue;
+
+          const existingMem = byEmail.get(normalized.email);
+          const memUpdatedMs = existingMem ? Date.parse(existingMem.updatedAt || "") || 0 : 0;
+          const dbUpdatedMs = Date.parse(normalized.updatedAt || "") || 0;
+
+          if (
+            existingMem &&
+            existingMem.isPremiumActive &&
+            !normalized.isPremiumActive &&
+            memUpdatedMs > dbUpdatedMs
+          ) {
+            byEmail.set(normalized.email, existingMem);
+            continue;
           }
+
+          const paymentMem = getLatestVerifiedPaymentForEmail(normalized.email, nowMs);
+          if (!normalized.isPremiumActive && paymentMem) {
+            const payExpiresMs =
+              paymentMem.expiresAt ?? nowMs + (paymentMem.durationDays || 30) * DAY_MS;
+            const promoted: AdminManagedUser = {
+              ...normalized,
+              status: "Premium Active",
+              rawStatus: "Premium Active",
+              isPremiumActive: true,
+              planLabel: getMayarPlan(paymentMem.planId).label,
+              activatedAt: toIsoOrNull(paymentMem.paidAt) || normalized.activatedAt,
+              expiresAt: toIsoOrNull(payExpiresMs),
+              expiresAtMs: payExpiresMs,
+              remainingDays: Math.max(1, Math.ceil((payExpiresMs - nowMs) / DAY_MS)),
+            };
+            byEmail.set(normalized.email, promoted);
+            fallbackAdminUsersMap.set(normalized.email, promoted);
+            continue;
+          }
+
+          byEmail.set(normalized.email, normalized);
+          fallbackAdminUsersMap.set(normalized.email, normalized);
         }
         fetchedSuccess = true;
         supabaseError = undefined;
@@ -996,8 +1450,8 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
   }
 
   const users = Array.from(byEmail.values()).sort((a, b) => {
-    const ta = Date.parse(a.createdAt || a.updatedAt || "") || 0;
-    const tb = Date.parse(b.createdAt || b.updatedAt || "") || 0;
+    const ta = Math.max(Date.parse(a.updatedAt || "") || 0, Date.parse(a.createdAt || "") || 0);
+    const tb = Math.max(Date.parse(b.updatedAt || "") || 0, Date.parse(b.createdAt || "") || 0);
     return tb - ta;
   });
 
@@ -1113,101 +1567,40 @@ export async function activateUserPremiumByAdmin(params: {
     };
   }
 
-  const updateBody: Record<string, unknown> = {
-    status: "Premium Active",
-    subscription_status: "Premium Active",
-    is_premium: true,
-    plan_id: plan.id,
-    plan_name: planLabel,
-    activated_at: updatedMemoryUser.activatedAt || nowIso,
-    expires_at: newExpiresIso,
-    premium_until: newExpiresIso,
-    updated_at: nowIso,
-  };
-
   try {
-    const patchUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
-      escapePostgrestIlikeExact(cleanEmail)
-    )}`;
-    const patchRes = await resilientSupabaseWrite({
-      url: patchUrl,
-      method: "PATCH",
-      headers,
-      body: updateBody,
+    const written = await writeSupabasePremiumWithFallback({
+      sb,
+      env: params.env,
+      cleanEmail,
+      resolvedName,
+      planId: plan.id,
+      planLabel,
+      activatedAtIso: updatedMemoryUser.activatedAt || nowIso,
+      expiresAtIso: newExpiresIso,
+      nowIso,
+      nowMs,
+      insertIfMissing: true,
     });
 
-    if (patchRes.ok) {
-      const updatedRows = (await patchRes.json().catch(() => [])) as Array<Record<string, unknown>>;
-      if (Array.isArray(updatedRows) && updatedRows.length > 0) {
-        const normalized = normalizeSupabaseRow(updatedRows[0], sb.emailCol, nowMs) || updatedMemoryUser;
-        fallbackAdminUsersMap.set(cleanEmail, normalized);
-        return {
-          ok: true,
-          user: normalized,
-          extendedFromExisting: calc.extendedFromExisting,
-          previousExpiresAt: existingUser?.expiresAt || null,
-          storageMode: "supabase",
-        };
-      }
-    }
-
-    // User row doesn't exist yet in Supabase -> Insert / Upsert
-    const upsertUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?on_conflict=${sb.emailCol}`;
-    const insertPayload: Record<string, unknown> = {
-      [sb.emailCol]: cleanEmail,
-      name: resolvedName,
-      created_at: nowIso,
-      ...updateBody,
-    };
-
-    let upsertRes = await resilientSupabaseWrite({
-      url: upsertUrl,
-      method: "POST",
-      headers: {
-        ...headers,
-        Prefer: "resolution=merge-duplicates,return=representation",
-      },
-      body: insertPayload,
-      requiredKeys: [sb.emailCol],
-    });
-
-    if (!upsertRes.ok && upsertRes.status === 400) {
-      const errText = await upsertRes.clone().text().catch(() => "");
-      if (errText.includes("42P10") || errText.toLowerCase().includes("no unique")) {
-        upsertRes = await resilientSupabaseWrite({
-          url: `${sb.baseUrl}/rest/v1/${sb.tableName}`,
-          method: "POST",
-          headers,
-          body: insertPayload,
-          requiredKeys: [sb.emailCol],
-        });
-      }
-    }
-
-    if (upsertRes.ok) {
-      const insertedRows = (await upsertRes.json().catch(() => [])) as Array<Record<string, unknown>>;
-      const normalized =
-        Array.isArray(insertedRows) && insertedRows[0]
-          ? normalizeSupabaseRow(insertedRows[0], sb.emailCol, nowMs) || updatedMemoryUser
-          : updatedMemoryUser;
-      fallbackAdminUsersMap.set(cleanEmail, normalized);
+    if (written.ok) {
+      const persistedUser = written.user || updatedMemoryUser;
+      fallbackAdminUsersMap.set(cleanEmail, persistedUser);
       return {
         ok: true,
-        user: normalized,
+        user: persistedUser,
         extendedFromExisting: calc.extendedFromExisting,
         previousExpiresAt: existingUser?.expiresAt || null,
         storageMode: "supabase",
       };
     }
 
-    const errMsg = await upsertRes.text().catch(() => `HTTP ${upsertRes.status}`);
     return {
       ok: true,
       user: updatedMemoryUser,
       extendedFromExisting: calc.extendedFromExisting,
       previousExpiresAt: existingUser?.expiresAt || null,
       storageMode: "memory",
-      error: `Aktivasi disimpan di sesi server, namun sinkronisasi Supabase mengembalikan ${upsertRes.status}: ${errMsg.slice(0, 140)}`,
+      error: `Aktivasi disimpan di sesi server, namun sinkronisasi Supabase gagal: ${written.error || "periksa skema kolom tabel users."}`,
     };
   } catch (err) {
     return {

@@ -156,6 +156,7 @@ export async function registerWithEmailPassword(params: {
 
   const credential = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
   await updateProfile(credential.user, { displayName: cleanName });
+  void syncRegisteredUserToBackend(credential.user, cleanName);
 
   return { user: credential.user };
 }
@@ -845,6 +846,17 @@ export async function updateFullNameInFirestore(uid: string, fullName: string): 
   }
 }
 
+export function notifyAdminSyncChannel(type: "user-synced" | "admin-updated", email?: string) {
+  if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") return;
+  try {
+    const channel = new BroadcastChannel("superlingo-admin-sync");
+    channel.postMessage({ type, email: email?.trim().toLowerCase(), at: Date.now() });
+    channel.close();
+  } catch {
+    // ignore BroadcastChannel unsupported errors
+  }
+}
+
 export async function syncRegisteredUserToBackend(
   user: User,
   fullName?: string
@@ -854,6 +866,7 @@ export async function syncRegisteredUserToBackend(
     const idToken = await user.getIdToken();
     const res = await fetch(buildApiUrl("/api/users/register-sync"), {
       method: "POST",
+      cache: "no-store",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
@@ -866,6 +879,9 @@ export async function syncRegisteredUserToBackend(
     const raw = await res.text();
     if (!raw.trim()) return { ok: false };
     const data = JSON.parse(raw) as { ok?: boolean; user?: AdminManagedUser };
+    if (data.ok) {
+      notifyAdminSyncChannel("user-synced", user.email);
+    }
     return { ok: Boolean(data.ok), user: data.user };
   } catch {
     return { ok: false };
@@ -911,10 +927,12 @@ export async function fetchAdminUsers(token: string): Promise<{
   supabaseError?: string;
   fetchedAt: string;
 }> {
-  const res = await fetch(buildApiUrl("/api/admin/users"), {
+  const res = await fetch(buildApiUrl(`/api/admin/users?_t=${Date.now()}`), {
     method: "GET",
+    cache: "no-store",
     headers: {
       Accept: "application/json",
+      "Cache-Control": "no-cache",
       Authorization: `Bearer ${token}`,
     },
   });
