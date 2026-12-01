@@ -1,4 +1,9 @@
-export type MayarPlanId = "30_days" | "90_days" | "180_days" | "365_days";
+export type MayarPlanId =
+  | "test_1_day"
+  | "30_days"
+  | "90_days"
+  | "180_days"
+  | "365_days";
 
 export interface MayarSubscriptionPlan {
   id: MayarPlanId;
@@ -12,6 +17,7 @@ export interface MayarSubscriptionPlan {
 }
 
 export const MAYAR_PAYMENT_LINKS: Record<MayarPlanId, string> = {
+  test_1_day: "https://indo-digital.myr.id/plink/mode-test-1000",
   "30_days": "https://indo-digital.myr.id/plink/link-pembayaran-langganan-30-hari",
   "90_days": "https://indo-digital.myr.id/plink/link-pembayaran-superlingo-90-hari",
   "180_days": "https://indo-digital.myr.id/plink/link-pembayaran-superlingo-180-hari",
@@ -61,7 +67,21 @@ export const MAYAR_SUBSCRIPTION_PLANS: MayarSubscriptionPlan[] = [
   },
 ];
 
+export const MAYAR_TEST_PLAN: MayarSubscriptionPlan = {
+  id: "test_1_day",
+  label: "Paket Testing Rp 1.000 (1 Hari)",
+  shortLabel: "1 Hari",
+  durationDays: 1,
+  priceIdr: 1000,
+  priceLabel: "Rp 1.000",
+  detail: "Mode test admin · Uji webhook & aktivasi otomatis 1 hari",
+  paymentUrl: MAYAR_PAYMENT_LINKS["test_1_day"],
+};
+
 export function getMayarPlan(planId: string | undefined | null): MayarSubscriptionPlan {
+  if (planId === "test_1_day") {
+    return MAYAR_TEST_PLAN;
+  }
   const match = MAYAR_SUBSCRIPTION_PLANS.find((plan) => plan.id === planId);
   return match || MAYAR_SUBSCRIPTION_PLANS[0];
 }
@@ -124,6 +144,14 @@ export function resolvePlanFromAmountAndHint(
   hintText = ""
 ): MayarPlanId {
   const lower = hintText.toLowerCase();
+  if (
+    lower.includes("mode-test-1000") ||
+    lower.includes("test-1000") ||
+    lower.includes("test 1000") ||
+    (amount > 0 && amount < 10000)
+  ) {
+    return "test_1_day";
+  }
   if (lower.includes("365") || amount >= 1500000) return "365_days";
   if (lower.includes("180") || amount >= 600000) return "180_days";
   if (lower.includes("90") || amount >= 350000) return "90_days";

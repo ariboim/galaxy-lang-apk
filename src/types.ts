@@ -140,7 +140,12 @@ export interface MistakeExplanation {
   encouragement: string;
 }
 
-export type SubscriptionPlanId = "30_days" | "90_days" | "180_days" | "365_days";
+export type SubscriptionPlanId =
+  | "test_1_day"
+  | "30_days"
+  | "90_days"
+  | "180_days"
+  | "365_days";
 
 export interface GalaxyPass {
   active: boolean;

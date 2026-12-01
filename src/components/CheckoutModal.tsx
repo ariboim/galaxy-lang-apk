@@ -15,6 +15,7 @@ import {
   getMayarPlan,
   MAYAR_PAYMENT_LINKS,
   MAYAR_SUBSCRIPTION_PLANS,
+  MAYAR_TEST_PLAN,
 } from "../../shared/mayar";
 import {
   markMayarCheckoutPending,
@@ -23,6 +24,18 @@ import {
 import type { GalaxyPass, LanguageItem, SubscriptionPlanId } from "../types";
 
 export { MAYAR_PAYMENT_LINKS, MAYAR_SUBSCRIPTION_PLANS as SUBSCRIPTION_PLANS };
+
+export function isAdminPaymentTestModeActive(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const testModeParam = (params.get("testmode") || "").trim().toLowerCase();
+    const testingParam = (params.get("testing") || "").trim().toLowerCase();
+    return testModeParam === "secret1000" || testingParam === "true";
+  } catch {
+    return false;
+  }
+}
 
 export const PENDING_MAYAR_STORAGE_KEY = "superlingo_pending_mayar_checkout";
 
@@ -99,7 +112,12 @@ export function CheckoutModal({
   onRequireAuth,
   onActivatePass,
 }: CheckoutModalProps) {
-  const [selectedPlanId, setSelectedPlanId] = useState<SubscriptionPlanId>("30_days");
+  const isAdminTestMode = isAdminPaymentTestModeActive();
+  const visiblePlans = isAdminTestMode ? [MAYAR_TEST_PLAN] : MAYAR_SUBSCRIPTION_PLANS;
+
+  const [selectedPlanId, setSelectedPlanId] = useState<SubscriptionPlanId>(() =>
+    isAdminTestMode ? MAYAR_TEST_PLAN.id : "30_days"
+  );
   const [pendingCheckout, setPendingCheckout] = useState<PendingMayarCheckout | null>(() =>
     readPendingMayarCheckout()
   );
@@ -110,10 +128,14 @@ export function CheckoutModal({
 
   useEffect(() => {
     if (isOpen) {
+      const testModeNow = isAdminPaymentTestModeActive();
       const stored = readPendingMayarCheckout();
-      if (stored) {
+      if (stored && (testModeNow || stored.planId !== "test_1_day")) {
         setPendingCheckout(stored);
         setSelectedPlanId(stored.planId);
+      } else {
+        setPendingCheckout(null);
+        setSelectedPlanId(testModeNow ? MAYAR_TEST_PLAN.id : "30_days");
       }
       setError(null);
     }
@@ -382,9 +404,20 @@ export function CheckoutModal({
             </ul>
 
             <div className="space-y-2">
-              <p className="text-xs font-bold text-slate-700">Pilih Durasi Berlangganan</p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-slate-700">
+                  {isAdminTestMode
+                    ? "Mode Testing Admin (Tersembunyi dari Publik)"
+                    : "Pilih Durasi Berlangganan"}
+                </p>
+                {isAdminTestMode && (
+                  <span className="text-[11px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-md">
+                    Admin Test Rp 1.000
+                  </span>
+                )}
+              </div>
               <div className="grid grid-cols-1 gap-2">
-                {MAYAR_SUBSCRIPTION_PLANS.map((plan) => {
+                {visiblePlans.map((plan) => {
                   const active = selectedPlanId === plan.id;
                   return (
                     <button
@@ -394,14 +427,20 @@ export function CheckoutModal({
                       onClick={() => setSelectedPlanId(plan.id)}
                       className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border-2 text-left transition-all cursor-pointer disabled:opacity-60 ${
                         active
-                          ? "border-sky-500 bg-sky-50/70"
+                          ? isAdminTestMode
+                            ? "border-amber-500 bg-amber-50/70"
+                            : "border-sky-500 bg-sky-50/70"
                           : "border-slate-200 bg-white hover:border-slate-300"
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <div
                           className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                            active ? "bg-sky-100 text-sky-700" : "bg-slate-100 text-slate-700"
+                            active
+                              ? isAdminTestMode
+                                ? "bg-amber-100 text-amber-700"
+                                : "bg-sky-100 text-sky-700"
+                              : "bg-slate-100 text-slate-700"
                           }`}
                         >
                           <Calendar className="w-4 h-4" />
@@ -417,7 +456,11 @@ export function CheckoutModal({
                         </span>
                         <span
                           className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                            active ? "border-sky-500 bg-sky-500" : "border-slate-300"
+                            active
+                              ? isAdminTestMode
+                                ? "border-amber-500 bg-amber-500"
+                                : "border-sky-500 bg-sky-500"
+                              : "border-slate-300"
                           }`}
                         >
                           {active && <span className="w-2 h-2 rounded-full bg-white" />}
