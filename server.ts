@@ -2077,7 +2077,8 @@ Include:
   });
 
   app.use(["/__/auth", "/__/firebase"], async (req, res) => {
-    const upstreamOrigin = `https://${firebaseConfig.authDomain}`;
+    const upstreamHost = `${firebaseConfig.projectId}.firebaseapp.com`;
+    const upstreamOrigin = `https://${upstreamHost}`;
     const targetUrl = new URL(req.originalUrl, upstreamOrigin);
     const hopByHop = new Set([
       "host",
@@ -2088,7 +2089,7 @@ Include:
     ]);
 
     const forwardHeaders: Record<string, string> = {
-      host: firebaseConfig.authDomain,
+      host: upstreamHost,
     };
     for (const [key, value] of Object.entries(req.headers)) {
       if (!hopByHop.has(key.toLowerCase()) && typeof value === "string") {

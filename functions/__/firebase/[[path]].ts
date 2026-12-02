@@ -1,6 +1,6 @@
 import firebaseConfig from "../../../firebase-applet-config.json";
 
-const UPSTREAM_FIREBASE_ORIGIN = `https://${firebaseConfig.authDomain}`;
+const UPSTREAM_FIREBASE_ORIGIN = `https://${firebaseConfig.projectId}.firebaseapp.com`;
 const CUSTOM_AUTH_HOSTS = new Set([
   "www.superlingo.my.id",
   "superlingo.my.id",

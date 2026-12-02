@@ -1,6 +1,7 @@
 import firebaseConfig from "../../../firebase-applet-config.json";
 
-const UPSTREAM_AUTH_ORIGIN = `https://${firebaseConfig.authDomain}`;
+const UPSTREAM_AUTH_HOST = `${firebaseConfig.projectId}.firebaseapp.com`;
+const UPSTREAM_AUTH_ORIGIN = `https://${UPSTREAM_AUTH_HOST}`;
 
 const HOP_BY_HOP_HEADERS = new Set([
   "host",
@@ -39,7 +40,7 @@ export async function onRequest(context: EdgeContext): Promise<Response> {
       forwardHeaders.set(key, value);
     }
   });
-  forwardHeaders.set("host", firebaseConfig.authDomain);
+  forwardHeaders.set("host", UPSTREAM_AUTH_HOST);
 
   const method = request.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD";

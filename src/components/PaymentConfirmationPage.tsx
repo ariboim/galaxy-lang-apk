@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   Mail,
   MessageCircle,
+  UserCheck,
 } from "lucide-react";
 import { getMayarPlan } from "../../shared/mayar";
 import { verifyMayarPaymentWithServer } from "../services/userAccountService";
@@ -117,6 +118,7 @@ export function PaymentConfirmationPage({
   }, [authUserEmail, galaxyPass?.customerEmail, pendingCheckout?.email, queryParams.email]);
 
   const [emailValue, setEmailValue] = useState(detectedEmail);
+  const [salesPromoName, setSalesPromoName] = useState("");
   const [editingEmail, setEditingEmail] = useState(!detectedEmail);
   const [copiedMessage, setCopiedMessage] = useState(false);
   const [autoActivatedNow, setAutoActivatedNow] = useState(false);
@@ -190,8 +192,12 @@ export function PaymentConfirmationPage({
   ]);
 
   const cleanEmailForMessage = emailValue.trim().toLowerCase();
+  const cleanSalesPromo = salesPromoName.trim();
   const displayEmail = cleanEmailForMessage || "[EMAIL_USER]";
-  const whatsappMessage = `Halo Admin, saya sudah melakukan pembayaran di Mayar menggunakan email: ${displayEmail}. Mohon bantu aktivasi paket premium saya.`;
+  const salesPromoSegment = cleanSalesPromo
+    ? ` (Sales/Admin Promo: ${cleanSalesPromo})`
+    : "";
+  const whatsappMessage = `Halo Admin, saya sudah melakukan pembayaran di Mayar menggunakan email: ${displayEmail}${salesPromoSegment}. Mohon bantu aktivasi paket premium saya.`;
   const whatsappUrl = `https://wa.me/${ADMIN_WHATSAPP_NUMBER}?text=${encodeURIComponent(whatsappMessage)}`;
   const wibInfo = useMemo(() => getCurrentWibTimeInfo(), []);
   const canOpenWhatsApp = Boolean(cleanEmailForMessage);
@@ -321,6 +327,28 @@ export function PaymentConfirmationPage({
                 )}
               </div>
             )}
+
+            <div className="pt-3 border-t border-slate-200/80 space-y-2">
+              <label
+                htmlFor="superlingo-sales-promo-name"
+                className="flex items-center gap-2 text-xs font-bold text-slate-600"
+              >
+                <UserCheck className="w-4 h-4 text-sky-600 shrink-0" />
+                <span>Nama Sales / Admin Promo (Opsional)</span>
+              </label>
+              <input
+                id="superlingo-sales-promo-name"
+                type="text"
+                value={salesPromoName}
+                onChange={(e) => setSalesPromoName(e.target.value)}
+                maxLength={100}
+                placeholder="Masukkan nama sales / admin promo (jika ada)"
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+              />
+              <p className="text-xs text-slate-500">
+                Jika diisi, nama sales/admin promo otomatis tercatat dalam template pesan konfirmasi admin.
+              </p>
+            </div>
           </div>
 
           {/* 3. Informasi Jam Operasional Admin */}
