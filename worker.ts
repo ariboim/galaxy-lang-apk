@@ -10,6 +10,7 @@ import { onRequest as onAdminBlockUserRequest } from "./functions/api/admin/bloc
 import { onRequest as onAdminChangePasswordRequest } from "./functions/api/admin/change-password";
 import { onRequest as onTutorScenarioStartRequest } from "./functions/api/tutor/scenario-start";
 import { onRequest as onTutorChatRequest } from "./functions/api/tutor/chat";
+import { onRequest as onTutorIdeasRequest } from "./functions/api/tutor/ideas";
 import { onRequest as onTutorExplainMistakeRequest } from "./functions/api/tutor/explain-mistake";
 import { onRequest as onTutorBasicLessonRequest } from "./functions/api/tutor/basic-lesson";
 import { onRequest as onTutorLessonPackRequest } from "./functions/api/tutor/lesson-pack";
@@ -131,6 +132,10 @@ export default {
 
       if (pathname === "/api/tutor/chat") {
         return await onTutorChatRequest({ request, env });
+      }
+
+      if (pathname === "/api/tutor/ideas") {
+        return await onTutorIdeasRequest({ request, env });
       }
 
       if (pathname === "/api/tutor/explain-mistake") {

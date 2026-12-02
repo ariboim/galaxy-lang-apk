@@ -4,7 +4,7 @@ import fs from "fs";
 import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import firebaseConfig from "./firebase-applet-config.json" with { type: "json" };
@@ -53,8 +53,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const PRIMARY_MODEL = "gemini-4-hydrogen";
-const FALLBACK_MODEL = "gemini-3.1-flash-lite";
+const FAST_MODEL = "gemini-3.1-flash-lite";
+const FALLBACK_MODEL = "gemini-4-hydrogen";
+const DEFAULT_GENERATE_TIMEOUT_MS = 12_000;
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -75,6 +76,18 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isTimeoutError(error: unknown): boolean {
+  const name = error instanceof Error ? error.name : "";
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  return (
+    name === "AbortError" ||
+    msg.includes("timed out") ||
+    msg.includes("ETIMEDOUT") ||
+    msg.includes("504") ||
+    msg.includes("DEADLINE_EXCEEDED")
+  );
+}
+
 function isTransientOverload(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error ?? "");
   return (
@@ -83,13 +96,18 @@ function isTransientOverload(error: unknown): boolean {
     msg.includes("high demand") ||
     msg.includes("429") ||
     msg.includes("RESOURCE_EXHAUSTED") ||
-    msg.includes("504") ||
-    msg.includes("DEADLINE_EXCEEDED")
+    isTimeoutError(error)
   );
 }
 
 function parseFriendlyApiError(error: unknown): { status: number; message: string } {
   const raw = error instanceof Error ? error.message : "Failed to reach AI tutor.";
+  if (isTimeoutError(error)) {
+    return {
+      status: 504,
+      message: "Respons AI Tutor melebihi batas waktu. Silakan tap Retry untuk mencoba lagi.",
+    };
+  }
   if (isTransientOverload(error)) {
     return {
       status: 503,
@@ -120,13 +138,14 @@ async function generateContentWithRetry(
   params: {
     contents: string;
     config: Record<string, unknown>;
+    timeoutMs?: number;
   }
 ) {
-  const attempts: { model: string; delayMs: number }[] = [
-    { model: PRIMARY_MODEL, delayMs: 0 },
-    { model: PRIMARY_MODEL, delayMs: 700 },
-    { model: FALLBACK_MODEL, delayMs: 400 },
-    { model: FALLBACK_MODEL, delayMs: 1200 },
+  const timeoutMs = params.timeoutMs ?? DEFAULT_GENERATE_TIMEOUT_MS;
+  const attempts: { model: string; thinkingLevel: ThinkingLevel; delayMs: number }[] = [
+    { model: FAST_MODEL, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 0 },
+    { model: FAST_MODEL, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 300 },
+    { model: FALLBACK_MODEL, thinkingLevel: ThinkingLevel.LOW, delayMs: 300 },
   ];
 
   let lastError: unknown;
@@ -134,16 +153,36 @@ async function generateContentWithRetry(
     if (attempt.delayMs > 0) {
       await sleep(attempt.delayMs);
     }
+    const controller = new AbortController();
+    const timeoutError = new Error("AI tutor request timed out.");
+    let timerId: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await ai.models.generateContent({
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timerId = setTimeout(() => {
+          controller.abort(timeoutError);
+          reject(timeoutError);
+        }, timeoutMs);
+      });
+      const requestPromise = ai.models.generateContent({
         model: attempt.model,
         contents: params.contents,
-        config: params.config,
+        config: {
+          ...params.config,
+          abortSignal: controller.signal,
+          thinkingConfig: {
+            thinkingLevel: attempt.thinkingLevel,
+          },
+        },
       });
+      return await Promise.race([requestPromise, timeoutPromise]);
     } catch (err) {
       lastError = err;
       if (!isTransientOverload(err)) {
         throw err;
+      }
+    } finally {
+      if (timerId !== undefined) {
+        clearTimeout(timerId);
       }
     }
   }
@@ -159,22 +198,16 @@ function buildTutorSystemInstruction(
 ): string {
   const levelGuide =
     level === "beginner"
-      ? "The learner is a beginner. Keep your vocabulary approachable, warm, and clear, using short everyday sentences and common natural expressions."
+      ? "Beginner learner: simple everyday words & short sentences."
       : level === "intermediate"
-      ? "The learner is intermediate. Use natural everyday idioms, contractions, and smooth conversational phrasing like chatting with a friend."
-      : "The learner is advanced. Speak completely naturally with local nuances, colloquialisms, contractions, and realistic native cadence.";
+      ? "Intermediate learner: natural everyday phrasing & idioms."
+      : "Advanced learner: fully natural native cadence & nuance.";
 
   return [
-    `You are a warm, real human native speaker of ${languageName} (${nativeName}) helping an Indonesian learner practice speaking naturally inside the Superlingo app.`,
-    `Current roleplay scenario: "${scenarioTitle}" — ${scenarioContext}.`,
-    levelGuide,
-    "STRICT PERSONA RULES:",
-    `1. NEVER sound robotic, stiff, or textbook-formal. Speak like a genuine native friend of ${languageName} using everyday phrasing, contractions, and conversational rhythm.`,
-    "2. Keep your conversational reply concise (1-3 short natural sentences) so it feels snappy and great for voice/chat practice.",
-    `3. ALWAYS end your reply with a natural, engaging follow-up question in ${languageName} to keep the conversation flowing.`,
-    "4. Provide a natural, accurate Indonesian translation hint (translationId) for your reply so the learner can toggle it if they need help.",
-    "5. Evaluate the learner's latest message carefully: if they made a grammar error, awkward textbook phrasing, or unnatural wording, set hasMistake to true. In mistakeExplanation, gently explain IN INDONESIAN why it sounds unnatural and show how a real native speaker actually says it in daily life (nativeSuggestion), and warmly invite them to try replying again or build on it. Never shame them.",
-    "6. If their message is natural and understandable (even with tiny typos), set hasMistake to false, praise or react naturally in your reply, and award 15-25 XP.",
+    `Warm native ${languageName} (${nativeName}) friend coaching an Indonesian learner in Superlingo.`,
+    `Scenario: "${scenarioTitle}" (${scenarioContext}). ${levelGuide}`,
+    `Rules: Sound natural (never stiff/textbook). Reply in 1-2 short sentences in ${languageName} ending with a friendly follow-up question. Give natural Indonesian hint (translationId).`,
+    "Mistake check: If learner phrasing is wrong/unnatural, set hasMistake=true, explain warmly in Indonesian (mistakeExplanation), give natural native phrasing (nativeSuggestion). Otherwise hasMistake=false. Award 15-25 XP.",
   ].join("\n");
 }
 
@@ -615,13 +648,21 @@ async function startServer() {
 
   app.post("/api/tutor/scenario-start", async (req, res) => {
     try {
-      const { languageName, nativeName, speechLang, level, scenarioTitle, scenarioContext } =
-        req.body ?? {};
+      const {
+        languageName,
+        nativeName,
+        speechLang,
+        level,
+        scenarioTitle,
+        scenarioContext,
+        includeSuggestions,
+      } = req.body ?? {};
       if (!languageName || !scenarioTitle) {
         res.status(400).json({ error: "languageName and scenarioTitle are required." });
         return;
       }
 
+      const withSuggestions = includeSuggestions !== false;
       const ai = getAiClient();
       const systemInstruction = buildTutorSystemInstruction(
         String(languageName),
@@ -631,38 +672,45 @@ async function startServer() {
         String(scenarioContext || "Casual everyday conversation")
       );
 
+      const properties: Record<string, unknown> = {
+        reply: {
+          type: Type.STRING,
+          description: `Short natural opening greeting + question in ${languageName}.`,
+        },
+        translationId: {
+          type: Type.STRING,
+          description: "Natural Indonesian translation.",
+        },
+        tutorName: {
+          type: Type.STRING,
+          description: `Local first name for ${languageName}.`,
+        },
+      };
+      if (withSuggestions) {
+        properties.suggestions = {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              target: { type: Type.STRING },
+              indonesian: { type: Type.STRING },
+            },
+          },
+          description: "3 short sample learner replies.",
+        };
+      }
+
       const response = await generateContentWithRetry(ai, {
-        contents: `Start this "${scenarioTitle}" conversation in ${languageName}. Greet the user naturally like a real local native speaker and ask the opening question. Also give 3 short natural sample responses the learner could say or adapt.`,
+        timeoutMs: 12_000,
+        contents: withSuggestions
+          ? `Start "${scenarioTitle}" in ${languageName} with a warm opening question and 3 short learner reply ideas.`
+          : `Start "${scenarioTitle}" in ${languageName} with a warm opening greeting and question.`,
         config: {
           systemInstruction,
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
-            properties: {
-              reply: {
-                type: Type.STRING,
-                description: `Natural opening message in ${languageName} ending with a friendly question.`,
-              },
-              translationId: {
-                type: Type.STRING,
-                description: "Natural Indonesian translation of the opening message.",
-              },
-              tutorName: {
-                type: Type.STRING,
-                description: `A realistic local first name from a ${languageName}-speaking culture.`,
-              },
-              suggestions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    target: { type: Type.STRING },
-                    indonesian: { type: Type.STRING },
-                  },
-                },
-                description: "3 realistic short reply ideas in the target language with Indonesian meaning.",
-              },
-            },
+            properties,
           },
         },
       });
@@ -689,6 +737,7 @@ async function startServer() {
         scenarioContext,
         history,
         userMessage,
+        includeSuggestions,
       } = req.body ?? {};
 
       if (!languageName || !userMessage) {
@@ -696,6 +745,7 @@ async function startServer() {
         return;
       }
 
+      const withSuggestions = includeSuggestions !== false;
       const ai = getAiClient();
       const systemInstruction = buildTutorSystemInstruction(
         String(languageName),
@@ -707,69 +757,70 @@ async function startServer() {
 
       const formattedHistory = Array.isArray(history)
         ? history
-            .slice(-8)
+            .slice(-6)
             .map((m: { role?: string; text?: string }) =>
-              `${m.role === "user" ? "Learner" : "Native Tutor"}: ${m.text ?? ""}`
+              `${m.role === "user" ? "Learner" : "Tutor"}: ${String(m.text ?? "").slice(0, 220)}`
             )
             .join("\n")
         : "";
 
       const prompt = [
-        formattedHistory ? `Recent conversation:\n${formattedHistory}` : "",
-        `Learner just said: "${String(userMessage)}"`,
-        `Respond naturally in ${languageName} like a real human friend, end with a natural follow-up question in ${languageName}, include an Indonesian translation hint, and provide gentle native correction in Indonesian if anything sounded stiff or incorrect.`,
+        formattedHistory ? `Recent:\n${formattedHistory}` : "",
+        `Learner: "${String(userMessage).slice(0, 400)}"`,
+        `Reply naturally in ${languageName} with a follow-up question, Indonesian translationId, and gentle Indonesian mistake feedback if needed.`,
       ]
         .filter(Boolean)
-        .join("\n\n");
+        .join("\n");
+
+      const properties: Record<string, unknown> = {
+        reply: {
+          type: Type.STRING,
+          description: `Short natural native reply in ${languageName} ending with a question.`,
+        },
+        translationId: {
+          type: Type.STRING,
+          description: "Natural Indonesian translation of reply.",
+        },
+        hasMistake: {
+          type: Type.BOOLEAN,
+          description: "True if grammar/vocabulary/phrasing needs gentle correction.",
+        },
+        mistakeExplanation: {
+          type: Type.STRING,
+          description: "Warm Indonesian explanation if hasMistake is true, else empty string.",
+        },
+        nativeSuggestion: {
+          type: Type.STRING,
+          description: `Natural ${languageName} phrasing if hasMistake is true, else empty string.`,
+        },
+        xpEarned: {
+          type: Type.INTEGER,
+          description: "XP earned (15-25).",
+        },
+      };
+      if (withSuggestions) {
+        properties.suggestions = {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              target: { type: Type.STRING },
+              indonesian: { type: Type.STRING },
+            },
+          },
+          description: "2-3 natural short follow-up reply ideas.",
+        };
+      }
 
       const response = await generateContentWithRetry(ai, {
+        timeoutMs: 12_000,
         contents: prompt,
         config: {
           systemInstruction,
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
-            properties: {
-              reply: {
-                type: Type.STRING,
-                description: `Concise, natural native reply in ${languageName}, ending with a follow-up question.`,
-              },
-              translationId: {
-                type: Type.STRING,
-                description: "Natural Indonesian translation of your reply.",
-              },
-              hasMistake: {
-                type: Type.BOOLEAN,
-                description: "True if the learner made a grammar, vocabulary, or unnatural phrasing mistake.",
-              },
-              mistakeExplanation: {
-                type: Type.STRING,
-                description: "If hasMistake is true, explain warmly in Indonesian why it sounds unnatural or off. Otherwise empty string.",
-              },
-              nativeSuggestion: {
-                type: Type.STRING,
-                description: `If hasMistake is true, show how a real native speaker of ${languageName} would actually say it in daily life. Otherwise empty string.`,
-              },
-              pronunciationTip: {
-                type: Type.STRING,
-                description: "Optional brief natural delivery/rhythm tip in Indonesian (max 1 sentence).",
-              },
-              suggestions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    target: { type: Type.STRING },
-                    indonesian: { type: Type.STRING },
-                  },
-                },
-                description: "2-3 natural follow-up reply ideas for the learner.",
-              },
-              xpEarned: {
-                type: Type.INTEGER,
-                description: "XP points earned for this turn (15 to 25).",
-              },
-            },
+            properties,
           },
         },
       });
@@ -779,6 +830,66 @@ async function startServer() {
         void synthesizeTtsWav(parsed.reply, speechLang.trim()).catch(() => {});
       }
       res.json(parsed);
+    } catch (error) {
+      const { status, message } = parseFriendlyApiError(error);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.post("/api/tutor/ideas", async (req, res) => {
+    try {
+      const { languageName, level, scenarioTitle, lastTutorMessage, history } = req.body ?? {};
+      if (!languageName || !lastTutorMessage) {
+        res.status(400).json({ error: "languageName and lastTutorMessage are required." });
+        return;
+      }
+
+      const ai = getAiClient();
+      const recentHistory = Array.isArray(history)
+        ? history
+            .slice(-4)
+            .map((m: { role?: string; text?: string }) =>
+              `${m.role === "user" ? "Learner" : "Tutor"}: ${String(m.text ?? "").slice(0, 160)}`
+            )
+            .join("\n")
+        : "";
+
+      const response = await generateContentWithRetry(ai, {
+        timeoutMs: 9_000,
+        contents: [
+          recentHistory ? `Context:\n${recentHistory}` : "",
+          `Tutor just said (${String(languageName)}, ${String(level || "beginner")}, scenario "${String(scenarioTitle || "Chat")}"): "${String(lastTutorMessage).slice(0, 260)}"`,
+          `Generate 3 short, natural reply ideas in ${String(languageName)} with concise Indonesian meanings.`,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        config: {
+          systemInstruction: `Provide 3 short, natural everyday learner reply ideas in ${String(languageName)} with concise Indonesian translations.`,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            required: ["suggestions"],
+            properties: {
+              suggestions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ["target", "indonesian"],
+                  properties: {
+                    target: { type: Type.STRING },
+                    indonesian: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as { suggestions?: unknown };
+      res.json({
+        suggestions: Array.isArray(parsed.suggestions) ? parsed.suggestions : [],
+      });
     } catch (error) {
       const { status, message } = parseFriendlyApiError(error);
       res.status(status).json({ error: message });

@@ -96,8 +96,12 @@ export function TutorConversationView({
   const [speechError, setSpeechError] = useState<string | null>(null);
   const [audioKey, setAudioKey] = useState<string | null>(null);
   const [audioStatus, setAudioStatus] = useState<"idle" | "loading" | "playing">("idle");
+  const [ideasLoading, setIdeasLoading] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const requestGenRef = useRef(0);
+  const activeFetchAbortRef = useRef<AbortController | null>(null);
+  const ideasAbortRef = useRef<AbortController | null>(null);
 
   const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
 
@@ -107,10 +111,81 @@ export function TutorConversationView({
     }
   }, [initialScenario]);
 
+  const fetchIdeasForMessage = useCallback(
+    async (
+      messageId: string,
+      lastTutorMessage: string,
+      historySnapshot: Array<{ role: "tutor" | "user"; text: string }>,
+      gen: number
+    ) => {
+      ideasAbortRef.current?.abort();
+      const controller = new AbortController();
+      ideasAbortRef.current = controller;
+      const timerId = window.setTimeout(() => controller.abort(), 10_000);
+      setIdeasLoading(true);
+
+      try {
+        const res = await fetch(buildApiUrl("/api/tutor/ideas"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            languageName: language.name,
+            level,
+            scenarioTitle: selectedScenario.title,
+            lastTutorMessage,
+            history: historySnapshot.slice(-4),
+          }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          suggestions?: Array<{ target: string; indonesian: string }>;
+        };
+        if (requestGenRef.current !== gen || controller.signal.aborted) return;
+
+        const suggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
+        if (suggestions.length > 0) {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === messageId ? { ...m, suggestions } : m))
+          );
+          prefetchNativeAudio(
+            suggestions.map((s) => ({
+              text: s.target,
+              speechLang: language.speechLang,
+            })),
+            3
+          );
+        }
+      } catch {
+        // Ideas load silently in background; never block or error out main chat
+      } finally {
+        window.clearTimeout(timerId);
+        if (ideasAbortRef.current === controller) {
+          ideasAbortRef.current = null;
+          if (requestGenRef.current === gen) {
+            setIdeasLoading(false);
+          }
+        }
+      }
+    },
+    [language.name, language.speechLang, level, selectedScenario.title]
+  );
+
   const startConversation = useCallback(async () => {
     if (isPaywalled || requiresRegistration) return;
 
+    requestGenRef.current += 1;
+    const gen = requestGenRef.current;
+    activeFetchAbortRef.current?.abort();
+    ideasAbortRef.current?.abort();
+
+    const controller = new AbortController();
+    activeFetchAbortRef.current = controller;
+    const timerId = window.setTimeout(() => controller.abort(), 16_000);
+
     setLoadingStart(true);
+    setSending(false);
+    setIdeasLoading(false);
     setError(null);
     setMessages([]);
     setExpandedMistakes({});
@@ -119,6 +194,7 @@ export function TutorConversationView({
       const res = await fetch(buildApiUrl("/api/tutor/scenario-start"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           languageName: language.name,
           nativeName: language.nativeName,
@@ -126,39 +202,63 @@ export function TutorConversationView({
           level,
           scenarioTitle: selectedScenario.title,
           scenarioContext: selectedScenario.context,
+          includeSuggestions: false,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || "Could not start AI tutor.");
       }
+      if (requestGenRef.current !== gen) return;
 
       if (data.tutorName) setTutorName(data.tutorName);
+      const openerId = `tutor-${Date.now()}`;
+      const openerText = data.reply || language.greeting;
       const opener: TutorMessage = {
-        id: `tutor-${Date.now()}`,
+        id: openerId,
         role: "tutor",
-        text: data.reply || language.greeting,
+        text: openerText,
         translationId: data.translationId || language.greetingId,
         suggestions: Array.isArray(data.suggestions) ? data.suggestions : [],
         timestamp: Date.now(),
       };
       setMessages([opener]);
-      prefetchNativeAudio(
-        [
-          { text: opener.text, speechLang: language.speechLang },
-          ...(opener.suggestions || []).map((s) => ({
-            text: s.target,
-            speechLang: language.speechLang,
-          })),
-        ],
-        4
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to reach Superlingo AI tutor.");
-    } finally {
       setLoadingStart(false);
+
+      prefetchNativeAudio(
+        [{ text: opener.text, speechLang: language.speechLang }],
+        1
+      );
+
+      if (!opener.suggestions || opener.suggestions.length === 0) {
+        void fetchIdeasForMessage(
+          openerId,
+          openerText,
+          [{ role: "tutor", text: openerText }],
+          gen
+        );
+      }
+    } catch (err) {
+      if (requestGenRef.current !== gen) return;
+      const isTimeout = err instanceof Error && err.name === "AbortError";
+      setError(
+        isTimeout
+          ? "Koneksi ke AI Tutor melebihi batas waktu. Silakan tap Retry."
+          : err instanceof Error
+            ? err.message
+            : "Failed to reach Superlingo AI tutor."
+      );
+    } finally {
+      window.clearTimeout(timerId);
+      if (activeFetchAbortRef.current === controller) {
+        activeFetchAbortRef.current = null;
+      }
+      if (requestGenRef.current === gen) {
+        setLoadingStart(false);
+      }
     }
   }, [
+    fetchIdeasForMessage,
     isPaywalled,
     requiresRegistration,
     language.greeting,
@@ -173,6 +273,9 @@ export function TutorConversationView({
   useEffect(() => {
     startConversation();
     return () => {
+      requestGenRef.current += 1;
+      activeFetchAbortRef.current?.abort();
+      ideasAbortRef.current?.abort();
       recognitionRef.current?.abort();
       stopSpeaking();
     };
@@ -246,6 +349,20 @@ export function TutorConversationView({
     };
 
     const nextHistory = [...messages, userMsg];
+    const recentHistoryPayload = nextHistory
+      .slice(-6)
+      .map((m) => ({ role: m.role, text: m.text }));
+
+    requestGenRef.current += 1;
+    const gen = requestGenRef.current;
+    activeFetchAbortRef.current?.abort();
+    ideasAbortRef.current?.abort();
+    setIdeasLoading(false);
+
+    const controller = new AbortController();
+    activeFetchAbortRef.current = controller;
+    const timerId = window.setTimeout(() => controller.abort(), 16_000);
+
     setMessages(nextHistory);
     setInputText("");
     setSending(true);
@@ -255,6 +372,7 @@ export function TutorConversationView({
       const res = await fetch(buildApiUrl("/api/tutor/chat"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           languageName: language.name,
           nativeName: language.nativeName,
@@ -262,17 +380,20 @@ export function TutorConversationView({
           level,
           scenarioTitle: selectedScenario.title,
           scenarioContext: selectedScenario.context,
-          history: nextHistory.map((m) => ({ role: m.role, text: m.text })),
+          history: recentHistoryPayload,
           userMessage: text,
+          includeSuggestions: false,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || "Tutor reply failed.");
       }
+      if (requestGenRef.current !== gen) return;
 
+      const replyId = `tutor-${Date.now()}`;
       const tutorReply: TutorMessage = {
-        id: `tutor-${Date.now()}`,
+        id: replyId,
         role: "tutor",
         text: data.reply,
         translationId: data.translationId,
@@ -285,25 +406,29 @@ export function TutorConversationView({
       };
 
       setMessages((prev) => [...prev, tutorReply]);
+      setSending(false);
       if (data.hasMistake) {
         setExpandedMistakes((prev) => ({ ...prev, [tutorReply.id]: true }));
       }
       onAwardXp(typeof data.xpEarned === "number" ? data.xpEarned : 20);
 
-      // Speak tutor reply aloud and prefetch suggestions/corrections
+      // Speak tutor reply aloud immediately; prefetch correction if present
       handleListen(tutorReply.id, data.reply, false);
-      prefetchNativeAudio(
-        [
-          ...(tutorReply.nativeSuggestion
-            ? [{ text: tutorReply.nativeSuggestion, speechLang: language.speechLang }]
-            : []),
-          ...(tutorReply.suggestions || []).map((s) => ({
-            text: s.target,
-            speechLang: language.speechLang,
-          })),
-        ],
-        3
-      );
+      if (tutorReply.nativeSuggestion) {
+        prefetchNativeAudio(
+          [{ text: tutorReply.nativeSuggestion, speechLang: language.speechLang }],
+          1
+        );
+      }
+
+      if (!tutorReply.suggestions || tutorReply.suggestions.length === 0) {
+        void fetchIdeasForMessage(
+          replyId,
+          data.reply,
+          [...recentHistoryPayload, { role: "tutor", text: data.reply }],
+          gen
+        );
+      }
 
       if (isTrialAvailable && !hasActivePass) {
         const nextTurns = trialTurnsUsed + 1;
@@ -313,9 +438,23 @@ export function TutorConversationView({
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to send message.");
+      if (requestGenRef.current !== gen) return;
+      const isTimeout = err instanceof Error && err.name === "AbortError";
+      setError(
+        isTimeout
+          ? "Balasan AI Tutor melebihi batas waktu. Silakan tap Retry."
+          : err instanceof Error
+            ? err.message
+            : "Failed to send message."
+      );
     } finally {
-      setSending(false);
+      window.clearTimeout(timerId);
+      if (activeFetchAbortRef.current === controller) {
+        activeFetchAbortRef.current = null;
+      }
+      if (requestGenRef.current === gen) {
+        setSending(false);
+      }
     }
   };
 
@@ -659,28 +798,38 @@ export function TutorConversationView({
           </div>
 
           {/* Quick Reply Ideas */}
-          {latestTutorMsg?.suggestions && latestTutorMsg.suggestions.length > 0 && !sending && (
-            <div className="px-4 sm:px-5 py-2 border-t border-slate-100 bg-slate-50/50 flex items-center gap-2 overflow-x-auto">
-              <span className="text-xs font-semibold text-slate-400 shrink-0">Ideas:</span>
-              {latestTutorMsg.suggestions.map((sug, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => sendMessage(sug.target)}
-                  className="px-3 py-1.5 rounded-2xl bg-white border border-slate-200 hover:border-sky-300 hover:bg-sky-50 text-left shrink-0 transition-colors cursor-pointer"
-                >
-                  <p className="text-xs font-bold text-slate-800 whitespace-nowrap">
-                    {sug.target}
-                  </p>
-                  {showHints && (
-                    <p className="text-[11px] text-slate-500 whitespace-nowrap">
-                      {sug.indonesian}
-                    </p>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
+          {!sending &&
+            !loadingStart &&
+            ((latestTutorMsg?.suggestions && latestTutorMsg.suggestions.length > 0) ||
+              ideasLoading) && (
+              <div className="px-4 sm:px-5 py-2 border-t border-slate-100 bg-slate-50/50 flex items-center gap-2 overflow-x-auto">
+                <span className="text-xs font-semibold text-slate-400 shrink-0">Ideas:</span>
+                {latestTutorMsg?.suggestions && latestTutorMsg.suggestions.length > 0 ? (
+                  latestTutorMsg.suggestions.map((sug, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => sendMessage(sug.target)}
+                      className="px-3 py-1.5 rounded-2xl bg-white border border-slate-200 hover:border-sky-300 hover:bg-sky-50 text-left shrink-0 transition-colors cursor-pointer"
+                    >
+                      <p className="text-xs font-bold text-slate-800 whitespace-nowrap">
+                        {sug.target}
+                      </p>
+                      {showHints && (
+                        <p className="text-[11px] text-slate-500 whitespace-nowrap">
+                          {sug.indonesian}
+                        </p>
+                      )}
+                    </button>
+                  ))
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-xs text-slate-400 py-1">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>Menyiapkan ide balasan...</span>
+                  </span>
+                )}
+              </div>
+            )}
 
           {/* Input & Tap to Speak Bar */}
           <form
