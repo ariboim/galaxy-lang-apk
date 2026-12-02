@@ -12,7 +12,6 @@ import {
   LayoutDashboard,
   Lock,
   MessageCircle,
-  ShieldCheck,
   Trophy,
   User as UserIcon,
   Zap,
@@ -1506,15 +1505,6 @@ export default function App() {
             </div>
 
             <PWAInstallButton variant="sidebar" />
-
-            <button
-              type="button"
-              onClick={() => openSpecialRoute("admin")}
-              className="w-full py-2.5 px-4 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-600 hover:text-slate-900 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0" />
-              <span>Login Admin</span>
-            </button>
           </aside>
 
           {/* Center Interactive Stage */}
@@ -1705,17 +1695,6 @@ export default function App() {
                     </div>
                   </div>
                 )}
-
-                <div className="pt-2 flex justify-center">
-                  <button
-                    type="button"
-                    onClick={() => openSpecialRoute("admin")}
-                    className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0" />
-                    <span>Login Admin</span>
-                  </button>
-                </div>
               </ErrorBoundary>
             )}
           </main>
