@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   AlignLeft,
+  Award,
   BookOpen,
   CalendarClock,
   Check,
@@ -10,6 +11,7 @@ import {
   Mic,
   PenTool,
   Play,
+  RotateCcw,
   Sparkles,
   Type,
   Volume2,
@@ -24,6 +26,11 @@ interface JourneyPathProps {
   level: DifficultyLevel;
   onChangeLevel: (level: DifficultyLevel) => void;
   completedNodeIds: string[];
+  passedSectionQuizzes: number[];
+  sectionQuizScores: Record<number, number>;
+  repeatNoticeSection: number | null;
+  onDismissRepeatNotice: () => void;
+  onStartSectionQuiz: (sectionNumber: number) => void;
   isTrialAvailable: boolean;
   isPaywalled: boolean;
   requiresRegistration: boolean;
@@ -48,6 +55,11 @@ export function JourneyPath({
   level,
   onChangeLevel,
   completedNodeIds,
+  passedSectionQuizzes,
+  sectionQuizScores,
+  repeatNoticeSection,
+  onDismissRepeatNotice,
+  onStartSectionQuiz,
   isTrialAvailable,
   isPaywalled,
   requiresRegistration,
@@ -213,7 +225,15 @@ export function JourneyPath({
 
       {/* Units & Sinuous Node Path */}
       <div className="space-y-8">
-        {JOURNEY_UNITS.map((unit) => {
+        {JOURNEY_UNITS.map((unit, unitIndex) => {
+          const sectionNumber = unitIndex + 1;
+          const nextSectionNumber =
+            unitIndex + 1 < JOURNEY_UNITS.length ? sectionNumber + 1 : null;
+          const lockedBySectionQuiz =
+            hasActivePass && unitIndex > 0 && !passedSectionQuizzes.includes(unitIndex);
+          const sectionPassed = passedSectionQuizzes.includes(sectionNumber);
+          const sectionBestScore = sectionQuizScores[sectionNumber];
+
           const isCjk = language.code === "ja" || language.code === "zh" || language.code === "ko";
           const visibleNodes = unit.nodes
             .filter((n) => n.kind !== "basics-kanji" || isCjk)
@@ -228,29 +248,62 @@ export function JourneyPath({
               return { ...n, title: "Hanja Dasar (漢字)", subtitle: "Bunyi Hangul, arti & cara penulisan goresan" };
             });
 
+          const sectionCompletedCount = visibleNodes.filter((n) =>
+            completedNodeIds.includes(n.id)
+          ).length;
+          const allSectionLessonsDone = sectionCompletedCount >= visibleNodes.length;
+
           return (
-          <section key={unit.id} className="space-y-6">
+          <section
+            key={unit.id}
+            id={`journey-section-${sectionNumber}`}
+            className="space-y-6 scroll-mt-24"
+          >
             <div
-              className={`${unit.accentBg} text-white rounded-3xl p-5 border-b-4 ${unit.accentBorder} flex flex-col sm:flex-row sm:items-center justify-between gap-3`}
+              className={`${
+                lockedBySectionQuiz ? "bg-slate-600 border-slate-700" : `${unit.accentBg} ${unit.accentBorder}`
+              } text-white rounded-3xl p-5 border-b-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors`}
             >
               <div>
                 <p className="text-xs font-bold text-white/85">
-                  Section 1 · Unit {unit.number}
+                  Section {sectionNumber} · Unit {unit.number}
+                  {lockedBySectionQuiz
+                    ? ` · Terkunci (Lulus Quiz Section ${unitIndex} ≥ 80%)`
+                    : ""}
                 </p>
                 <h2 className="text-xl font-extrabold tracking-tight mt-0.5">{unit.title}</h2>
                 <p className="text-sm text-white/90 mt-1">{unit.description}</p>
               </div>
-              <span className="text-xs font-bold bg-white/20 px-3.5 py-2 rounded-2xl whitespace-nowrap self-start sm:self-center">
-                {visibleNodes.filter((n) => completedNodeIds.includes(n.id)).length}/{visibleNodes.length} Completed
+              <span className="text-xs font-bold bg-white/20 px-3.5 py-2 rounded-2xl whitespace-nowrap self-start sm:self-center tabular-nums">
+                {sectionCompletedCount}/{visibleNodes.length} Completed
               </span>
             </div>
+
+            {repeatNoticeSection === sectionNumber && (
+              <div className="rounded-2xl border border-sky-200 bg-sky-50/80 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-sky-950">
+                <div className="flex items-start sm:items-center gap-2.5">
+                  <RotateCcw className="w-4 h-4 text-sky-600 shrink-0 mt-0.5 sm:mt-0" />
+                  <p className="font-semibold leading-relaxed">
+                    Silakan ulangi lesson di Section {sectionNumber} di bawah ini untuk memantapkan materi sebelum mencoba Quiz Section {sectionNumber} lagi.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onDismissRepeatNotice}
+                  className="text-xs font-bold text-sky-700 hover:text-sky-900 self-end sm:self-center cursor-pointer whitespace-nowrap"
+                >
+                  Tutup
+                </button>
+              </div>
+            )}
 
             <div className="flex flex-col items-center gap-6 py-2">
               {visibleNodes.map((node, idx) => {
                 const isCompleted = completedNodeIds.includes(node.id);
                 const lockedByRegistration = requiresRegistration;
                 const lockedByPaywall = isPaywalled && !isCompleted;
-                const isLocked = lockedByRegistration || lockedByPaywall;
+                const isLocked =
+                  lockedByRegistration || lockedByPaywall || lockedBySectionQuiz;
                 const handleNodeClick = () => {
                   if (lockedByRegistration) {
                     onRequireRegistration();
@@ -258,6 +311,10 @@ export function JourneyPath({
                   }
                   if (lockedByPaywall) {
                     onOpenPaywall();
+                    return;
+                  }
+                  if (lockedBySectionQuiz) {
+                    onStartSectionQuiz(unitIndex);
                     return;
                   }
                   onSelectNode(node);
@@ -272,6 +329,7 @@ export function JourneyPath({
                 const isCurrentNext =
                   !isCompleted &&
                   !lockedByPaywall &&
+                  !lockedBySectionQuiz &&
                   (idx === 0 || completedNodeIds.includes(visibleNodes[idx - 1]?.id));
 
                 return (
@@ -370,6 +428,68 @@ export function JourneyPath({
                 );
               })}
             </div>
+
+            {/* Premium Section Transition Quiz Gate */}
+            {hasActivePass && !lockedBySectionQuiz && (
+              <div
+                className={`rounded-3xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                  sectionPassed
+                    ? "border-emerald-200 bg-emerald-50/50"
+                    : allSectionLessonsDone
+                      ? "border-sky-300 bg-sky-50/80"
+                      : "border-slate-200 bg-white"
+                }`}
+              >
+                <div className="flex items-start gap-3.5 min-w-0">
+                  <div
+                    className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                      sectionPassed
+                        ? "bg-emerald-100 text-emerald-700"
+                        : "bg-sky-100 text-sky-700"
+                    }`}
+                  >
+                    <Award className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1 min-w-0">
+                    <p className="text-xs font-bold text-slate-500">
+                      {sectionPassed
+                        ? `Lulus · Skor ${sectionBestScore ?? 80}% · +50 XP`
+                        : "Quiz Evaluasi Premium · 5 Soal · Minimal 80% · +50 XP"}
+                    </p>
+                    <h3 className="text-base font-extrabold text-slate-900 leading-snug">
+                      {nextSectionNumber
+                        ? `Quiz Kenaikan: Section ${sectionNumber} → Section ${nextSectionNumber}`
+                        : `Quiz Evaluasi Akhir: Section ${sectionNumber}`}
+                    </h3>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      {sectionPassed
+                        ? nextSectionNumber
+                          ? `Section ${nextSectionNumber} sudah terbuka. Kamu bisa mengulang quiz ini kapan saja untuk latihan.`
+                          : "Selamat! Kamu telah menuntaskan seluruh Section pada level ini."
+                        : nextSectionNumber
+                          ? `Jawab minimal 80% benar untuk membuka Section ${nextSectionNumber} dan meraih bonus +50 XP.`
+                          : "Jawab minimal 80% benar untuk menyelesaikan Section 3 dan meraih bonus +50 XP."}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onStartSectionQuiz(sectionNumber)}
+                  className={`min-h-[44px] px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    sectionPassed
+                      ? "border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-800"
+                      : "bg-sky-500 hover:bg-sky-600 text-white border-b-4 border-sky-700 active:translate-y-0.5"
+                  }`}
+                >
+                  {sectionPassed
+                    ? "Ulangi Quiz"
+                    : nextSectionNumber
+                      ? `Mulai Quiz Section ${sectionNumber} → ${nextSectionNumber}`
+                      : `Mulai Quiz Section ${sectionNumber}`}
+                </button>
+              </div>
+            )}
           </section>
           );
         })}

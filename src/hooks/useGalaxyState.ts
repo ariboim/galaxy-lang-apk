@@ -21,6 +21,8 @@ const STORAGE_KEYS = {
   STUDY_SCHEDULES: "galaxy_study_schedules",
   PRACTICE_MINUTES: "galaxy_practice_minutes",
   LAST_SCORES: "galaxy_last_scores",
+  PASSED_SECTIONS: "galaxy_passed_section_quizzes",
+  SECTION_QUIZ_SCORES: "galaxy_section_quiz_scores",
 };
 
 function readBool(key: string, fallback: boolean): boolean {
@@ -101,6 +103,14 @@ export function useGalaxyState() {
   const [lastScoreByLang, setLastScoreByLang] = useState<Record<string, number>>(() =>
     readJson<Record<string, number>>(STORAGE_KEYS.LAST_SCORES, {})
   );
+
+  const [passedSectionsByLang, setPassedSectionsByLang] = useState<Record<string, number[]>>(() =>
+    readJson<Record<string, number[]>>(STORAGE_KEYS.PASSED_SECTIONS, {})
+  );
+
+  const [sectionScoresByLang, setSectionScoresByLang] = useState<
+    Record<string, Record<number, number>>
+  >(() => readJson<Record<string, Record<number, number>>>(STORAGE_KEYS.SECTION_QUIZ_SCORES, {}));
 
   useEffect(() => {
     try {
@@ -194,6 +204,22 @@ export function useGalaxyState() {
     }
   }, [lastScoreByLang]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.PASSED_SECTIONS, JSON.stringify(passedSectionsByLang));
+    } catch {
+      // ignore storage errors
+    }
+  }, [passedSectionsByLang]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.SECTION_QUIZ_SCORES, JSON.stringify(sectionScoresByLang));
+    } catch {
+      // ignore storage errors
+    }
+  }, [sectionScoresByLang]);
+
   const activeLanguage: LanguageItem = useMemo(
     () => LANGUAGES.find((l) => l.code === selectedLangCode) || LANGUAGES[0],
     [selectedLangCode]
@@ -227,6 +253,16 @@ export function useGalaxyState() {
   const lastScore = useMemo(
     () => lastScoreByLang[activeLanguage.code] || 0,
     [lastScoreByLang, activeLanguage.code]
+  );
+
+  const passedSectionsForLanguage = useMemo(
+    () => passedSectionsByLang[activeLanguage.code] || [],
+    [passedSectionsByLang, activeLanguage.code]
+  );
+
+  const sectionScoresForLanguage = useMemo(
+    () => sectionScoresByLang[activeLanguage.code] || {},
+    [sectionScoresByLang, activeLanguage.code]
   );
 
   const hasSavedSchedule = useMemo(
@@ -370,6 +406,33 @@ export function useGalaxyState() {
     [hasActivePass, xp, streak]
   );
 
+  const recordSectionQuizPass = useCallback(
+    (sectionNumber: number, scorePercent: number) => {
+      const clampedScore = Math.max(0, Math.min(100, Math.round(scorePercent)));
+      setPassedSectionsByLang((prev) => {
+        const current = prev[activeLanguage.code] || [];
+        if (current.includes(sectionNumber)) return prev;
+        return {
+          ...prev,
+          [activeLanguage.code]: [...current, sectionNumber].sort((a, b) => a - b),
+        };
+      });
+      setSectionScoresByLang((prev) => {
+        const langScores = prev[activeLanguage.code] || {};
+        const prevBest = langScores[sectionNumber] || 0;
+        if (clampedScore <= prevBest) return prev;
+        return {
+          ...prev,
+          [activeLanguage.code]: {
+            ...langScores,
+            [sectionNumber]: clampedScore,
+          },
+        };
+      });
+    },
+    [activeLanguage.code]
+  );
+
   const setDemoState = useCallback((state: DemoModeState) => {
     if (state === "trial_available") {
       setTrialUsed(false);
@@ -393,6 +456,8 @@ export function useGalaxyState() {
     weekStreak,
     completedNodes,
     completedForLanguage,
+    passedSectionsForLanguage,
+    sectionScoresForLanguage,
     practiceMinutesByLang,
     lastScoreByLang,
     totalPracticeMinutes,
@@ -404,6 +469,7 @@ export function useGalaxyState() {
     demoModeState,
     markTrialUsed,
     addXpAndCompleteNode,
+    recordSectionQuizPass,
     activatePass,
     clearPass,
     mergeCloudProgress,

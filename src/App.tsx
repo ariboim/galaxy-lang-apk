@@ -36,12 +36,13 @@ import { PaymentConfirmationPage } from "./components/PaymentConfirmationPage";
 import { PaymentSuccessPage } from "./components/PaymentSuccessPage";
 import { PersonalDashboard } from "./components/PersonalDashboard";
 import { PWAInstallButton } from "./components/PWAInstallButton";
+import { SectionQuizModal } from "./components/SectionQuizModal";
 import { StreakAndLeaderboard } from "./components/StreakAndLeaderboard";
 import { StudyReminderBanner } from "./components/StudyReminderBanner";
 import { StudyScheduleModal } from "./components/StudyScheduleModal";
 import { TutorConversationView } from "./components/TutorConversationView";
 import { getMayarPlan } from "../shared/mayar";
-import { LANGUAGES } from "./data/languages";
+import { JOURNEY_UNITS, LANGUAGES } from "./data/languages";
 import { useGalaxyState } from "./hooks/useGalaxyState";
 import { auth } from "./lib/firebase";
 import {
@@ -91,6 +92,8 @@ export default function App() {
     weekStreak,
     completedNodes,
     completedForLanguage,
+    passedSectionsForLanguage,
+    sectionScoresForLanguage,
     practiceMinutesByLang,
     totalPracticeMinutes,
     activeLangPracticeMinutes,
@@ -101,6 +104,7 @@ export default function App() {
     demoModeState,
     markTrialUsed,
     addXpAndCompleteNode,
+    recordSectionQuizPass,
     activatePass,
     clearPass,
     mergeCloudProgress,
@@ -255,6 +259,8 @@ export default function App() {
   const [openedScheduleFromLangSwitch, setOpenedScheduleFromLangSwitch] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [activeLessonNode, setActiveLessonNode] = useState<JourneyNode | null>(null);
+  const [activeSectionQuiz, setActiveSectionQuiz] = useState<number | null>(null);
+  const [repeatNoticeSection, setRepeatNoticeSection] = useState<number | null>(null);
   const [tutorScenario, setTutorScenario] = useState<{
     title: string;
     context: string;
@@ -788,6 +794,35 @@ export default function App() {
     snoozedUntil,
   ]);
 
+  const maybeOpenSectionTransitionQuiz = useCallback(
+    (completedNodeId: string, updatedCompleted: string[]) => {
+      if (!hasActivePass) return;
+      const unitIndex = JOURNEY_UNITS.findIndex((u) =>
+        u.nodes.some((n) => n.id === completedNodeId)
+      );
+      if (unitIndex < 0) return;
+      const sectionNumber = unitIndex + 1;
+      if (passedSectionsForLanguage.includes(sectionNumber)) return;
+
+      const isCjk =
+        activeLanguage.code === "ja" ||
+        activeLanguage.code === "zh" ||
+        activeLanguage.code === "ko";
+      const visibleCheckNodes = JOURNEY_UNITS[unitIndex].nodes.filter(
+        (n) => (n.kind !== "basics-kanji" || isCjk) && n.kind !== "speak"
+      );
+      const lastNodeId = visibleCheckNodes[visibleCheckNodes.length - 1]?.id;
+      const allCompleted = visibleCheckNodes.every((n) =>
+        updatedCompleted.includes(n.id)
+      );
+
+      if (completedNodeId === lastNodeId || allCompleted) {
+        setActiveSectionQuiz(sectionNumber);
+      }
+    },
+    [activeLanguage.code, hasActivePass, passedSectionsForLanguage]
+  );
+
   const handleSelectJourneyNode = (node: JourneyNode) => {
     if (requiresRegistration) {
       setActiveTab("dashboard");
@@ -797,6 +832,16 @@ export default function App() {
     if (effectiveIsPaywalled && !completedForLanguage.includes(node.id)) {
       setCheckoutOpen(true);
       return;
+    }
+
+    if (hasActivePass) {
+      const unitIndex = JOURNEY_UNITS.findIndex((u) =>
+        u.nodes.some((n) => n.id === node.id)
+      );
+      if (unitIndex > 0 && !passedSectionsForLanguage.includes(unitIndex)) {
+        setActiveSectionQuiz(unitIndex);
+        return;
+      }
     }
 
     if (node.kind === "chest") {
@@ -813,6 +858,7 @@ export default function App() {
         nextScore: 100,
         addedXp: node.xpReward,
       });
+      maybeOpenSectionTransitionQuiz(node.id, nextCompleted);
       return;
     }
 
@@ -848,6 +894,7 @@ export default function App() {
       addedXp: earnedXp,
     });
     setActiveLessonNode(null);
+    maybeOpenSectionTransitionQuiz(nodeId, nextCompleted);
   };
 
   const handleTutorXpAwarded = (earned: number) => {
@@ -1552,6 +1599,11 @@ export default function App() {
                 level={level}
                 onChangeLevel={handleChangeLevel}
                 completedNodeIds={completedForLanguage}
+                passedSectionQuizzes={passedSectionsForLanguage}
+                sectionQuizScores={sectionScoresForLanguage}
+                repeatNoticeSection={repeatNoticeSection}
+                onDismissRepeatNotice={() => setRepeatNoticeSection(null)}
+                onStartSectionQuiz={(sectionNum) => setActiveSectionQuiz(sectionNum)}
                 isTrialAvailable={effectiveIsTrialAvailable}
                 isPaywalled={effectiveIsPaywalled}
                 requiresRegistration={requiresRegistration}
@@ -1774,6 +1826,59 @@ export default function App() {
             isTrialSession={effectiveIsTrialAvailable && !hasActivePass}
             onClose={() => setActiveLessonNode(null)}
             onComplete={handleLessonComplete}
+          />
+        )}
+
+        {hasActivePass && activeSectionQuiz !== null && JOURNEY_UNITS[activeSectionQuiz - 1] && (
+          <SectionQuizModal
+            language={activeLanguage}
+            sectionNumber={activeSectionQuiz}
+            sectionTitle={JOURNEY_UNITS[activeSectionQuiz - 1].title}
+            nextSectionNumber={
+              activeSectionQuiz < JOURNEY_UNITS.length ? activeSectionQuiz + 1 : null
+            }
+            nextSectionTitle={
+              activeSectionQuiz < JOURNEY_UNITS.length
+                ? JOURNEY_UNITS[activeSectionQuiz].title
+                : null
+            }
+            alreadyPassed={passedSectionsForLanguage.includes(activeSectionQuiz)}
+            onClose={() => setActiveSectionQuiz(null)}
+            onPassQuiz={({ sectionNumber, scorePercent, xpBonus }) => {
+              recordSectionQuizPass(sectionNumber, scorePercent);
+              if (xpBonus > 0) {
+                addXpAndCompleteNode(null, xpBonus, 2, scorePercent);
+                pushProgressToCloud({
+                  addedMinutes: 2,
+                  nextScore: scorePercent,
+                  addedXp: xpBonus,
+                });
+              }
+              if (repeatNoticeSection === sectionNumber) {
+                setRepeatNoticeSection(null);
+              }
+            }}
+            onContinueNextSection={(nextSecNum) => {
+              setActiveSectionQuiz(null);
+              setActiveTab("journey");
+              if (nextSecNum) {
+                window.setTimeout(() => {
+                  document
+                    .getElementById(`journey-section-${nextSecNum}`)
+                    ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }, 80);
+              }
+            }}
+            onRepeatSection={(secNum) => {
+              setActiveSectionQuiz(null);
+              setRepeatNoticeSection(secNum);
+              setActiveTab("journey");
+              window.setTimeout(() => {
+                document
+                  .getElementById(`journey-section-${secNum}`)
+                  ?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }, 80);
+            }}
           />
         )}
 
