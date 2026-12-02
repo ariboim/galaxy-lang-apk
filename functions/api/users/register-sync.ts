@@ -51,23 +51,47 @@ export async function onRequest(context: RegisterSyncContext): Promise<Response>
     }
 
     const decoded = await verifyFirebaseIdTokenEdge(idToken, projectId);
-    const body = (await request.json().catch(() => ({}))) as { fullName?: unknown };
+    const body = (await request.json().catch(() => ({}))) as {
+      fullName?: unknown;
+      intent?: unknown;
+    };
     const fullName =
       typeof body?.fullName === "string" && body.fullName.trim().length >= 2
         ? body.fullName.trim().slice(0, 100)
         : decoded.name;
+    const rawIntent = typeof body?.intent === "string" ? body.intent.trim().toLowerCase() : "";
+    const intent =
+      rawIntent === "login" || rawIntent === "register" || rawIntent === "check"
+        ? rawIntent
+        : "session";
 
     const synced = await syncRegisteredUserAccount({
       env,
       email: decoded.email,
       name: fullName,
       uid: decoded.uid,
+      intent,
       firestoreAuth: {
         projectId,
         databaseId: firebaseConfig.firestoreDatabaseId,
         idToken,
       },
     });
+
+    if (synced.blocked || !synced.ok) {
+      return jsonRes(
+        403,
+        {
+          ok: false,
+          blocked: true,
+          action: "blocked",
+          error:
+            synced.error ||
+            "Akun Anda telah diblokir atau dihapus oleh Admin. Silakan daftar ulang di tab Daftar Akun untuk status Free Trial baru.",
+        },
+        request
+      );
+    }
 
     return jsonRes(
       200,

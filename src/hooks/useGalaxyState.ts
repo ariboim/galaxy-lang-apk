@@ -440,6 +440,31 @@ export function useGalaxyState() {
     }
   }, []);
 
+  const resetForFreshTrial = useCallback(() => {
+    setGalaxyPass(null);
+    setTrialUsed(false);
+    setXp(120);
+    setStreak(4);
+    setCompletedNodes({});
+    setPracticeMinutesByLang({});
+    setLastScoreByLang({});
+    setPassedSectionsByLang({});
+    setSectionScoresByLang({});
+    try {
+      localStorage.removeItem(STORAGE_KEYS.PASS);
+      localStorage.setItem(STORAGE_KEYS.TRIAL_USED, "false");
+      localStorage.removeItem(STORAGE_KEYS.XP);
+      localStorage.removeItem(STORAGE_KEYS.STREAK);
+      localStorage.removeItem(STORAGE_KEYS.COMPLETED_NODES);
+      localStorage.removeItem(STORAGE_KEYS.PRACTICE_MINUTES);
+      localStorage.removeItem(STORAGE_KEYS.LAST_SCORES);
+      localStorage.removeItem(STORAGE_KEYS.PASSED_SECTIONS);
+      localStorage.removeItem(STORAGE_KEYS.SECTION_QUIZ_SCORES);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   return {
     activeLanguage,
     selectedLangCode,
@@ -474,5 +499,6 @@ export function useGalaxyState() {
     clearPass,
     mergeCloudProgress,
     setDemoState,
+    resetForFreshTrial,
   };
 }

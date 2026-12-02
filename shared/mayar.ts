@@ -178,6 +178,25 @@ export function getLatestVerifiedPaymentForEmail(
   return null;
 }
 
+export function clearVerifiedPaymentForEmail(email: string): void {
+  const clean = email.trim().toLowerCase();
+  if (!clean) return;
+  const existing = verifiedPaymentsByEmail.get(clean);
+  if (existing) {
+    for (const item of existing) {
+      if (item.transactionId) {
+        verifiedPaymentsByTxId.delete(item.transactionId);
+      }
+    }
+    verifiedPaymentsByEmail.delete(clean);
+  }
+  for (const [txId, payment] of verifiedPaymentsByTxId.entries()) {
+    if (payment.customerEmail.trim().toLowerCase() === clean) {
+      verifiedPaymentsByTxId.delete(txId);
+    }
+  }
+}
+
 export function constantTimeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -1075,6 +1094,18 @@ export async function querySupabaseForActiveSubscription(params: {
       typeof row.subscription_status === "string"
         ? row.subscription_status.trim().toLowerCase()
         : "";
+    if (
+      rowStatus === "blocked" ||
+      rowStatus === "deleted" ||
+      rowStatus === "diblokir" ||
+      rowStatus === "banned" ||
+      rowSubStatus === "blocked" ||
+      rowSubStatus === "deleted" ||
+      rowSubStatus === "diblokir" ||
+      rowSubStatus === "banned"
+    ) {
+      return null;
+    }
     const isRowActive =
       rowStatus === activeStatus ||
       rowStatus === "active" ||

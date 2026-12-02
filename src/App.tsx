@@ -47,16 +47,19 @@ import { useGalaxyState } from "./hooks/useGalaxyState";
 import { auth } from "./lib/firebase";
 import {
   completeGoogleRedirectSignIn,
+  consumePendingGoogleRedirectIntent,
   ensureUserProfileDocument,
   extractFirebaseErrorDetails,
   logoutUserAccount,
   mapFirebaseAuthError,
+  resetUserProfileForFreshTrialInFirestore,
   subscribeToUserAccount,
   syncRegisteredUserToBackend,
   syncSubscriptionToFirestore,
   syncTrialUsedToFirestore,
   syncUserProgressToFirestore,
   verifyMayarPaymentWithServer,
+  waitForPendingAuthOperation,
 } from "./services/userAccountService";
 import type {
   AppTab,
@@ -109,6 +112,7 @@ export default function App() {
     clearPass,
     mergeCloudProgress,
     setDemoState,
+    resetForFreshTrial,
   } = useGalaxyState();
 
   const [isPaymentSuccessRoute, setIsPaymentSuccessRoute] = useState<boolean>(() => {
@@ -312,7 +316,16 @@ export default function App() {
       setDashboardLoading(true);
       setDashboardError(null);
       try {
+        await waitForPendingAuthOperation();
+        if (!auth.currentUser || auth.currentUser.uid !== user.uid) {
+          setDashboardLoading(false);
+          return null;
+        }
+
         const snap = latestStateRef.current;
+        const redirectIntent = consumePendingGoogleRedirectIntent();
+        let wasReRegistered = false;
+        let wasBlocked = false;
 
         const syncUserStatusFromBackend = async (retryOnFailure = true) => {
           if (backendSyncInFlightRef.current) return;
@@ -321,8 +334,32 @@ export default function App() {
           try {
             const synced = await syncRegisteredUserToBackend(
               user,
-              user.displayName || undefined
+              user.displayName || undefined,
+              { intent: redirectIntent || "session" }
             );
+            if (synced.blocked) {
+              wasBlocked = true;
+              resetForFreshTrial();
+              clearPendingMayarCheckout();
+              setMayarActivationNotice(null);
+              setUserProfile(null);
+              setLanguageProgressList([]);
+              setAuthRedirectError(
+                synced.error ||
+                  "Akun Anda telah diblokir atau dihapus oleh Admin. Anda tidak dapat masuk dan harus mendaftar ulang melalui tab Daftar Akun untuk status Free Trial baru."
+              );
+              setActiveTab("dashboard");
+              await logoutUserAccount().catch(() => null);
+              return;
+            }
+            if (synced.action === "re_registered") {
+              wasReRegistered = true;
+              resetForFreshTrial();
+              await resetUserProfileForFreshTrialInFirestore({
+                user,
+                fullName: user.displayName || undefined,
+              }).catch(() => null);
+            }
             if (!synced.ok && retryOnFailure) {
               window.setTimeout(() => {
                 void syncUserStatusFromBackend(false);
@@ -399,23 +436,30 @@ export default function App() {
           }
         };
 
-        void syncUserStatusFromBackend(true);
+        await syncUserStatusFromBackend(true);
+        if (wasBlocked || !auth.currentUser || auth.currentUser.uid !== user.uid) {
+          setDashboardLoading(false);
+          return null;
+        }
 
         const { profile: ensuredProfile } = await ensureUserProfileDocument({
           user,
           activeLanguage: snap.activeLanguage,
-          level: snap.level,
-          xp: snap.xp,
-          streak: snap.streak,
-          completedNodeIds: snap.completedForLanguage,
-          galaxyPass: snap.galaxyPass,
-          totalPracticeMinutes: snap.totalPracticeMinutes,
-          lastScore: snap.lastScore,
+          level: wasReRegistered ? "beginner" : snap.level,
+          xp: wasReRegistered ? 120 : snap.xp,
+          streak: wasReRegistered ? 4 : snap.streak,
+          completedNodeIds: wasReRegistered ? [] : snap.completedForLanguage,
+          galaxyPass: wasReRegistered ? null : snap.galaxyPass,
+          totalPracticeMinutes: wasReRegistered ? 0 : snap.totalPracticeMinutes,
+          lastScore: wasReRegistered ? 0 : snap.lastScore,
         });
 
         if (ensuredProfile) {
           setUserProfile(ensuredProfile);
-          if (ensuredProfile.subscriptionTier === "Premium" || ensuredProfile.paymentStatus === "paid") {
+          if (
+            !wasReRegistered &&
+            (ensuredProfile.subscriptionTier === "Premium" || ensuredProfile.paymentStatus === "paid")
+          ) {
             void syncRegisteredUserToBackend(user, ensuredProfile.fullName || user.displayName || undefined);
           }
         }
@@ -522,7 +566,7 @@ export default function App() {
         return null;
       }
     },
-    [activatePass, mergeCloudProgress]
+    [activatePass, mergeCloudProgress, resetForFreshTrial]
   );
 
   useEffect(() => {
@@ -1154,9 +1198,24 @@ export default function App() {
       lastBackendSyncAtRef.current = nowMs;
       void syncRegisteredUserToBackend(
         authUser,
-        userProfile?.fullName || authUser.displayName || undefined
+        userProfile?.fullName || authUser.displayName || undefined,
+        { intent: "session" }
       )
         .then((synced) => {
+          if (synced.blocked) {
+            resetForFreshTrial();
+            clearPendingMayarCheckout();
+            setMayarActivationNotice(null);
+            setUserProfile(null);
+            setLanguageProgressList([]);
+            setAuthRedirectError(
+              synced.error ||
+                "Akun Anda telah diblokir atau dihapus oleh Admin. Anda tidak dapat masuk dan harus mendaftar ulang melalui tab Daftar Akun untuk status Free Trial baru."
+            );
+            setActiveTab("dashboard");
+            void logoutUserAccount().catch(() => null);
+            return;
+          }
           const backendUser = synced.user;
           if (
             synced.ok &&
@@ -1210,6 +1269,7 @@ export default function App() {
     isAdminRoute,
     isPaymentConfirmationRoute,
     isPaymentSuccessRoute,
+    resetForFreshTrial,
     userProfile?.fullName,
   ]);
 
@@ -1721,6 +1781,7 @@ export default function App() {
                         onClearExternalError={() => setAuthRedirectError(null)}
                         checkingRedirect={checkingRedirectAuth}
                         onAuthSuccess={() => setActiveTab("dashboard")}
+                        onReRegistered={resetForFreshTrial}
                       />
                     </div>
                   </div>
@@ -1731,6 +1792,7 @@ export default function App() {
                       onClearExternalError={() => setAuthRedirectError(null)}
                       checkingRedirect={checkingRedirectAuth}
                       onAuthSuccess={() => setActiveTab("dashboard")}
+                      onReRegistered={resetForFreshTrial}
                     />
                     <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <p className="text-xs text-emerald-950 leading-relaxed">

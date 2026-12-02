@@ -13,6 +13,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -146,88 +147,321 @@ function createGoogleAuthProvider(): GoogleAuthProvider {
   return provider;
 }
 
+const GOOGLE_REDIRECT_INTENT_KEY = "superlingo_google_auth_intent";
+
+let activeAuthOperationPromise: Promise<unknown> | null = null;
+
+export function waitForPendingAuthOperation(): Promise<unknown> {
+  return activeAuthOperationPromise
+    ? activeAuthOperationPromise.catch(() => null)
+    : Promise.resolve(null);
+}
+
+function trackAuthOperation<T>(operation: () => Promise<T>): Promise<T> {
+  const tracked = operation().finally(() => {
+    if (activeAuthOperationPromise === tracked) {
+      activeAuthOperationPromise = null;
+    }
+  });
+  activeAuthOperationPromise = tracked;
+  return tracked;
+}
+
+function savePendingGoogleRedirectIntent(intent: "login" | "register"): void {
+  try {
+    sessionStorage.setItem(GOOGLE_REDIRECT_INTENT_KEY, intent);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function consumePendingGoogleRedirectIntent(): "login" | "register" | null {
+  try {
+    const raw = sessionStorage.getItem(GOOGLE_REDIRECT_INTENT_KEY);
+    sessionStorage.removeItem(GOOGLE_REDIRECT_INTENT_KEY);
+    if (raw === "login" || raw === "register") return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function createBlockedAccountError(customMessage?: string): Error {
+  return new Error(
+    customMessage ||
+      "Akun Anda telah diblokir atau dihapus oleh Admin. Anda tidak dapat masuk dan harus mendaftar ulang melalui tab Daftar Akun untuk status Free Trial baru."
+  );
+}
+
+export async function resetUserProfileForFreshTrialInFirestore(params: {
+  user: User;
+  fullName?: string;
+}): Promise<void> {
+  const { user } = params;
+  const userPath = `users/${user.uid}`;
+  const userRef = doc(db, "users", user.uid);
+  const snap = await getDoc(userRef);
+  if (!snap.exists()) return;
+
+  const existing = snap.data() as UserProfileDoc;
+  const cleanName =
+    params.fullName && params.fullName.trim().length >= 2
+      ? params.fullName.trim().slice(0, 100)
+      : existing.fullName || user.displayName || user.email?.split("@")[0] || "Pembelajar Superlingo";
+
+  try {
+    if (cleanName !== existing.fullName) {
+      await updateDoc(userRef, {
+        fullName: cleanName,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await updateDoc(userRef, {
+      subscriptionTier: "Free",
+      subscriptionPlanLabel: "Free Trial Available",
+      subscriptionExpiresAt: 0,
+      accountStatus: "free_trial",
+      subscriptionStatus: "free_trial",
+      paymentProvider: "none",
+      paymentStatus: "unpaid",
+      mayarOrderRef: "",
+      mayarTransactionId: "",
+      mayarCustomerId: "",
+      updatedAt: serverTimestamp(),
+    });
+
+    await updateDoc(userRef, {
+      trialUsed: false,
+      accountStatus: "free_trial",
+      subscriptionStatus: "free_trial",
+      updatedAt: serverTimestamp(),
+    });
+
+    await updateDoc(userRef, {
+      activeLanguageCode: existing.activeLanguageCode || "es",
+      activeLanguageName: existing.activeLanguageName || "Spanish",
+      languageLevel: "beginner",
+      modulesCompleted: 0,
+      totalModules: TOTAL_CURRICULUM_MODULES,
+      progressPercentage: 0,
+      totalPracticeMinutes: 0,
+      lastScore: 0,
+      xp: 120,
+      streak: 4,
+      trialUsed: false,
+      updatedAt: serverTimestamp(),
+    });
+
+    const lpQuery = query(
+      collection(db, "users", user.uid, "languageProgress"),
+      where("userId", "==", user.uid)
+    );
+    const lpSnaps = await getDocs(lpQuery);
+    await Promise.all(
+      lpSnaps.docs.map((d) => {
+        const data = d.data() as Partial<LanguageProgressDoc>;
+        return updateDoc(d.ref, {
+          languageName: data.languageName || existing.activeLanguageName || "Spanish",
+          languageLevel: "beginner",
+          completedNodeIds: [],
+          modulesCompleted: 0,
+          totalModules: TOTAL_CURRICULUM_MODULES,
+          progressPercentage: 0,
+          practiceMinutes: 0,
+          lastScore: 0,
+          updatedAt: serverTimestamp(),
+        });
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}
+
 export async function registerWithEmailPassword(params: {
   fullName: string;
   email: string;
   password: string;
-}): Promise<{ user: User }> {
-  const cleanName = params.fullName.trim();
-  const cleanEmail = params.email.trim();
+}): Promise<{ user: User; reRegistered: boolean }> {
+  return trackAuthOperation(async () => {
+    const cleanName = params.fullName.trim();
+    const cleanEmail = params.email.trim();
 
-  const credential = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
-  await updateProfile(credential.user, { displayName: cleanName });
-  void syncRegisteredUserToBackend(credential.user, cleanName);
+    try {
+      const credential = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
+      await updateProfile(credential.user, { displayName: cleanName });
+      const syncRes = await syncRegisteredUserToBackend(credential.user, cleanName, {
+        intent: "register",
+      });
+      if (syncRes.action === "re_registered") {
+        await resetUserProfileForFreshTrialInFirestore({
+          user: credential.user,
+          fullName: cleanName,
+        }).catch(() => null);
+      }
+      return {
+        user: credential.user,
+        reRegistered: syncRes.action === "re_registered",
+      };
+    } catch (err) {
+      const { code } = extractFirebaseErrorDetails(err);
+      if (code !== "auth/email-already-in-use") {
+        throw err;
+      }
 
-  return { user: credential.user };
+      // Firebase Auth user still exists (e.g. Cloudflare Workers cannot delete Firebase Auth user).
+      // Verify ownership via signInWithEmailAndPassword, then confirm backend blocked status.
+      let existingCred;
+      try {
+        existingCred = await signInWithEmailAndPassword(auth, cleanEmail, params.password);
+      } catch (signInErr) {
+        const signInDetails = extractFirebaseErrorDetails(signInErr);
+        if (
+          signInDetails.code === "auth/invalid-credential" ||
+          signInDetails.code === "auth/wrong-password"
+        ) {
+          throw new Error(
+            "Email ini sudah pernah terdaftar di sistem. Masuk lewat tab Login, atau jika akun Anda diblokir/dihapus admin, daftar ulang menggunakan password sebelumnya atau tombol 'Lanjutkan dengan Google' di bawah."
+          );
+        }
+        throw signInErr;
+      }
+
+      const checkRes = await syncRegisteredUserToBackend(existingCred.user, cleanName, {
+        intent: "check",
+      });
+      if (!checkRes.blocked) {
+        await signOut(auth).catch(() => null);
+        const alreadyInUseErr = new Error(
+          "Email ini sudah terdaftar. Silakan masuk menggunakan tab Login."
+        ) as Error & { code?: string };
+        alreadyInUseErr.code = "auth/email-already-in-use";
+        throw alreadyInUseErr;
+      }
+
+      await updateProfile(existingCred.user, { displayName: cleanName });
+      await syncRegisteredUserToBackend(existingCred.user, cleanName, {
+        intent: "register",
+      });
+      await resetUserProfileForFreshTrialInFirestore({
+        user: existingCred.user,
+        fullName: cleanName,
+      }).catch(() => null);
+
+      return {
+        user: existingCred.user,
+        reRegistered: true,
+      };
+    }
+  });
 }
 
 export async function loginWithEmailPassword(params: {
   email: string;
   password: string;
 }): Promise<User> {
-  const credential = await signInWithEmailAndPassword(
-    auth,
-    params.email.trim(),
-    params.password
-  );
-  return credential.user;
+  return trackAuthOperation(async () => {
+    const credential = await signInWithEmailAndPassword(
+      auth,
+      params.email.trim(),
+      params.password
+    );
+    const syncRes = await syncRegisteredUserToBackend(
+      credential.user,
+      credential.user.displayName || undefined,
+      { intent: "login" }
+    );
+    if (syncRes.blocked) {
+      await signOut(auth).catch(() => null);
+      throw createBlockedAccountError(syncRes.error);
+    }
+    return credential.user;
+  });
 }
 
-export async function loginWithGoogleAccount(): Promise<{
+export async function loginWithGoogleAccount(
+  intent: "login" | "register" = "login"
+): Promise<{
   user: User | null;
   redirecting: boolean;
   isNewOrWelcomeSent: boolean;
+  reRegistered: boolean;
 }> {
-  const provider = createGoogleAuthProvider();
-  try {
-    const credential = await signInWithPopup(auth, provider);
-    return {
-      user: credential.user,
-      redirecting: false,
-      isNewOrWelcomeSent: false,
-    };
-  } catch (error) {
-    const { code, message } = extractFirebaseErrorDetails(error);
-    console.error("[Firebase Auth] signInWithPopup error:", {
-      code,
-      message,
-      error,
-    });
-
-    const isInIframe = typeof window !== "undefined" && window.self !== window.top;
-    const shouldFallbackToRedirect =
-      !isInIframe &&
-      (code === "auth/popup-blocked" ||
-        code === "auth/operation-not-supported-in-this-environment" ||
-        code === "auth/web-storage-unsupported" ||
-        code === "auth/internal-error");
-
-    if (shouldFallbackToRedirect) {
-      try {
-        await signInWithRedirect(auth, provider);
-        return {
-          user: null,
-          redirecting: true,
-          isNewOrWelcomeSent: false,
-        };
-      } catch (redirectError) {
-        const redirectDetails = extractFirebaseErrorDetails(redirectError);
-        console.error("[Firebase Auth] signInWithRedirect fallback error:", {
-          code: redirectDetails.code,
-          message: redirectDetails.message,
-          error: redirectError,
-        });
-        throw redirectError;
+  return trackAuthOperation(async () => {
+    const provider = createGoogleAuthProvider();
+    try {
+      const credential = await signInWithPopup(auth, provider);
+      const syncRes = await syncRegisteredUserToBackend(
+        credential.user,
+        credential.user.displayName || undefined,
+        { intent }
+      );
+      if (syncRes.blocked) {
+        await signOut(auth).catch(() => null);
+        throw createBlockedAccountError(syncRes.error);
       }
-    }
+      const reRegistered = syncRes.action === "re_registered";
+      if (reRegistered) {
+        await resetUserProfileForFreshTrialInFirestore({
+          user: credential.user,
+          fullName: credential.user.displayName || undefined,
+        }).catch(() => null);
+      }
+      return {
+        user: credential.user,
+        redirecting: false,
+        isNewOrWelcomeSent: false,
+        reRegistered,
+      };
+    } catch (error) {
+      const { code, message } = extractFirebaseErrorDetails(error);
+      console.error("[Firebase Auth] signInWithPopup error:", {
+        code,
+        message,
+        error,
+      });
 
-    throw error;
-  }
+      const isInIframe = typeof window !== "undefined" && window.self !== window.top;
+      const shouldFallbackToRedirect =
+        !isInIframe &&
+        (code === "auth/popup-blocked" ||
+          code === "auth/operation-not-supported-in-this-environment" ||
+          code === "auth/web-storage-unsupported" ||
+          code === "auth/internal-error");
+
+      if (shouldFallbackToRedirect) {
+        try {
+          savePendingGoogleRedirectIntent(intent);
+          await signInWithRedirect(auth, provider);
+          return {
+            user: null,
+            redirecting: true,
+            isNewOrWelcomeSent: false,
+            reRegistered: false,
+          };
+        } catch (redirectError) {
+          const redirectDetails = extractFirebaseErrorDetails(redirectError);
+          console.error("[Firebase Auth] signInWithRedirect fallback error:", {
+            code: redirectDetails.code,
+            message: redirectDetails.message,
+            error: redirectError,
+          });
+          throw redirectError;
+        }
+      }
+
+      throw error;
+    }
+  });
 }
 
-export async function loginWithGoogleRedirect(): Promise<void> {
+export async function loginWithGoogleRedirect(
+  intent: "login" | "register" = "login"
+): Promise<void> {
   const provider = createGoogleAuthProvider();
   try {
+    savePendingGoogleRedirectIntent(intent);
     await signInWithRedirect(auth, provider);
   } catch (error) {
     const { code, message } = extractFirebaseErrorDetails(error);
@@ -859,8 +1093,15 @@ export function notifyAdminSyncChannel(type: "user-synced" | "admin-updated", em
 
 export async function syncRegisteredUserToBackend(
   user: User,
-  fullName?: string
-): Promise<{ ok: boolean; user?: AdminManagedUser }> {
+  fullName?: string,
+  options?: { intent?: "login" | "register" | "session" | "check" }
+): Promise<{
+  ok: boolean;
+  blocked?: boolean;
+  error?: string;
+  action?: string;
+  user?: AdminManagedUser;
+}> {
   if (!user.email) return { ok: false };
   try {
     const idToken = await user.getIdToken();
@@ -874,15 +1115,35 @@ export async function syncRegisteredUserToBackend(
       },
       body: JSON.stringify({
         fullName: fullName || user.displayName || undefined,
+        intent: options?.intent || "session",
       }),
     });
     const raw = await res.text();
     if (!raw.trim()) return { ok: false };
-    const data = JSON.parse(raw) as { ok?: boolean; user?: AdminManagedUser };
+    const data = JSON.parse(raw) as {
+      ok?: boolean;
+      blocked?: boolean;
+      error?: string;
+      action?: string;
+      user?: AdminManagedUser;
+    };
+    if (res.status === 403 || data.blocked) {
+      return {
+        ok: false,
+        blocked: true,
+        action: "blocked",
+        error: data.error,
+      };
+    }
     if (data.ok) {
       notifyAdminSyncChannel("user-synced", user.email);
     }
-    return { ok: Boolean(data.ok), user: data.user };
+    return {
+      ok: Boolean(data.ok),
+      blocked: false,
+      action: data.action,
+      user: data.user,
+    };
   } catch {
     return { ok: false };
   }
@@ -976,6 +1237,34 @@ export async function activateUserPremiumViaAdmin(
     user: AdminManagedUser;
     extendedFromExisting: boolean;
     previousExpiresAt: string | null;
+    storageMode: "supabase" | "memory";
+    warning?: string;
+    message: string;
+  }>(res);
+}
+
+export async function blockOrDeleteUserViaAdmin(
+  token: string,
+  email: string
+): Promise<{
+  email: string;
+  storageMode: "supabase" | "memory";
+  warning?: string;
+  message: string;
+}> {
+  const res = await fetch(buildApiUrl("/api/admin/block-user"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      email: email.trim().toLowerCase(),
+    }),
+  });
+  return parseSafeAdminJson<{
+    email: string;
     storageMode: "supabase" | "memory";
     warning?: string;
     message: string;

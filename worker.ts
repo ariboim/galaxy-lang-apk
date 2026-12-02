@@ -6,6 +6,7 @@ import { onRequest as onRegisterSyncRequest } from "./functions/api/users/regist
 import { onRequest as onAdminLoginRequest } from "./functions/api/admin/login";
 import { onRequest as onAdminUsersRequest } from "./functions/api/admin/users";
 import { onRequest as onAdminActivateRequest } from "./functions/api/admin/activate";
+import { onRequest as onAdminBlockUserRequest } from "./functions/api/admin/block-user";
 import { onRequest as onAdminChangePasswordRequest } from "./functions/api/admin/change-password";
 import { onRequest as onFirebaseAuthProxyRequest } from "./functions/__/auth/[[path]]";
 import { onRequest as onFirebaseInitProxyRequest } from "./functions/__/firebase/[[path]]";
@@ -88,6 +89,10 @@ export default {
 
       if (pathname === "/api/admin/activate") {
         return await onAdminActivateRequest({ request, env });
+      }
+
+      if (pathname === "/api/admin/block-user") {
+        return await onAdminBlockUserRequest({ request, env });
       }
 
       if (pathname === "/api/admin/change-password") {

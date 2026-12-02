@@ -24,6 +24,7 @@ interface AuthSectionProps {
   onClearExternalError?: () => void;
   checkingRedirect?: boolean;
   onAuthSuccess?: () => void;
+  onReRegistered?: () => void;
 }
 
 type AuthMode = "login" | "signup";
@@ -35,6 +36,7 @@ export function AuthSection({
   onClearExternalError,
   checkingRedirect = false,
   onAuthSuccess,
+  onReRegistered,
 }: AuthSectionProps) {
   const [mode, setMode] = useState<AuthMode>("signup");
   const [fullName, setFullName] = useState("");
@@ -87,11 +89,14 @@ export function AuthSection({
     setSubmitting(true);
     try {
       if (mode === "signup") {
-        await registerWithEmailPassword({
+        const regRes = await registerWithEmailPassword({
           fullName: trimmedName,
           email: trimmedEmail,
           password,
         });
+        if (regRes.reRegistered) {
+          onReRegistered?.();
+        }
       } else {
         await loginWithEmailPassword({
           email: trimmedEmail,
@@ -112,18 +117,27 @@ export function AuthSection({
     setShowGoogleRedirectAction(false);
     onClearExternalError?.();
     setGoogleSubmitting(true);
+    const intent = mode === "signup" ? "register" : "login";
     try {
-      const result = await loginWithGoogleAccount();
+      const result = await loginWithGoogleAccount(intent);
       if (result.redirecting) {
         setInfoMessage("Mengalihkan ke halaman pemilihan akun Google/Gmail...");
         return;
+      }
+      if (result.reRegistered) {
+        onReRegistered?.();
       }
       onAuthSuccess?.();
     } catch (err) {
       const { code, message } = extractFirebaseErrorDetails(err);
       console.error("[AuthSection] Google login failed:", { code, message, error: err });
-      setErrorMessage(mapFirebaseAuthError(err));
-      setShowGoogleRedirectAction(true);
+      const mapped = mapFirebaseAuthError(err);
+      setErrorMessage(mapped);
+      const isBlockedMsg =
+        mapped.toLowerCase().includes("diblokir") || mapped.toLowerCase().includes("dihapus");
+      if (!isBlockedMsg) {
+        setShowGoogleRedirectAction(true);
+      }
     } finally {
       setGoogleSubmitting(false);
     }
@@ -134,8 +148,9 @@ export function AuthSection({
     setInfoMessage("Mengalihkan ke halaman pemilihan akun Google...");
     onClearExternalError?.();
     setGoogleSubmitting(true);
+    const intent = mode === "signup" ? "register" : "login";
     try {
-      await loginWithGoogleRedirect();
+      await loginWithGoogleRedirect(intent);
     } catch (err) {
       const { code, message } = extractFirebaseErrorDetails(err);
       console.error("[AuthSection] Google redirect login failed:", {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   AlertCircle,
   ArrowLeft,
+  Ban,
   CalendarPlus,
   CheckCircle2,
   Clock,
@@ -16,12 +17,14 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Trash2,
   UserCheck,
   Users,
   X,
 } from "lucide-react";
 import {
   activateUserPremiumViaAdmin,
+  blockOrDeleteUserViaAdmin,
   changeAdminPasswordViaApi,
   fetchAdminUsers,
   loginAdminSession,
@@ -107,6 +110,8 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [selectedDurations, setSelectedDurations] = useState<Record<string, AdminDurationDays>>({});
   const [activatingEmail, setActivatingEmail] = useState<string | null>(null);
+  const [blockTargetUser, setBlockTargetUser] = useState<AdminManagedUser | null>(null);
+  const [blockingEmail, setBlockingEmail] = useState<string | null>(null);
 
   // Quick activation by email (from WhatsApp message)
   const [quickEmail, setQuickEmail] = useState("");
@@ -274,6 +279,8 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
     setNewPasswordInput("");
     setConfirmPasswordInput("");
     setChangePasswordError(null);
+    setBlockTargetUser(null);
+    setBlockingEmail(null);
   };
 
   const openChangePasswordModal = () => {
@@ -402,6 +409,41 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
     }
     const matched = users.find((u) => u.email.toLowerCase() === clean);
     await handleActivateUser(clean, quickDuration, matched?.name, true);
+  };
+
+  const handleConfirmBlockUser = async () => {
+    if (!adminToken || !blockTargetUser) return;
+    const target = blockTargetUser;
+    setBlockingEmail(target.email);
+    mutationEpochRef.current += 1;
+
+    try {
+      const res = await blockOrDeleteUserViaAdmin(adminToken, target.email);
+      mutationEpochRef.current += 1;
+      setUsers((prev) =>
+        prev.filter((u) => u.email.toLowerCase() !== target.email.toLowerCase())
+      );
+      setLastSyncedAt(new Date().toISOString());
+      setBlockTargetUser(null);
+      showToast(
+        res.warning ? "error" : "success",
+        "Pengguna Diblokir & Dihapus",
+        res.warning ? `${res.message} (${res.warning})` : res.message
+      );
+      if (!res.warning) {
+        window.setTimeout(() => {
+          void loadUsers({ silent: true });
+        }, 400);
+      }
+    } catch (err) {
+      showToast(
+        "error",
+        "Gagal Memblokir Pengguna",
+        err instanceof Error ? err.message : "Terjadi kesalahan saat memblokir/menghapus pengguna."
+      );
+    } finally {
+      setBlockingEmail(null);
+    }
   };
 
   const stats = useMemo(() => {
@@ -739,6 +781,80 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
         </div>
       )}
 
+      {/* Block / Delete User Confirmation Modal */}
+      {blockTargetUser && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-block-user-title"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 space-y-4 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-700">
+                  <Ban className="w-4 h-4 shrink-0" />
+                  <span>Tindakan Blokir &amp; Hapus</span>
+                </div>
+                <h2
+                  id="admin-block-user-title"
+                  className="text-lg font-extrabold text-slate-900"
+                >
+                  Blokir &amp; Hapus Pengguna?
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBlockTargetUser(null)}
+                disabled={Boolean(blockingEmail)}
+                aria-label="Tutup modal konfirmasi blokir"
+                className="min-w-[36px] min-h-[36px] rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 space-y-1">
+              <p className="text-sm font-bold text-slate-900 break-all">
+                {blockTargetUser.email}
+              </p>
+              <p className="text-xs text-slate-600">
+                {blockTargetUser.name} · Status saat ini:{" "}
+                <span className="font-bold text-slate-800">{blockTargetUser.status}</span>
+              </p>
+            </div>
+
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              Pengguna ini akan langsung diblokir dan dihapus dari daftar aktif. Status Premium (jika aktif) akan dicabut, user tidak dapat masuk kembali, dan wajib mendaftar ulang dari menu <span className="font-bold text-slate-800">Daftar Akun</span> untuk mendapatkan status <span className="font-bold text-slate-800">Free Trial</span> baru.
+            </p>
+
+            <div className="pt-1 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBlockTargetUser(null)}
+                disabled={Boolean(blockingEmail)}
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmBlockUser()}
+                disabled={Boolean(blockingEmail)}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                {blockingEmail ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Trash2 className="w-4 h-4" />
+                )}
+                <span>{blockingEmail ? "Memproses..." : "Ya, Blokir & Hapus"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Toast Notification */}
       {toast && (
         <div className="fixed bottom-4 right-4 left-4 sm:left-auto sm:w-[420px] z-50">
@@ -963,6 +1079,8 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
                     {filteredUsers.map((user) => {
                       const chosenDays = selectedDurations[user.email] || 30;
                       const isActivating = activatingEmail === user.email;
+                      const isBlocking = blockingEmail === user.email;
+                      const rowBusy = isActivating || isBlocking;
                       return (
                         <tr key={user.email} className="hover:bg-slate-50/70 transition-colors">
                           <td className="py-3.5 px-5 align-middle">
@@ -1022,7 +1140,7 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
                                 <select
                                   aria-label={`Pilih durasi untuk ${user.email}`}
                                   value={chosenDays}
-                                  disabled={isActivating}
+                                  disabled={rowBusy}
                                   onChange={(e) =>
                                     setSelectedDurations((prev) => ({
                                       ...prev,
@@ -1040,7 +1158,7 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
 
                                 <button
                                   type="button"
-                                  disabled={isActivating}
+                                  disabled={rowBusy}
                                   onClick={() =>
                                     void handleActivateUser(user.email, chosenDays, user.name)
                                   }
@@ -1054,6 +1172,21 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
                                   <span>
                                     {user.isPremiumActive ? "Perpanjang" : "Aktifkan"}
                                   </span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={rowBusy}
+                                  onClick={() => setBlockTargetUser(user)}
+                                  title={`Blokir / Hapus ${user.email}`}
+                                  className="min-h-[38px] px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-60 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                                >
+                                  {isBlocking ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>Blokir / Hapus</span>
                                 </button>
                               </div>
                               <span className="text-[11px] text-slate-400 tabular-nums">
@@ -1073,6 +1206,8 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
                 {filteredUsers.map((user) => {
                   const chosenDays = selectedDurations[user.email] || 30;
                   const isActivating = activatingEmail === user.email;
+                  const isBlocking = blockingEmail === user.email;
+                  const cardBusy = isActivating || isBlocking;
                   return (
                     <div key={user.email} className="p-4 space-y-3">
                       <div className="flex items-start justify-between gap-2">
@@ -1117,10 +1252,11 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
                           <button
                             key={opt.days}
                             type="button"
+                            disabled={cardBusy}
                             onClick={() =>
                               setSelectedDurations((prev) => ({ ...prev, [user.email]: opt.days }))
                             }
-                            className={`min-h-[38px] px-2 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
+                            className={`min-h-[38px] px-2 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60 ${
                               chosenDays === opt.days
                                 ? "border-sky-600 bg-sky-50 text-sky-700"
                                 : "border-slate-200 bg-white text-slate-700"
@@ -1131,23 +1267,38 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
                         ))}
                       </div>
 
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-[11px] text-slate-500 tabular-nums">
+                      <div className="space-y-2">
+                        <p className="text-[11px] text-slate-500 tabular-nums">
                           {previewExpiryText(user, chosenDays)}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={isActivating}
-                          onClick={() => void handleActivateUser(user.email, chosenDays, user.name)}
-                          className="min-h-[40px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
-                        >
-                          {isActivating ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                          )}
-                          <span>{user.isPremiumActive ? "Perpanjang" : "Aktifkan"}</span>
-                        </button>
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={cardBusy}
+                            onClick={() => setBlockTargetUser(user)}
+                            className="min-h-[40px] px-3.5 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-60 text-rose-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                          >
+                            {isBlocking ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
+                            <span>Blokir / Hapus</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={cardBusy}
+                            onClick={() => void handleActivateUser(user.email, chosenDays, user.name)}
+                            className="flex-1 min-h-[40px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                          >
+                            {isActivating ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            )}
+                            <span>{user.isPremiumActive ? "Perpanjang" : "Aktifkan"}</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );

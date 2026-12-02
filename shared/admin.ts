@@ -1,4 +1,5 @@
 import {
+  clearVerifiedPaymentForEmail,
   constantTimeEqual,
   getLatestVerifiedPaymentForEmail,
   getMayarPlan,
@@ -39,14 +40,33 @@ const ADMIN_CREDENTIAL_SALT = "superlingo-admin-v1:";
 const DEFAULT_ADMIN_PASSWORD_HASH =
   "80bd8cf7cc1c8c7e40242f22108319a6251273252092dae1d98d90adcce2446e";
 const ADMIN_CREDENTIAL_RECORD_EMAIL = "__superlingo_admin_auth__@internal.local";
+const BLOCKED_TOMBSTONE_PREFIX = "__superlingo_blocked__:";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const fallbackAdminUsersMap = new Map<string, AdminManagedUser>();
 const fallbackAdminPasswordHashes = new Map<string, string>();
+const fallbackBlockedEmails = new Set<string>();
 
 function isReservedInternalEmail(email: string): boolean {
   const clean = email.trim().toLowerCase();
   return clean === ADMIN_CREDENTIAL_RECORD_EMAIL || clean.endsWith("@internal.local");
+}
+
+function toBlockedTombstoneEmail(email: string): string {
+  return `${BLOCKED_TOMBSTONE_PREFIX}${email.trim().toLowerCase()}@internal.local`;
+}
+
+function extractBlockedEmailFromTombstone(rawEmail: unknown): string | null {
+  if (typeof rawEmail !== "string") return null;
+  const clean = rawEmail.trim().toLowerCase();
+  if (
+    clean.startsWith(BLOCKED_TOMBSTONE_PREFIX) &&
+    clean.endsWith("@internal.local")
+  ) {
+    const inner = clean.slice(BLOCKED_TOMBSTONE_PREFIX.length, -"@internal.local".length).trim();
+    return inner || null;
+  }
+  return null;
 }
 
 function sanitizeSqlIdentifier(raw: string | undefined, fallback: string): string {
@@ -162,6 +182,21 @@ function normalizeSupabaseRow(
       : "Free / Trial");
 
   const lowerValues = statusCandidates.map((s) => s.toLowerCase());
+  if (
+    lowerValues.some(
+      (s) =>
+        s === "blocked" ||
+        s === "diblokir" ||
+        s === "deleted" ||
+        s === "banned" ||
+        s === "suspended"
+    )
+  ) {
+    fallbackBlockedEmails.add(email);
+    fallbackAdminUsersMap.delete(email);
+    return null;
+  }
+
   const rawExpiry =
     row.premium_until ??
     row.expires_at ??
@@ -1051,11 +1086,274 @@ async function writeSupabasePremiumWithFallback(params: {
   return { ok: false, error: lastError || "Gagal menulis status Premium ke Supabase." };
 }
 
+export type UserSyncIntent = "login" | "register" | "session" | "check";
+
+function isRowMarkedBlocked(row: Record<string, unknown>): boolean {
+  const candidates = [row.status, row.subscription_status, row.account_status]
+    .filter((v): v is string => typeof v === "string")
+    .map((v) => v.trim().toLowerCase());
+  return candidates.some(
+    (s) => s === "blocked" || s === "diblokir" || s === "deleted" || s === "banned"
+  );
+}
+
+export async function isUserBlockedInStore(
+  email: string,
+  env: AdminEnv
+): Promise<boolean> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || isReservedInternalEmail(cleanEmail)) return false;
+
+  const sb = getSupabaseConfig(env);
+  if (!sb.configured) {
+    return fallbackBlockedEmails.has(cleanEmail);
+  }
+
+  const tombstoneEmail = toBlockedTombstoneEmail(cleanEmail);
+  const headers: Record<string, string> = {
+    apikey: sb.serviceKey,
+    Authorization: `Bearer ${sb.serviceKey}`,
+    Accept: "application/json",
+  };
+
+  try {
+    const tombstoneUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=eq.${encodeURIComponent(
+      tombstoneEmail
+    )}&select=${sb.emailCol}&limit=1`;
+    const tombRes = await fetchWithTimeout(tombstoneUrl, { method: "GET", headers });
+    if (tombRes.ok) {
+      const tombRows = (await tombRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+      if (Array.isArray(tombRows) && tombRows.length > 0) {
+        fallbackBlockedEmails.add(cleanEmail);
+        return true;
+      }
+
+      const userUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
+        escapePostgrestIlikeExact(cleanEmail)
+      )}&limit=1`;
+      const userRes = await fetchWithTimeout(userUrl, { method: "GET", headers });
+      if (userRes.ok) {
+        const userRows = (await userRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+        if (Array.isArray(userRows) && userRows[0] && isRowMarkedBlocked(userRows[0])) {
+          fallbackBlockedEmails.add(cleanEmail);
+          return true;
+        }
+        fallbackBlockedEmails.delete(cleanEmail);
+        return false;
+      }
+
+      fallbackBlockedEmails.delete(cleanEmail);
+      return false;
+    }
+  } catch {
+    // fallback to memory set on transient network error
+  }
+
+  return fallbackBlockedEmails.has(cleanEmail);
+}
+
+async function clearUserBlockedInStore(cleanEmail: string, env: AdminEnv): Promise<void> {
+  fallbackBlockedEmails.delete(cleanEmail);
+  fallbackAdminUsersMap.delete(cleanEmail);
+  clearVerifiedPaymentForEmail(cleanEmail);
+
+  const sb = getSupabaseConfig(env);
+  if (!sb.configured) return;
+
+  const tombstoneEmail = toBlockedTombstoneEmail(cleanEmail);
+  const headers: Record<string, string> = {
+    apikey: sb.serviceKey,
+    Authorization: `Bearer ${sb.serviceKey}`,
+    Accept: "application/json",
+  };
+
+  await fetchWithTimeout(
+    `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=eq.${encodeURIComponent(tombstoneEmail)}`,
+    { method: "DELETE", headers }
+  ).catch(() => null);
+}
+
+export async function blockOrDeleteUserByAdmin(params: {
+  env: AdminEnv;
+  email: string;
+}): Promise<{
+  ok: boolean;
+  email: string;
+  storageMode: "supabase" | "memory";
+  error?: string;
+}> {
+  const cleanEmail = params.email.trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error("Format email pengguna tidak valid.");
+  }
+  if (isReservedInternalEmail(cleanEmail)) {
+    throw new Error("Email internal sistem tidak dapat diblokir atau dihapus.");
+  }
+
+  fallbackBlockedEmails.add(cleanEmail);
+  fallbackAdminUsersMap.delete(cleanEmail);
+  clearVerifiedPaymentForEmail(cleanEmail);
+
+  const sb = getSupabaseConfig(params.env);
+  if (!sb.configured) {
+    return {
+      ok: true,
+      email: cleanEmail,
+      storageMode: "memory",
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const tombstoneEmail = toBlockedTombstoneEmail(cleanEmail);
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: sb.serviceKey,
+    Authorization: `Bearer ${sb.serviceKey}`,
+    Accept: "application/json",
+    Prefer: "return=representation",
+  };
+
+  let rowRemovedOrNeutralized = false;
+  let lastError = "";
+
+  try {
+    const deleteUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
+      escapePostgrestIlikeExact(cleanEmail)
+    )}`;
+    const deleteRes = await fetchWithTimeout(deleteUrl, { method: "DELETE", headers });
+    if (deleteRes.ok) {
+      rowRemovedOrNeutralized = true;
+    } else {
+      const neutralVariants: Array<Record<string, unknown>> = [
+        {
+          status: "blocked",
+          subscription_status: "blocked",
+          is_premium: false,
+          plan_id: null,
+          plan_name: "Diblokir",
+          activated_at: null,
+          expires_at: null,
+          premium_until: null,
+          updated_at: nowIso,
+        },
+        {
+          status: "free",
+          is_premium: false,
+          expires_at: null,
+          updated_at: nowIso,
+        },
+        {
+          is_premium: false,
+          updated_at: nowIso,
+        },
+      ];
+      for (const variant of neutralVariants) {
+        const patchRes = await resilientSupabaseWrite({
+          url: deleteUrl,
+          method: "PATCH",
+          headers,
+          body: variant,
+        });
+        if (patchRes.ok) {
+          rowRemovedOrNeutralized = true;
+          break;
+        }
+      }
+      if (!rowRemovedOrNeutralized) {
+        lastError = await deleteRes.text().catch(() => `HTTP ${deleteRes.status}`);
+      }
+    }
+
+    const tombstoneVariants: Array<Record<string, unknown>> = [
+      {
+        [sb.emailCol]: tombstoneEmail,
+        name: cleanEmail,
+        status: "system_internal",
+        subscription_status: "system_internal",
+        is_premium: false,
+        plan_name: "blocked",
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        [sb.emailCol]: tombstoneEmail,
+        name: cleanEmail,
+        status: "free",
+        is_premium: false,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        [sb.emailCol]: tombstoneEmail,
+        name: cleanEmail,
+      },
+    ];
+
+    let tombstoneSaved = false;
+    for (const variant of tombstoneVariants) {
+      let upsertRes = await resilientSupabaseWrite({
+        url: `${sb.baseUrl}/rest/v1/${sb.tableName}?on_conflict=${sb.emailCol}`,
+        method: "POST",
+        headers: {
+          ...headers,
+          Prefer: "resolution=merge-duplicates,return=representation",
+        },
+        body: variant,
+        requiredKeys: [sb.emailCol],
+      });
+
+      if (!upsertRes.ok && upsertRes.status === 400) {
+        const errText = await upsertRes.clone().text().catch(() => "");
+        if (errText.includes("42P10") || errText.toLowerCase().includes("no unique")) {
+          upsertRes = await resilientSupabaseWrite({
+            url: `${sb.baseUrl}/rest/v1/${sb.tableName}`,
+            method: "POST",
+            headers,
+            body: variant,
+            requiredKeys: [sb.emailCol],
+          });
+        }
+      }
+
+      if (upsertRes.ok) {
+        tombstoneSaved = true;
+        break;
+      }
+      lastError = await upsertRes.text().catch(() => `HTTP ${upsertRes.status}`);
+    }
+
+    if (tombstoneSaved) {
+      return {
+        ok: true,
+        email: cleanEmail,
+        storageMode: "supabase",
+      };
+    }
+
+    return {
+      ok: true,
+      email: cleanEmail,
+      storageMode: "memory",
+      error: lastError
+        ? `Status blokir aktif di sesi server, namun penyimpanan tombstone Supabase gagal: ${lastError.slice(0, 140)}`
+        : "Status blokir aktif di sesi server, namun Supabase gagal menulis catatan blokir.",
+    };
+  } catch (err) {
+    return {
+      ok: true,
+      email: cleanEmail,
+      storageMode: "memory",
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export async function syncRegisteredUserAccount(params: {
   env: AdminEnv;
   email: string;
   name?: string;
   uid?: string;
+  intent?: UserSyncIntent;
   firestoreAuth?: {
     projectId: string;
     databaseId?: string;
@@ -1063,19 +1361,176 @@ export async function syncRegisteredUserAccount(params: {
   };
 }): Promise<{
   ok: boolean;
-  action: "existing" | "created";
+  blocked?: boolean;
+  error?: string;
+  action: "existing" | "created" | "re_registered" | "blocked";
   storageMode: "supabase" | "memory";
-  user: AdminManagedUser;
+  user?: AdminManagedUser;
 }> {
   const cleanEmail = params.email.trim().toLowerCase();
   if (isReservedInternalEmail(cleanEmail)) {
     throw new Error("Email internal sistem tidak dapat disinkronkan.");
   }
+  const intent: UserSyncIntent = params.intent || "session";
+  const currentlyBlocked = await isUserBlockedInStore(cleanEmail, params.env);
+
+  if (currentlyBlocked && intent !== "register") {
+    fallbackAdminUsersMap.delete(cleanEmail);
+    clearVerifiedPaymentForEmail(cleanEmail);
+    return {
+      ok: false,
+      blocked: true,
+      action: "blocked",
+      storageMode: getSupabaseConfig(params.env).configured ? "supabase" : "memory",
+      error:
+        "Akun Anda telah diblokir atau dihapus oleh Admin. Anda tidak dapat masuk dan harus mendaftar ulang melalui tab Daftar Akun untuk status Free Trial baru.",
+    };
+  }
+
   const emailPrefix = cleanEmail.split("@")[0] || "Pengguna Superlingo";
   const providedName = (params.name || "").trim().slice(0, 100);
   const cleanName = providedName.length >= 2 ? providedName : emailPrefix.slice(0, 100);
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
+
+  if (currentlyBlocked && intent === "register") {
+    await clearUserBlockedInStore(cleanEmail, params.env);
+
+    const freshFreeUser: AdminManagedUser = {
+      id: params.uid || `usr-${cleanEmail}`,
+      email: cleanEmail,
+      name: cleanName,
+      status: "Free / Trial",
+      rawStatus: "Free / Trial",
+      isPremiumActive: false,
+      planLabel: "Free / Trial",
+      activatedAt: null,
+      expiresAt: null,
+      expiresAtMs: null,
+      remainingDays: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    fallbackAdminUsersMap.set(cleanEmail, freshFreeUser);
+
+    const sbReset = getSupabaseConfig(params.env);
+    if (!sbReset.configured) {
+      return {
+        ok: true,
+        blocked: false,
+        action: "re_registered",
+        storageMode: "memory",
+        user: freshFreeUser,
+      };
+    }
+
+    const resetHeaders: Record<string, string> = {
+      "Content-Type": "application/json",
+      apikey: sbReset.serviceKey,
+      Authorization: `Bearer ${sbReset.serviceKey}`,
+      Accept: "application/json",
+      Prefer: "return=representation",
+    };
+
+    try {
+      await fetchWithTimeout(
+        `${sbReset.baseUrl}/rest/v1/${sbReset.tableName}?${sbReset.emailCol}=ilike.${encodeURIComponent(
+          escapePostgrestIlikeExact(cleanEmail)
+        )}`,
+        { method: "DELETE", headers: resetHeaders }
+      ).catch(() => null);
+
+      const reInsertVariants: Array<Record<string, unknown>> = [
+        {
+          [sbReset.emailCol]: cleanEmail,
+          name: cleanName,
+          status: "Free / Trial",
+          subscription_status: "free_trial",
+          is_premium: false,
+          plan_id: null,
+          plan_name: "Free / Trial",
+          activated_at: null,
+          expires_at: null,
+          premium_until: null,
+          created_at: nowIso,
+          updated_at: nowIso,
+        },
+        {
+          [sbReset.emailCol]: cleanEmail,
+          name: cleanName,
+          status: "free_trial",
+          subscription_status: "free",
+          is_premium: false,
+          created_at: nowIso,
+          updated_at: nowIso,
+        },
+        {
+          [sbReset.emailCol]: cleanEmail,
+          name: cleanName,
+          status: "free",
+          is_premium: false,
+          created_at: nowIso,
+          updated_at: nowIso,
+        },
+        {
+          [sbReset.emailCol]: cleanEmail,
+          name: cleanName,
+        },
+      ];
+
+      for (const variant of reInsertVariants) {
+        let upsertRes = await resilientSupabaseWrite({
+          url: `${sbReset.baseUrl}/rest/v1/${sbReset.tableName}?on_conflict=${sbReset.emailCol}`,
+          method: "POST",
+          headers: {
+            ...resetHeaders,
+            Prefer: "resolution=merge-duplicates,return=representation",
+          },
+          body: variant,
+          requiredKeys: [sbReset.emailCol],
+        });
+        if (!upsertRes.ok && upsertRes.status === 400) {
+          const errText = await upsertRes.clone().text().catch(() => "");
+          if (errText.includes("42P10") || errText.toLowerCase().includes("no unique")) {
+            upsertRes = await resilientSupabaseWrite({
+              url: `${sbReset.baseUrl}/rest/v1/${sbReset.tableName}`,
+              method: "POST",
+              headers: resetHeaders,
+              body: variant,
+              requiredKeys: [sbReset.emailCol],
+            });
+          }
+        }
+        if (upsertRes.ok) {
+          const createdRows = (await upsertRes.json().catch(() => [])) as Array<
+            Record<string, unknown>
+          >;
+          const normalized =
+            Array.isArray(createdRows) && createdRows[0]
+              ? normalizeSupabaseRow(createdRows[0], sbReset.emailCol, nowMs) || freshFreeUser
+              : freshFreeUser;
+          fallbackAdminUsersMap.set(cleanEmail, normalized);
+          return {
+            ok: true,
+            blocked: false,
+            action: "re_registered",
+            storageMode: "supabase",
+            user: normalized,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn("[AdminSync] Supabase re-registration reset warning:", err);
+    }
+
+    return {
+      ok: true,
+      blocked: false,
+      action: "re_registered",
+      storageMode: "memory",
+      user: freshFreeUser,
+    };
+  }
 
   const [firestorePremium, memoryPayment] = await Promise.all([
     params.firestoreAuth && params.uid
@@ -1389,6 +1844,45 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
   let supabaseError: string | undefined;
   let fetchedSuccess = false;
 
+  const tombstoneSet = new Set<string>(fallbackBlockedEmails);
+  if (sb.configured) {
+    try {
+      const tombRes = await fetchWithTimeout(
+        `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=like.${encodeURIComponent(
+          `${BLOCKED_TOMBSTONE_PREFIX}*`
+        )}&select=${sb.emailCol}&limit=500`,
+        { method: "GET", headers }
+      );
+      if (tombRes.ok) {
+        const tombRows = (await tombRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+        if (Array.isArray(tombRows)) {
+          const dbTombstones = new Set<string>();
+          for (const row of tombRows) {
+            const blockedEmail = extractBlockedEmailFromTombstone(row[sb.emailCol] ?? row.email);
+            if (blockedEmail) {
+              dbTombstones.add(blockedEmail);
+              tombstoneSet.add(blockedEmail);
+              fallbackBlockedEmails.add(blockedEmail);
+            }
+          }
+          for (const cachedEmail of Array.from(fallbackBlockedEmails)) {
+            if (!dbTombstones.has(cachedEmail)) {
+              fallbackBlockedEmails.delete(cachedEmail);
+              tombstoneSet.delete(cachedEmail);
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore tombstone query error and use local cache
+    }
+  }
+
+  for (const blockedEmail of tombstoneSet) {
+    byEmail.delete(blockedEmail);
+    fallbackAdminUsersMap.delete(blockedEmail);
+  }
+
   for (const candidateUrl of queryCandidates) {
     try {
       const res = await fetchWithTimeout(candidateUrl, { method: "GET", headers });
@@ -1400,8 +1894,21 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
       const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
       if (Array.isArray(rows)) {
         for (const row of rows) {
+          const maybeTombstone = extractBlockedEmailFromTombstone(row[sb.emailCol] ?? row.email);
+          if (maybeTombstone) {
+            tombstoneSet.add(maybeTombstone);
+            byEmail.delete(maybeTombstone);
+            fallbackAdminUsersMap.delete(maybeTombstone);
+            continue;
+          }
           const normalized = normalizeSupabaseRow(row, sb.emailCol, nowMs);
-          if (!normalized) continue;
+          if (!normalized || tombstoneSet.has(normalized.email)) {
+            if (normalized?.email) {
+              byEmail.delete(normalized.email);
+              fallbackAdminUsersMap.delete(normalized.email);
+            }
+            continue;
+          }
 
           const existingMem = byEmail.get(normalized.email);
           const memUpdatedMs = existingMem ? Date.parse(existingMem.updatedAt || "") || 0 : 0;
@@ -1449,6 +1956,11 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
     }
   }
 
+  for (const blockedEmail of tombstoneSet) {
+    byEmail.delete(blockedEmail);
+    fallbackAdminUsersMap.delete(blockedEmail);
+  }
+
   const users = Array.from(byEmail.values()).sort((a, b) => {
     const ta = Math.max(Date.parse(a.updatedAt || "") || 0, Date.parse(a.createdAt || "") || 0);
     const tb = Math.max(Date.parse(b.updatedAt || "") || 0, Date.parse(b.createdAt || "") || 0);
@@ -1478,6 +1990,11 @@ export async function activateUserPremiumByAdmin(params: {
   const cleanEmail = params.email.trim().toLowerCase();
   if (isReservedInternalEmail(cleanEmail)) {
     throw new Error("Email internal sistem tidak dapat diaktifkan.");
+  }
+  if (await isUserBlockedInStore(cleanEmail, params.env)) {
+    throw new Error(
+      "Pengguna ini telah diblokir/dihapus. Minta pengguna untuk mendaftar ulang terlebih dahulu."
+    );
   }
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();

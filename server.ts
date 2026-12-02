@@ -21,6 +21,7 @@ import {
 } from "./shared/mayar.ts";
 import {
   activateUserPremiumByAdmin,
+  blockOrDeleteUserByAdmin,
   changeAdminPassword,
   isValidAdminDuration,
   issueAdminSessionToken,
@@ -1411,18 +1412,37 @@ Include:
           : typeof decoded.name === "string"
             ? decoded.name
             : undefined;
+      const rawIntent =
+        typeof req.body?.intent === "string" ? req.body.intent.trim().toLowerCase() : "";
+      const intent =
+        rawIntent === "login" || rawIntent === "register" || rawIntent === "check"
+          ? rawIntent
+          : "session";
 
       const synced = await syncRegisteredUserAccount({
         env: getServerAdminEnv(),
         email: decoded.email,
         name: rawFullName,
         uid: decoded.uid,
+        intent,
         firestoreAuth: {
           projectId: firebaseConfig.projectId,
           databaseId: firebaseConfig.firestoreDatabaseId,
           idToken,
         },
       });
+
+      if (synced.blocked || !synced.ok) {
+        res.status(403).json({
+          ok: false,
+          blocked: true,
+          action: "blocked",
+          error:
+            synced.error ||
+            "Akun Anda telah diblokir atau dihapus oleh Admin. Silakan daftar ulang di tab Daftar Akun untuk status Free Trial baru.",
+        });
+        return;
+      }
 
       res.json({
         ok: true,
@@ -1628,6 +1648,55 @@ Include:
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : "Gagal mengaktifkan paket premium.",
+      });
+    }
+  });
+
+  app.post("/api/admin/block-user", async (req, res) => {
+    const authHeader =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const token = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const env = getServerAdminEnv();
+    const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+    if (!adminSession) {
+      res.status(401).json({
+        ok: false,
+        error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang.",
+      });
+      return;
+    }
+
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ ok: false, error: "Format email pengguna tidak valid." });
+      return;
+    }
+
+    try {
+      const blocked = await blockOrDeleteUserByAdmin({ env, email });
+
+      // Best-effort Firebase Auth deletion/revocation when server IAM allows it
+      try {
+        const fbUser = await firebaseAdminAuth.getUserByEmail(email);
+        await firebaseAdminAuth.revokeRefreshTokens(fbUser.uid).catch(() => null);
+        await firebaseAdminAuth.deleteUser(fbUser.uid);
+      } catch {
+        // Non-fatal: Cloudflare Workers and Starter Tier Firebase rely on backend block tombstone + client guard
+      }
+
+      res.json({
+        ok: true,
+        email: blocked.email,
+        storageMode: blocked.storageMode,
+        warning: blocked.error,
+        message: `Pengguna ${blocked.email} berhasil diblokir dan dihapus. Akun tersebut tidak dapat masuk dan harus mendaftar ulang dengan status Free Trial baru.`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal memblokir atau menghapus pengguna.",
       });
     }
   });
