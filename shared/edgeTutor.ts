@@ -1,5 +1,10 @@
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
-import { buildCorsHeaders } from "./edgeAuthEmail";
+import { buildCorsHeaders } from "./edgeAuthEmail.ts";
+import {
+  advanceLocalRoleplay,
+  getLocalRoleplayIdeas,
+  startLocalRoleplay,
+} from "./roleplay/index.ts";
 
 export interface SecretsStoreBinding {
   get?: () => Promise<string>;
@@ -259,28 +264,6 @@ async function generateContentWithRetry(
   throw lastError;
 }
 
-function buildTutorSystemInstruction(
-  languageName: string,
-  nativeName: string,
-  level: string,
-  scenarioTitle: string,
-  scenarioContext: string
-): string {
-  const levelGuide =
-    level === "beginner"
-      ? "Beginner learner: simple everyday words & short sentences."
-      : level === "intermediate"
-        ? "Intermediate learner: natural everyday phrasing & idioms."
-        : "Advanced learner: fully natural native cadence & nuance.";
-
-  return [
-    `Warm native ${languageName} (${nativeName}) friend coaching an Indonesian learner in Superlingo.`,
-    `Scenario: "${scenarioTitle}" (${scenarioContext}). ${levelGuide}`,
-    `Rules: Sound natural (never stiff/textbook). Reply in 1-2 short sentences in ${languageName} ending with a friendly follow-up question. Give natural Indonesian hint (translationId).`,
-    "Mistake check: If learner phrasing is wrong/unnatural, set hasMistake=true, explain warmly in Indonesian (mistakeExplanation), give natural native phrasing (nativeSuggestion). Otherwise hasMistake=false. Award 15-25 XP.",
-  ].join("\n");
-}
-
 function jsonResponse(
   status: number,
   body: Record<string, unknown>,
@@ -330,87 +313,49 @@ function handlePreflightOrMethod(
 export async function handleTutorScenarioStart(
   context: EdgeTutorContext
 ): Promise<Response> {
-  const { request, env } = context;
+  const { request } = context;
   const rejected = handlePreflightOrMethod(request, ["POST"]);
   if (rejected) return rejected;
 
   try {
     const body = await parseJsonBody(request);
     const {
+      languageCode,
       languageName,
-      nativeName,
-      level,
       scenarioTitle,
       scenarioContext,
       includeSuggestions,
     } = body;
 
-    if (!languageName || !scenarioTitle) {
+    if (!languageName && !languageCode) {
       return jsonResponse(
         400,
-        { error: "languageName and scenarioTitle are required." },
+        { error: "languageName or languageCode is required." },
         request
       );
     }
 
-    const withSuggestions = includeSuggestions !== false;
-    const ai = await getAiClient(env);
-    const systemInstruction = buildTutorSystemInstruction(
-      String(languageName),
-      String(nativeName || languageName),
-      String(level || "beginner"),
-      String(scenarioTitle),
-      String(scenarioContext || "Casual everyday conversation")
-    );
-
-    const properties: Record<string, unknown> = {
-      reply: {
-        type: Type.STRING,
-        description: `Short natural opening greeting + question in ${String(languageName)}.`,
-      },
-      translationId: {
-        type: Type.STRING,
-        description: "Natural Indonesian translation.",
-      },
-      tutorName: {
-        type: Type.STRING,
-        description: `Local first name for ${String(languageName)}.`,
-      },
-    };
-    if (withSuggestions) {
-      properties.suggestions = {
-        type: Type.ARRAY,
-        items: {
-          type: Type.OBJECT,
-          properties: {
-            target: { type: Type.STRING },
-            indonesian: { type: Type.STRING },
-          },
-        },
-        description: "3 short sample learner replies.",
-      };
-    }
-
-    const response = await generateContentWithRetry(ai, {
-      timeoutMs: 12_000,
-      contents: withSuggestions
-        ? `Start "${String(scenarioTitle)}" in ${String(languageName)} with a warm opening question and 3 short learner reply ideas.`
-        : `Start "${String(scenarioTitle)}" in ${String(languageName)} with a warm opening greeting and question.`,
-      config: {
-        systemInstruction,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties,
-        },
-      },
+    const result = startLocalRoleplay({
+      languageCode: typeof languageCode === "string" ? languageCode : undefined,
+      languageName: typeof languageName === "string" ? languageName : undefined,
+      scenarioTitle: typeof scenarioTitle === "string" ? scenarioTitle : undefined,
+      scenarioContext:
+        typeof scenarioContext === "string" ? scenarioContext : undefined,
     });
 
-    const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<
-      string,
-      unknown
-    >;
-    return jsonResponse(200, parsed, request);
+    const withSuggestions = includeSuggestions !== false;
+    return jsonResponse(
+      200,
+      {
+        tutorName: result.tutorName,
+        reply: result.reply,
+        translationId: result.translationId,
+        stepIndex: result.stepIndex,
+        isComplete: result.isComplete,
+        ...(withSuggestions ? { suggestions: result.suggestions } : {}),
+      },
+      request
+    );
   } catch (error) {
     const { status, message } = parseFriendlyApiError(error);
     return jsonResponse(status, { error: message }, request);
@@ -420,24 +365,26 @@ export async function handleTutorScenarioStart(
 export async function handleTutorChat(
   context: EdgeTutorContext
 ): Promise<Response> {
-  const { request, env } = context;
+  const { request } = context;
   const rejected = handlePreflightOrMethod(request, ["POST"]);
   if (rejected) return rejected;
 
   try {
     const body = await parseJsonBody(request);
     const {
+      languageCode,
       languageName,
-      nativeName,
       level,
       scenarioTitle,
       scenarioContext,
       history,
       userMessage,
+      stepIndex,
+      selectedOptionIndex,
       includeSuggestions,
     } = body;
 
-    if (!languageName || !userMessage) {
+    if ((!languageName && !languageCode) || !userMessage) {
       return jsonResponse(
         400,
         { error: "languageName and userMessage are required." },
@@ -445,92 +392,39 @@ export async function handleTutorChat(
       );
     }
 
-    const withSuggestions = includeSuggestions !== false;
-    const ai = await getAiClient(env);
-    const systemInstruction = buildTutorSystemInstruction(
-      String(languageName),
-      String(nativeName || languageName),
-      String(level || "beginner"),
-      String(scenarioTitle || "Everyday Chat"),
-      String(scenarioContext || "Friendly daily conversation")
-    );
-
-    const formattedHistory = Array.isArray(history)
-      ? history
-          .slice(-6)
-          .map((m: { role?: string; text?: string }) =>
-            `${m?.role === "user" ? "Learner" : "Tutor"}: ${String(m?.text ?? "").slice(0, 220)}`
-          )
-          .join("\n")
-      : "";
-
-    const prompt = [
-      formattedHistory ? `Recent:\n${formattedHistory}` : "",
-      `Learner: "${String(userMessage).slice(0, 400)}"`,
-      `Reply naturally in ${String(languageName)} with a follow-up question, Indonesian translationId, and gentle Indonesian mistake feedback if needed.`,
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    const properties: Record<string, unknown> = {
-      reply: {
-        type: Type.STRING,
-        description: `Short natural native reply in ${String(languageName)} ending with a question.`,
-      },
-      translationId: {
-        type: Type.STRING,
-        description: "Natural Indonesian translation of reply.",
-      },
-      hasMistake: {
-        type: Type.BOOLEAN,
-        description: "True if grammar/vocabulary/phrasing needs gentle correction.",
-      },
-      mistakeExplanation: {
-        type: Type.STRING,
-        description: "Warm Indonesian explanation if hasMistake is true, else empty string.",
-      },
-      nativeSuggestion: {
-        type: Type.STRING,
-        description: `Natural ${String(languageName)} phrasing if hasMistake is true, else empty string.`,
-      },
-      xpEarned: {
-        type: Type.INTEGER,
-        description: "XP earned (15-25).",
-      },
-    };
-
-    if (withSuggestions) {
-      properties.suggestions = {
-        type: Type.ARRAY,
-        items: {
-          type: Type.OBJECT,
-          properties: {
-            target: { type: Type.STRING },
-            indonesian: { type: Type.STRING },
-          },
-        },
-        description: "2-3 natural short follow-up reply ideas.",
-      };
-    }
-
-    const response = await generateContentWithRetry(ai, {
-      timeoutMs: 12_000,
-      contents: prompt,
-      config: {
-        systemInstruction,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties,
-        },
-      },
+    const result = advanceLocalRoleplay({
+      languageCode: typeof languageCode === "string" ? languageCode : undefined,
+      languageName: typeof languageName === "string" ? languageName : undefined,
+      level: typeof level === "string" ? level : undefined,
+      scenarioTitle: typeof scenarioTitle === "string" ? scenarioTitle : undefined,
+      scenarioContext:
+        typeof scenarioContext === "string" ? scenarioContext : undefined,
+      userMessage: String(userMessage),
+      stepIndex: typeof stepIndex === "number" ? stepIndex : undefined,
+      selectedOptionIndex:
+        typeof selectedOptionIndex === "number" ? selectedOptionIndex : undefined,
+      history: Array.isArray(history)
+        ? (history as Array<{ role?: string; text?: string }>)
+        : undefined,
     });
 
-    const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<
-      string,
-      unknown
-    >;
-    return jsonResponse(200, parsed, request);
+    const withSuggestions = includeSuggestions !== false;
+    return jsonResponse(
+      200,
+      {
+        tutorName: result.tutorName,
+        reply: result.reply,
+        translationId: result.translationId,
+        hasMistake: result.hasMistake,
+        mistakeExplanation: result.mistakeExplanation,
+        nativeSuggestion: result.nativeSuggestion,
+        xpEarned: result.xpEarned,
+        stepIndex: result.stepIndex,
+        isComplete: result.isComplete,
+        ...(withSuggestions ? { suggestions: result.suggestions } : {}),
+      },
+      request
+    );
   } catch (error) {
     const { status, message } = parseFriendlyApiError(error);
     return jsonResponse(status, { error: message }, request);
@@ -540,80 +434,42 @@ export async function handleTutorChat(
 export async function handleTutorIdeas(
   context: EdgeTutorContext
 ): Promise<Response> {
-  const { request, env } = context;
+  const { request } = context;
   const rejected = handlePreflightOrMethod(request, ["POST"]);
   if (rejected) return rejected;
 
   try {
     const body = await parseJsonBody(request);
     const {
+      languageCode,
       languageName,
-      level,
       scenarioTitle,
-      lastTutorMessage,
+      scenarioContext,
+      stepIndex,
       history,
     } = body;
 
-    if (!languageName || !lastTutorMessage) {
+    if (!languageName && !languageCode) {
       return jsonResponse(
         400,
-        { error: "languageName and lastTutorMessage are required." },
+        { error: "languageName or languageCode is required." },
         request
       );
     }
 
-    const ai = await getAiClient(env);
-    const recentHistory = Array.isArray(history)
-      ? history
-          .slice(-4)
-          .map((m: { role?: string; text?: string }) =>
-            `${m?.role === "user" ? "Learner" : "Tutor"}: ${String(m?.text ?? "").slice(0, 160)}`
-          )
-          .join("\n")
-      : "";
-
-    const response = await generateContentWithRetry(ai, {
-      timeoutMs: 9_000,
-      contents: [
-        recentHistory ? `Context:\n${recentHistory}` : "",
-        `Tutor just said (${String(languageName)}, ${String(level || "beginner")}, scenario "${String(scenarioTitle || "Chat")}"): "${String(lastTutorMessage).slice(0, 260)}"`,
-        `Generate 3 short, natural reply ideas in ${String(languageName)} with concise Indonesian meanings.`,
-      ]
-        .filter(Boolean)
-        .join("\n"),
-      config: {
-        systemInstruction: `Provide 3 short, natural everyday learner reply ideas in ${String(languageName)} with concise Indonesian translations.`,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          required: ["suggestions"],
-          properties: {
-            suggestions: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                required: ["target", "indonesian"],
-                properties: {
-                  target: { type: Type.STRING },
-                  indonesian: { type: Type.STRING },
-                },
-              },
-            },
-          },
-        },
-      },
+    const result = getLocalRoleplayIdeas({
+      languageCode: typeof languageCode === "string" ? languageCode : undefined,
+      languageName: typeof languageName === "string" ? languageName : undefined,
+      scenarioTitle: typeof scenarioTitle === "string" ? scenarioTitle : undefined,
+      scenarioContext:
+        typeof scenarioContext === "string" ? scenarioContext : undefined,
+      stepIndex: typeof stepIndex === "number" ? stepIndex : undefined,
+      history: Array.isArray(history)
+        ? (history as Array<{ role?: string; text?: string }>)
+        : undefined,
     });
 
-    const parsed = JSON.parse((response.text ?? "{}").trim()) as {
-      suggestions?: unknown;
-    };
-    return jsonResponse(
-      200,
-      {
-        suggestions: Array.isArray(parsed.suggestions) ? parsed.suggestions : [],
-      },
-      request
-    );
+    return jsonResponse(200, { suggestions: result.suggestions }, request);
   } catch (error) {
     const { status, message } = parseFriendlyApiError(error);
     return jsonResponse(status, { error: message }, request);
