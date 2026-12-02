@@ -36,6 +36,7 @@ import { PaymentConfirmationPage } from "./components/PaymentConfirmationPage";
 import { PaymentSuccessPage } from "./components/PaymentSuccessPage";
 import { PersonalDashboard } from "./components/PersonalDashboard";
 import { PWAInstallButton } from "./components/PWAInstallButton";
+import { HeaderInstallPopup } from "./components/HeaderInstallPopup";
 import { SectionQuizModal } from "./components/SectionQuizModal";
 import { StreakAndLeaderboard } from "./components/StreakAndLeaderboard";
 import { StudyReminderBanner } from "./components/StudyReminderBanner";
@@ -1362,8 +1363,8 @@ export default function App() {
     <ErrorBoundary>
       <div className="min-h-screen bg-[#F8FBFF] text-slate-900 pb-20 lg:pb-6 flex flex-col">
         {/* Top Status Bar */}
-        <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200">
-          <div className="max-w-7xl mx-auto h-full px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-4">
+        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
+          <div className="max-w-7xl mx-auto h-14 sm:h-16 px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-4">
             <div className="flex items-center shrink-0">
               <button
                 type="button"
@@ -1479,6 +1480,7 @@ export default function App() {
               <PWAInstallButton variant="header" />
             </div>
           </div>
+          <HeaderInstallPopup />
         </header>
 
         {/* Main 3-Column Desktop / Responsive Layout */}
