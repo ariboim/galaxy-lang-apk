@@ -1,0 +1,1100 @@
+import { GoogleGenAI, Type } from "@google/genai";
+import { buildCorsHeaders } from "./edgeAuthEmail";
+
+export interface EdgeTutorEnv {
+  GEMINI_API_KEY?: string;
+  GOOGLE_API_KEY?: string;
+}
+
+export interface EdgeTutorContext {
+  request: Request;
+  env: EdgeTutorEnv;
+}
+
+const PRIMARY_MODEL = "gemini-4-hydrogen";
+const FALLBACK_MODEL = "gemini-3.1-flash-lite";
+const TTS_MODEL = "gemini-3.8-flash-lite-tts";
+
+const ttsAudioCache = new Map<string, Uint8Array>();
+const ttsInFlight = new Map<string, Promise<Uint8Array>>();
+
+function resolveGeminiApiKey(env: EdgeTutorEnv): string {
+  const fromEnv = (env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
+  if (fromEnv) return fromEnv;
+  if (typeof process !== "undefined" && process.env) {
+    return (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+  }
+  return "";
+}
+
+function getAiClient(env: EdgeTutorEnv, apiVersion?: string): GoogleGenAI {
+  const apiKey = resolveGeminiApiKey(env);
+  if (!apiKey) {
+    throw new Error(
+      "GEMINI_API_KEY is not configured on the Cloudflare Worker server."
+    );
+  }
+  return new GoogleGenAI({
+    apiKey,
+    ...(apiVersion ? { apiVersion } : {}),
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build",
+      },
+    },
+  });
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTransientOverload(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  return (
+    msg.includes("503") ||
+    msg.includes("UNAVAILABLE") ||
+    msg.includes("high demand") ||
+    msg.includes("429") ||
+    msg.includes("RESOURCE_EXHAUSTED") ||
+    msg.includes("504") ||
+    msg.includes("DEADLINE_EXCEEDED")
+  );
+}
+
+function parseFriendlyApiError(error: unknown): { status: number; message: string } {
+  const raw = error instanceof Error ? error.message : "Failed to reach AI tutor.";
+  if (isTransientOverload(error)) {
+    return {
+      status: 503,
+      message:
+        "AI tutor servers are momentarily busy due to high demand. Please tap Retry in a second.",
+    };
+  }
+  try {
+    const startIdx = raw.indexOf("{");
+    if (startIdx !== -1) {
+      const parsed = JSON.parse(raw.slice(startIdx)) as {
+        error?: { code?: number; message?: string };
+      };
+      if (parsed?.error?.message) {
+        return {
+          status:
+            parsed.error.code && parsed.error.code >= 400 ? parsed.error.code : 500,
+          message: parsed.error.message,
+        };
+      }
+    }
+  } catch {
+    // ignore JSON parse failure and fall back to raw message
+  }
+  return { status: 500, message: raw };
+}
+
+async function generateContentWithRetry(
+  ai: GoogleGenAI,
+  params: {
+    contents: string;
+    config: Record<string, unknown>;
+  }
+) {
+  const attempts: { model: string; delayMs: number }[] = [
+    { model: PRIMARY_MODEL, delayMs: 0 },
+    { model: PRIMARY_MODEL, delayMs: 700 },
+    { model: FALLBACK_MODEL, delayMs: 400 },
+    { model: FALLBACK_MODEL, delayMs: 1200 },
+  ];
+
+  let lastError: unknown;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await sleep(attempt.delayMs);
+    }
+    try {
+      return await ai.models.generateContent({
+        model: attempt.model,
+        contents: params.contents,
+        config: params.config,
+      });
+    } catch (err) {
+      lastError = err;
+      if (!isTransientOverload(err)) {
+        throw err;
+      }
+    }
+  }
+  throw lastError;
+}
+
+function buildTutorSystemInstruction(
+  languageName: string,
+  nativeName: string,
+  level: string,
+  scenarioTitle: string,
+  scenarioContext: string
+): string {
+  const levelGuide =
+    level === "beginner"
+      ? "The learner is a beginner. Keep your vocabulary approachable, warm, and clear, using short everyday sentences and common natural expressions."
+      : level === "intermediate"
+        ? "The learner is intermediate. Use natural everyday idioms, contractions, and smooth conversational phrasing like chatting with a friend."
+        : "The learner is advanced. Speak completely naturally with local nuances, colloquialisms, contractions, and realistic native cadence.";
+
+  return [
+    `You are a warm, real human native speaker of ${languageName} (${nativeName}) helping an Indonesian learner practice speaking naturally inside the Superlingo app.`,
+    `Current roleplay scenario: "${scenarioTitle}" — ${scenarioContext}.`,
+    levelGuide,
+    "STRICT PERSONA RULES:",
+    `1. NEVER sound robotic, stiff, or textbook-formal. Speak like a genuine native friend of ${languageName} using everyday phrasing, contractions, and conversational rhythm.`,
+    "2. Keep your conversational reply concise (1-3 short natural sentences) so it feels snappy and great for voice/chat practice.",
+    `3. ALWAYS end your reply with a natural, engaging follow-up question in ${languageName} to keep the conversation flowing.`,
+    "4. Provide a natural, accurate Indonesian translation hint (translationId) for your reply so the learner can toggle it if they need help.",
+    "5. Evaluate the learner's latest message carefully: if they made a grammar error, awkward textbook phrasing, or unnatural wording, set hasMistake to true. In mistakeExplanation, gently explain IN INDONESIAN why it sounds unnatural and show how a real native speaker actually says it in daily life (nativeSuggestion), and warmly invite them to try replying again or build on it. Never shame them.",
+    "6. If their message is natural and understandable (even with tiny typos), set hasMistake to false, praise or react naturally in your reply, and award 15-25 XP.",
+  ].join("\n");
+}
+
+function jsonResponse(
+  status: number,
+  body: Record<string, unknown>,
+  request: Request
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...buildCorsHeaders(request),
+    },
+  });
+}
+
+async function parseJsonBody(request: Request): Promise<Record<string, unknown>> {
+  const raw = await request.text();
+  if (!raw.trim()) return {};
+  const parsed = JSON.parse(raw);
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    return parsed as Record<string, unknown>;
+  }
+  return {};
+}
+
+function handlePreflightOrMethod(
+  request: Request,
+  allowedMethods: string[]
+): Response | null {
+  const method = request.method.toUpperCase();
+  if (method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: buildCorsHeaders(request) });
+  }
+  if (!allowedMethods.includes(method)) {
+    return jsonResponse(
+      405,
+      {
+        ok: false,
+        error: `Method ${method} tidak diizinkan. Gunakan ${allowedMethods.join(" atau ")}.`,
+      },
+      request
+    );
+  }
+  return null;
+}
+
+export async function handleTutorScenarioStart(
+  context: EdgeTutorContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["POST"]);
+  if (rejected) return rejected;
+
+  try {
+    const body = await parseJsonBody(request);
+    const {
+      languageName,
+      nativeName,
+      level,
+      scenarioTitle,
+      scenarioContext,
+    } = body;
+
+    if (!languageName || !scenarioTitle) {
+      return jsonResponse(
+        400,
+        { error: "languageName and scenarioTitle are required." },
+        request
+      );
+    }
+
+    const ai = getAiClient(env);
+    const systemInstruction = buildTutorSystemInstruction(
+      String(languageName),
+      String(nativeName || languageName),
+      String(level || "beginner"),
+      String(scenarioTitle),
+      String(scenarioContext || "Casual everyday conversation")
+    );
+
+    const response = await generateContentWithRetry(ai, {
+      contents: `Start this "${String(scenarioTitle)}" conversation in ${String(languageName)}. Greet the user naturally like a real local native speaker and ask the opening question. Also give 3 short natural sample responses the learner could say or adapt.`,
+      config: {
+        systemInstruction,
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            reply: {
+              type: Type.STRING,
+              description: `Natural opening message in ${String(languageName)} ending with a friendly question.`,
+            },
+            translationId: {
+              type: Type.STRING,
+              description: "Natural Indonesian translation of the opening message.",
+            },
+            tutorName: {
+              type: Type.STRING,
+              description: `A realistic local first name from a ${String(languageName)}-speaking culture.`,
+            },
+            suggestions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  target: { type: Type.STRING },
+                  indonesian: { type: Type.STRING },
+                },
+              },
+              description:
+                "3 realistic short reply ideas in the target language with Indonesian meaning.",
+            },
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<
+      string,
+      unknown
+    >;
+    return jsonResponse(200, parsed, request);
+  } catch (error) {
+    const { status, message } = parseFriendlyApiError(error);
+    return jsonResponse(status, { error: message }, request);
+  }
+}
+
+export async function handleTutorChat(
+  context: EdgeTutorContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["POST"]);
+  if (rejected) return rejected;
+
+  try {
+    const body = await parseJsonBody(request);
+    const {
+      languageName,
+      nativeName,
+      level,
+      scenarioTitle,
+      scenarioContext,
+      history,
+      userMessage,
+    } = body;
+
+    if (!languageName || !userMessage) {
+      return jsonResponse(
+        400,
+        { error: "languageName and userMessage are required." },
+        request
+      );
+    }
+
+    const ai = getAiClient(env);
+    const systemInstruction = buildTutorSystemInstruction(
+      String(languageName),
+      String(nativeName || languageName),
+      String(level || "beginner"),
+      String(scenarioTitle || "Everyday Chat"),
+      String(scenarioContext || "Friendly daily conversation")
+    );
+
+    const formattedHistory = Array.isArray(history)
+      ? history
+          .slice(-8)
+          .map((m: { role?: string; text?: string }) =>
+            `${m?.role === "user" ? "Learner" : "Native Tutor"}: ${m?.text ?? ""}`
+          )
+          .join("\n")
+      : "";
+
+    const prompt = [
+      formattedHistory ? `Recent conversation:\n${formattedHistory}` : "",
+      `Learner just said: "${String(userMessage)}"`,
+      `Respond naturally in ${String(languageName)} like a real human friend, end with a natural follow-up question in ${String(languageName)}, include an Indonesian translation hint, and provide gentle native correction in Indonesian if anything sounded stiff or incorrect.`,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
+    const response = await generateContentWithRetry(ai, {
+      contents: prompt,
+      config: {
+        systemInstruction,
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            reply: {
+              type: Type.STRING,
+              description: `Concise, natural native reply in ${String(languageName)}, ending with a follow-up question.`,
+            },
+            translationId: {
+              type: Type.STRING,
+              description: "Natural Indonesian translation of your reply.",
+            },
+            hasMistake: {
+              type: Type.BOOLEAN,
+              description:
+                "True if the learner made a grammar, vocabulary, or unnatural phrasing mistake.",
+            },
+            mistakeExplanation: {
+              type: Type.STRING,
+              description:
+                "If hasMistake is true, explain warmly in Indonesian why it sounds unnatural or off. Otherwise empty string.",
+            },
+            nativeSuggestion: {
+              type: Type.STRING,
+              description: `If hasMistake is true, show how a real native speaker of ${String(languageName)} would actually say it in daily life. Otherwise empty string.`,
+            },
+            pronunciationTip: {
+              type: Type.STRING,
+              description:
+                "Optional brief natural delivery/rhythm tip in Indonesian (max 1 sentence).",
+            },
+            suggestions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  target: { type: Type.STRING },
+                  indonesian: { type: Type.STRING },
+                },
+              },
+              description: "2-3 natural follow-up reply ideas for the learner.",
+            },
+            xpEarned: {
+              type: Type.INTEGER,
+              description: "XP points earned for this turn (15 to 25).",
+            },
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<
+      string,
+      unknown
+    >;
+    return jsonResponse(200, parsed, request);
+  } catch (error) {
+    const { status, message } = parseFriendlyApiError(error);
+    return jsonResponse(status, { error: message }, request);
+  }
+}
+
+export async function handleTutorExplainMistake(
+  context: EdgeTutorContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["POST"]);
+  if (rejected) return rejected;
+
+  try {
+    const body = await parseJsonBody(request);
+    const {
+      languageName,
+      nativeName,
+      indonesianPrompt,
+      expectedAnswer,
+      userAnswer,
+    } = body;
+
+    if (!languageName || !expectedAnswer || !userAnswer) {
+      return jsonResponse(
+        400,
+        { error: "languageName, expectedAnswer, and userAnswer are required." },
+        request
+      );
+    }
+
+    const ai = getAiClient(env);
+    const response = await generateContentWithRetry(ai, {
+      contents: [
+        `Target Language: ${String(languageName)} (${String(nativeName || languageName)})`,
+        `Indonesian Meaning: "${String(indonesianPrompt || "")}"`,
+        `Natural Native Target Sentence: "${String(expectedAnswer)}"`,
+        `Learner's Attempt: "${String(userAnswer)}"`,
+        "Explain clearly and warmly in Indonesian why the learner's attempt is incorrect or sounds unnatural, show how a real native speaker actually says it in everyday conversation, and invite them to try again.",
+      ].join("\n"),
+      config: {
+        systemInstruction:
+          "You are Superlingo's friendly native language coach speaking to an Indonesian learner. Never sound stiff or textbook-pedantic. Speak warmly in clear Indonesian, focusing on real-world native intuition.",
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            whyUnnatural: {
+              type: Type.STRING,
+              description:
+                "Friendly Indonesian explanation of why the learner's phrasing is wrong or sounds unnatural.",
+            },
+            nativeWay: {
+              type: Type.STRING,
+              description: `How a real native speaker of ${String(languageName)} says it naturally in daily life.`,
+            },
+            breakdown: {
+              type: Type.STRING,
+              description:
+                "Short practical grammar or word-order takeaway in Indonesian.",
+            },
+            encouragement: {
+              type: Type.STRING,
+              description:
+                "Warm one-sentence encouragement in Indonesian inviting them to try again.",
+            },
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<
+      string,
+      unknown
+    >;
+    return jsonResponse(200, parsed, request);
+  } catch (error) {
+    const { status, message } = parseFriendlyApiError(error);
+    return jsonResponse(status, { error: message }, request);
+  }
+}
+
+export async function handleTutorBasicLesson(
+  context: EdgeTutorContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["POST"]);
+  if (rejected) return rejected;
+
+  try {
+    const body = await parseJsonBody(request);
+    const { languageName, nativeName } = body;
+
+    if (!languageName) {
+      return jsonResponse(400, { error: "languageName is required." }, request);
+    }
+
+    const ai = getAiClient(env);
+    const response = await generateContentWithRetry(ai, {
+      contents: `Create a complete absolute-beginner (zero prior knowledge) Indonesian-guided foundation lesson for learning ${String(languageName)} (${String(nativeName || languageName)}).
+Include:
+1) scriptOverviewId: 1-2 friendly Indonesian sentences explaining the script/alphabet and pronunciation rules of ${String(languageName)}.
+2) letters: 6 essential letters, characters, syllables, or unique sound combinations in ${String(languageName)} with simple Indonesian reading guides (cara baca) and 1 short example word each.
+3) words: 6 fundamental everyday survival words (like hello, water, coffee, please/give me, yes, thank you) with Indonesian reading guides (cara baca), Indonesian meaning, and a brief practical tip.
+4) sentences: 2 super-simple everyday beginner sentences combining those basic words, each with full Indonesian reading guide, full sentence Indonesian translation, word-by-word breakdown (token, reading, meaningId), 2-3 distractor tokens, and a helpful Indonesian note.`,
+      config: {
+        systemInstruction:
+          "You are Superlingo's friendly beginner language coach teaching Indonesian speakers from absolute zero. Explain every letter, sound, word, and sentence clearly in natural Indonesian so someone who has never seen the language before understands how to read, pronounce, and build sentences.",
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          required: ["scriptOverviewId", "letters", "words", "sentences"],
+          properties: {
+            scriptOverviewId: { type: Type.STRING },
+            letters: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                required: [
+                  "symbol",
+                  "name",
+                  "readingGuide",
+                  "exampleWord",
+                  "exampleReading",
+                  "exampleMeaningId",
+                ],
+                properties: {
+                  symbol: { type: Type.STRING },
+                  name: { type: Type.STRING },
+                  readingGuide: { type: Type.STRING },
+                  exampleWord: { type: Type.STRING },
+                  exampleReading: { type: Type.STRING },
+                  exampleMeaningId: { type: Type.STRING },
+                },
+              },
+            },
+            words: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                required: ["word", "readingGuide", "meaningId", "usageTipId"],
+                properties: {
+                  word: { type: Type.STRING },
+                  readingGuide: { type: Type.STRING },
+                  meaningId: { type: Type.STRING },
+                  usageTipId: { type: Type.STRING },
+                },
+              },
+            },
+            sentences: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                required: [
+                  "targetSentence",
+                  "readingGuide",
+                  "sentenceMeaningId",
+                  "wordBreakdown",
+                  "distractors",
+                  "nativeNoteId",
+                ],
+                properties: {
+                  targetSentence: { type: Type.STRING },
+                  readingGuide: { type: Type.STRING },
+                  sentenceMeaningId: { type: Type.STRING },
+                  wordBreakdown: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      required: ["token", "reading", "meaningId"],
+                      properties: {
+                        token: { type: Type.STRING },
+                        reading: { type: Type.STRING },
+                        meaningId: { type: Type.STRING },
+                      },
+                    },
+                  },
+                  distractors: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  nativeNoteId: { type: Type.STRING },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<
+      string,
+      unknown
+    >;
+    return jsonResponse(
+      200,
+      {
+        scriptOverviewId:
+          typeof parsed.scriptOverviewId === "string"
+            ? parsed.scriptOverviewId
+            : `Mari kenali huruf, cara baca, dan kata dasar bahasa ${String(languageName)}.`,
+        letters: Array.isArray(parsed.letters) ? parsed.letters : [],
+        words: Array.isArray(parsed.words) ? parsed.words : [],
+        sentences: Array.isArray(parsed.sentences) ? parsed.sentences : [],
+      },
+      request
+    );
+  } catch (error) {
+    const { status, message } = parseFriendlyApiError(error);
+    return jsonResponse(status, { error: message }, request);
+  }
+}
+
+export async function handleTutorLessonPack(
+  context: EdgeTutorContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["POST"]);
+  if (rejected) return rejected;
+
+  try {
+    const body = await parseJsonBody(request);
+    const { languageName, nativeName, unitTitle, level } = body;
+
+    if (!languageName || !unitTitle) {
+      return jsonResponse(
+        400,
+        { error: "languageName and unitTitle are required." },
+        request
+      );
+    }
+
+    const ai = getAiClient(env);
+    const response = await generateContentWithRetry(ai, {
+      contents: `Create 3 realistic, everyday conversational exercises for learning ${String(languageName)} (${String(nativeName || languageName)}) at ${String(level || "beginner")} level on the theme "${String(unitTitle)}". Use natural spoken phrasing—never stiff textbook sentences. Include wordBreakdown so learners can inspect the reading and Indonesian meaning of every word.`,
+      config: {
+        systemInstruction:
+          "You design natural spoken language lessons for Indonesian learners. Each exercise must reflect authentic daily speech in the target language, with accurate Indonesian meanings and word-by-word glosses.",
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            exercises: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  type: {
+                    type: Type.STRING,
+                    description:
+                      'Either "word-bank" or "speak". Make 2 word-bank and 1 speak exercise.',
+                  },
+                  indonesianPrompt: {
+                    type: Type.STRING,
+                    description: "Natural Indonesian sentence to translate or say.",
+                  },
+                  targetSentence: {
+                    type: Type.STRING,
+                    description: `Authentic everyday sentence in ${String(languageName)}.`,
+                  },
+                  romanization: {
+                    type: Type.STRING,
+                    description:
+                      "Helpful pronunciation/romanization guide if non-Latin script, otherwise phonetic guide.",
+                  },
+                  words: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: "Exact ordered tokens of targetSentence.",
+                  },
+                  distractors: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: "2-3 plausible distractor words in the target language.",
+                  },
+                  wordBreakdown: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        token: { type: Type.STRING },
+                        reading: { type: Type.STRING },
+                        meaningId: { type: Type.STRING },
+                      },
+                    },
+                    description:
+                      "Word-by-word translation and reading guide for each token in targetSentence.",
+                  },
+                  nativeNote: {
+                    type: Type.STRING,
+                    description: "Short cultural/native nuance tip in Indonesian.",
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<
+      string,
+      unknown
+    >;
+    return jsonResponse(200, parsed, request);
+  } catch (error) {
+    const { status, message } = parseFriendlyApiError(error);
+    return jsonResponse(status, { error: message }, request);
+  }
+}
+
+function decodeBase64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function concatUint8Arrays(chunks: Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+function createWavBytesFromPcm(
+  pcm: Uint8Array,
+  sampleRate = 24000,
+  channels = 1,
+  bitsPerSample = 16
+): Uint8Array {
+  const headerBuf = new ArrayBuffer(44);
+  const view = new DataView(headerBuf);
+  const byteRate = sampleRate * channels * (bitsPerSample / 8);
+  const blockAlign = channels * (bitsPerSample / 8);
+
+  const writeAscii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i += 1) {
+      view.setUint8(offset + i, text.charCodeAt(i));
+    }
+  };
+
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + pcm.byteLength, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeAscii(36, "data");
+  view.setUint32(40, pcm.byteLength, true);
+
+  return concatUint8Arrays([new Uint8Array(headerBuf), pcm]);
+}
+
+function extractPcmInfoFromWavBytes(wavBytes: Uint8Array): {
+  pcm: Uint8Array;
+  sampleRate: number;
+  channels: number;
+} {
+  if (wavBytes.byteLength < 44) {
+    return { pcm: wavBytes, sampleRate: 24000, channels: 1 };
+  }
+  const view = new DataView(
+    wavBytes.buffer,
+    wavBytes.byteOffset,
+    wavBytes.byteLength
+  );
+  const channels = Math.max(1, view.getUint16(22, true));
+  const sampleRate = view.getUint32(24, true) || 24000;
+  let offset = 12;
+  while (offset + 8 <= wavBytes.byteLength) {
+    const id = String.fromCharCode(
+      wavBytes[offset],
+      wavBytes[offset + 1],
+      wavBytes[offset + 2],
+      wavBytes[offset + 3]
+    );
+    const chunkSize = view.getUint32(offset + 4, true);
+    if (id === "data") {
+      const start = offset + 8;
+      const end = Math.min(start + chunkSize, wavBytes.byteLength);
+      return {
+        pcm: wavBytes.subarray(start, end),
+        sampleRate,
+        channels,
+      };
+    }
+    offset += 8 + chunkSize + (chunkSize % 2);
+  }
+  return { pcm: wavBytes.subarray(44), sampleRate, channels };
+}
+
+function cacheTtsWav(cacheKey: string, wavBytes: Uint8Array): void {
+  if (ttsAudioCache.size >= 100) {
+    const oldestKey = ttsAudioCache.keys().next().value;
+    if (oldestKey) ttsAudioCache.delete(oldestKey);
+  }
+  ttsAudioCache.set(cacheKey, wavBytes);
+}
+
+async function synthesizeTtsWavBytes(
+  env: EdgeTutorEnv,
+  rawText: string,
+  speechLang: string
+): Promise<Uint8Array> {
+  const cleanText = rawText.trim().slice(0, 500);
+  const cacheKey = `${speechLang}::${cleanText}`;
+  const cached = ttsAudioCache.get(cacheKey);
+  if (cached) return cached;
+
+  const existing = ttsInFlight.get(cacheKey);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    const ai = getAiClient(env, "v1beta");
+    const styleHint = speechLang
+      ? `Natural native speaker of language ${speechLang}, pronouncing clearly and slightly slowly for a language learner.`
+      : "Natural native speaker pronouncing clearly and slightly slowly for a language learner.";
+
+    let interaction: Awaited<ReturnType<typeof ai.interactions.create>> | undefined;
+    let lastErr: unknown;
+    for (const delayMs of [0, 500]) {
+      if (delayMs > 0) await sleep(delayMs);
+      try {
+        interaction = await ai.interactions.create({
+          model: TTS_MODEL,
+          input: [
+            {
+              type: "text",
+              text: cleanText,
+              annotations: [
+                {
+                  type: "speech_metadata",
+                  style: styleHint,
+                },
+              ],
+            },
+          ],
+          response_format: { type: "audio" },
+          generation_config: {
+            speech_config: [
+              {
+                language: speechLang || "en-US",
+                voice: "Kore",
+              },
+            ],
+          },
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!isTransientOverload(err)) {
+          throw err;
+        }
+      }
+    }
+
+    if (!interaction || !("output_audio" in interaction)) {
+      throw lastErr || new Error("TTS generation failed.");
+    }
+
+    const base64Audio = interaction.output_audio?.data;
+    if (!base64Audio) {
+      throw new Error("No audio returned by TTS model.");
+    }
+
+    const wavBytes = decodeBase64ToBytes(base64Audio);
+    cacheTtsWav(cacheKey, wavBytes);
+    return wavBytes;
+  })();
+
+  ttsInFlight.set(cacheKey, promise);
+  try {
+    return await promise;
+  } finally {
+    ttsInFlight.delete(cacheKey);
+  }
+}
+
+async function extractTtsParams(
+  request: Request
+): Promise<{ rawText: string; speechLang: string }> {
+  if (request.method.toUpperCase() === "GET") {
+    const url = new URL(request.url);
+    return {
+      rawText: (url.searchParams.get("text") || "").trim(),
+      speechLang: (url.searchParams.get("speechLang") || "").trim(),
+    };
+  }
+  const body = await parseJsonBody(request);
+  return {
+    rawText: typeof body.text === "string" ? body.text.trim() : "",
+    speechLang: typeof body.speechLang === "string" ? body.speechLang.trim() : "",
+  };
+}
+
+function buildAudioCorsHeaders(request: Request): Record<string, string> {
+  return {
+    ...buildCorsHeaders(request),
+    "Access-Control-Expose-Headers":
+      "X-Audio-Sample-Rate, X-Audio-Channels, Content-Range, Content-Length",
+  };
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+export async function handleTtsUnary(
+  context: EdgeTutorContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["GET", "POST"]);
+  if (rejected) return rejected;
+
+  try {
+    const { rawText, speechLang } = await extractTtsParams(request);
+    if (!rawText) {
+      return jsonResponse(400, { error: "text is required." }, request);
+    }
+
+    const wavBytes = await synthesizeTtsWavBytes(env, rawText, speechLang);
+    const range = request.headers.get("range");
+    const cors = buildAudioCorsHeaders(request);
+
+    if (range) {
+      const match = /bytes=(\d*)-(\d*)/.exec(range);
+      const start = match && match[1] ? Number(match[1]) : 0;
+      const end =
+        match && match[2]
+          ? Math.min(Number(match[2]), wavBytes.byteLength - 1)
+          : wavBytes.byteLength - 1;
+      if (start >= 0 && start <= end && end < wavBytes.byteLength) {
+        const slice = wavBytes.subarray(start, end + 1);
+        return new Response(toArrayBuffer(slice), {
+          status: 206,
+          headers: {
+            ...cors,
+            "Content-Type": "audio/wav",
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "public, max-age=86400",
+            "Content-Range": `bytes ${start}-${end}/${wavBytes.byteLength}`,
+            "Content-Length": String(slice.byteLength),
+          },
+        });
+      }
+    }
+
+    return new Response(toArrayBuffer(wavBytes), {
+      status: 200,
+      headers: {
+        ...cors,
+        "Content-Type": "audio/wav",
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=86400",
+        "Content-Length": String(wavBytes.byteLength),
+      },
+    });
+  } catch (error) {
+    const { status, message } = parseFriendlyApiError(error);
+    return jsonResponse(status, { error: message }, request);
+  }
+}
+
+export async function handleTtsStream(
+  context: EdgeTutorContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["GET", "POST"]);
+  if (rejected) return rejected;
+
+  try {
+    const { rawText, speechLang } = await extractTtsParams(request);
+    const cleanText = rawText.trim().slice(0, 500);
+    if (!cleanText) {
+      return jsonResponse(400, { error: "text is required." }, request);
+    }
+
+    const cors = buildAudioCorsHeaders(request);
+    const cacheKey = `${speechLang}::${cleanText}`;
+    const cached = ttsAudioCache.get(cacheKey);
+    if (cached) {
+      const { pcm, sampleRate, channels } = extractPcmInfoFromWavBytes(cached);
+      return new Response(toArrayBuffer(pcm), {
+        status: 200,
+        headers: {
+          ...cors,
+          "Content-Type": "audio/l16",
+          "X-Audio-Sample-Rate": String(sampleRate),
+          "X-Audio-Channels": String(channels),
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
+    const existing = ttsInFlight.get(cacheKey);
+    if (existing) {
+      const wavBytes = await existing;
+      const { pcm, sampleRate, channels } = extractPcmInfoFromWavBytes(wavBytes);
+      return new Response(toArrayBuffer(pcm), {
+        status: 200,
+        headers: {
+          ...cors,
+          "Content-Type": "audio/l16",
+          "X-Audio-Sample-Rate": String(sampleRate),
+          "X-Audio-Channels": String(channels),
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
+    const ai = getAiClient(env, "v1beta");
+    const styleHint = speechLang
+      ? `Natural native speaker of language ${speechLang}, pronouncing clearly and slightly slowly for a language learner.`
+      : "Natural native speaker pronouncing clearly and slightly slowly for a language learner.";
+
+    const upstreamStream = await ai.interactions.create({
+      model: TTS_MODEL,
+      input: [
+        {
+          type: "text",
+          text: cleanText,
+          annotations: [
+            {
+              type: "speech_metadata",
+              style: styleHint,
+            },
+          ],
+        },
+      ],
+      response_format: { type: "audio" },
+      generation_config: {
+        speech_config: [
+          {
+            language: speechLang || "en-US",
+            voice: "Kore",
+          },
+        ],
+      },
+      stream: true,
+    });
+
+    const pcmChunks: Uint8Array[] = [];
+    const readable = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        try {
+          for await (const event of upstreamStream) {
+            if (
+              event.event_type === "step.delta" &&
+              event.delta?.type === "audio" &&
+              event.delta.data
+            ) {
+              const chunk = decodeBase64ToBytes(event.delta.data);
+              if (chunk.byteLength > 0) {
+                pcmChunks.push(chunk);
+                controller.enqueue(chunk);
+              }
+            }
+          }
+          if (pcmChunks.length > 0) {
+            const fullPcm = concatUint8Arrays(pcmChunks);
+            const wavBytes = createWavBytesFromPcm(fullPcm, 24000, 1, 16);
+            cacheTtsWav(cacheKey, wavBytes);
+          }
+          controller.close();
+        } catch (err) {
+          controller.error(err);
+        }
+      },
+    });
+
+    return new Response(readable, {
+      status: 200,
+      headers: {
+        ...cors,
+        "Content-Type": "audio/l16",
+        "X-Audio-Sample-Rate": "24000",
+        "X-Audio-Channels": "1",
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch (error) {
+    const { status, message } = parseFriendlyApiError(error);
+    return jsonResponse(status, { error: message }, request);
+  }
+}
+
+export function handleHealthCheck(request: Request): Response {
+  return jsonResponse(200, { ok: true, service: "superlingo-tutor" }, request);
+}

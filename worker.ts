@@ -8,6 +8,14 @@ import { onRequest as onAdminUsersRequest } from "./functions/api/admin/users";
 import { onRequest as onAdminActivateRequest } from "./functions/api/admin/activate";
 import { onRequest as onAdminBlockUserRequest } from "./functions/api/admin/block-user";
 import { onRequest as onAdminChangePasswordRequest } from "./functions/api/admin/change-password";
+import { onRequest as onTutorScenarioStartRequest } from "./functions/api/tutor/scenario-start";
+import { onRequest as onTutorChatRequest } from "./functions/api/tutor/chat";
+import { onRequest as onTutorExplainMistakeRequest } from "./functions/api/tutor/explain-mistake";
+import { onRequest as onTutorBasicLessonRequest } from "./functions/api/tutor/basic-lesson";
+import { onRequest as onTutorLessonPackRequest } from "./functions/api/tutor/lesson-pack";
+import { onRequest as onTtsRequest } from "./functions/api/tts";
+import { onRequest as onTtsStreamRequest } from "./functions/api/tts/stream";
+import { onRequest as onHealthRequest } from "./functions/api/health";
 import { onRequest as onFirebaseAuthProxyRequest } from "./functions/__/auth/[[path]]";
 import { onRequest as onFirebaseInitProxyRequest } from "./functions/__/firebase/[[path]]";
 
@@ -39,6 +47,8 @@ interface WorkerEnv {
   RESEND_FROM_EMAIL?: string;
   EMAIL_FROM?: string;
   APP_URL?: string;
+  GEMINI_API_KEY?: string;
+  GOOGLE_API_KEY?: string;
 }
 
 interface WorkerExecutionContext {
@@ -105,6 +115,38 @@ export default {
 
       if (pathname === "/api/auth/welcome-email") {
         return await onWelcomeEmailRequest({ request, env });
+      }
+
+      if (pathname === "/api/health") {
+        return await onHealthRequest({ request, env });
+      }
+
+      if (pathname === "/api/tutor/scenario-start") {
+        return await onTutorScenarioStartRequest({ request, env });
+      }
+
+      if (pathname === "/api/tutor/chat") {
+        return await onTutorChatRequest({ request, env });
+      }
+
+      if (pathname === "/api/tutor/explain-mistake") {
+        return await onTutorExplainMistakeRequest({ request, env });
+      }
+
+      if (pathname === "/api/tutor/basic-lesson") {
+        return await onTutorBasicLessonRequest({ request, env });
+      }
+
+      if (pathname === "/api/tutor/lesson-pack") {
+        return await onTutorLessonPackRequest({ request, env });
+      }
+
+      if (pathname === "/api/tts/stream") {
+        return await onTtsStreamRequest({ request, env });
+      }
+
+      if (pathname === "/api/tts") {
+        return await onTtsRequest({ request, env });
       }
 
       if (pathname.startsWith("/__/auth/")) {
