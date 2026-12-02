@@ -16,7 +16,7 @@ import {
   Type,
   Volume2,
 } from "lucide-react";
-import { JOURNEY_UNITS } from "../data/languages";
+import { getJourneyUnitsForLevel } from "../data/languages";
 import type { DifficultyLevel, JourneyNode, LanguageItem, StudySchedule } from "../types";
 import { formatStudyDaysSummary } from "../utils/alarm";
 import { prefetchNativeAudio, speakNativeText } from "../utils/speech";
@@ -44,10 +44,30 @@ interface JourneyPathProps {
   onOpenSchedule: () => void;
 }
 
-const LEVELS: { id: DifficultyLevel; label: string }[] = [
-  { id: "beginner", label: "Beginner" },
-  { id: "intermediate", label: "Intermediate" },
-  { id: "advanced", label: "Advanced" },
+const LEVELS: {
+  id: DifficultyLevel;
+  label: string;
+  tagline: string;
+  activeClass: string;
+}[] = [
+  {
+    id: "beginner",
+    label: "Beginner",
+    tagline: "Dasar aksara, kosakata inti & kalimat sederhana",
+    activeClass: "bg-sky-600 text-white shadow-sm",
+  },
+  {
+    id: "intermediate",
+    label: "Intermediate",
+    tagline: "Percakapan harian, alasan & struktur kalimat menengah",
+    activeClass: "bg-indigo-600 text-white shadow-sm",
+  },
+  {
+    id: "advanced",
+    label: "Advanced",
+    tagline: "Ungkapan idiomatik, nuansa formal-santai & diskusi kompleks",
+    activeClass: "bg-emerald-600 text-white shadow-sm",
+  },
 ];
 
 export function JourneyPath({
@@ -160,21 +180,38 @@ export function JourneyPath({
         </div>
 
         <div className="mt-5 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-2xl">
-            {LEVELS.map((lvl) => (
-              <button
-                key={lvl.id}
-                type="button"
-                onClick={() => onChangeLevel(lvl.id)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  level === lvl.id
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                {lvl.label}
-              </button>
-            ))}
+          <div className="space-y-1.5">
+            <div
+              role="tablist"
+              aria-label="Pilih level pembelajaran"
+              className="inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-2xl"
+            >
+              {LEVELS.map((lvl) => {
+                const active = level === lvl.id;
+                return (
+                  <button
+                    key={lvl.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => onChangeLevel(lvl.id)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? lvl.activeClass
+                        : "text-slate-600 hover:text-slate-900 hover:bg-white/70"
+                    }`}
+                  >
+                    {lvl.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-xs text-slate-600">
+              <span className="font-extrabold text-slate-800">
+                {(LEVELS.find((l) => l.id === level) || LEVELS[0]).label}:
+              </span>{" "}
+              {(LEVELS.find((l) => l.id === level) || LEVELS[0]).tagline}
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -225,10 +262,12 @@ export function JourneyPath({
 
       {/* Units & Sinuous Node Path */}
       <div className="space-y-8">
-        {JOURNEY_UNITS.map((unit, unitIndex) => {
+        {(() => {
+          const levelUnits = getJourneyUnitsForLevel(level);
+          return levelUnits.map((unit, unitIndex) => {
           const sectionNumber = unitIndex + 1;
           const nextSectionNumber =
-            unitIndex + 1 < JOURNEY_UNITS.length ? sectionNumber + 1 : null;
+            unitIndex + 1 < levelUnits.length ? sectionNumber + 1 : null;
           const lockedBySectionQuiz =
             hasActivePass && unitIndex > 0 && !passedSectionQuizzes.includes(unitIndex);
           const sectionPassed = passedSectionQuizzes.includes(sectionNumber);
@@ -492,7 +531,8 @@ export function JourneyPath({
             )}
           </section>
           );
-        })}
+        });
+        })()}
       </div>
     </div>
   );

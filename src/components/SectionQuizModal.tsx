@@ -18,12 +18,13 @@ import {
   SECTION_QUIZ_XP_BONUS,
   type SectionQuizQuestion,
 } from "../data/sectionQuizzes";
-import type { LanguageItem } from "../types";
+import type { DifficultyLevel, LanguageItem } from "../types";
 import { playNewYearCelebrationSound, playQuizRetrySound } from "../utils/celebrationSound";
 import { prefetchNativeAudio, speakNativeText, stopSpeaking } from "../utils/speech";
 
 interface SectionQuizModalProps {
   language: LanguageItem;
+  level?: DifficultyLevel;
   sectionNumber: number;
   sectionTitle: string;
   nextSectionNumber: number | null;
@@ -231,6 +232,7 @@ function CryingMascotIllustration() {
 
 export function SectionQuizModal({
   language,
+  level = "beginner",
   sectionNumber,
   sectionTitle,
   nextSectionNumber,
@@ -243,8 +245,8 @@ export function SectionQuizModal({
   onRepeatSection,
 }: SectionQuizModalProps) {
   const baseQuestions = useMemo(
-    () => getSectionQuizQuestions(language, sectionNumber),
-    [language, sectionNumber]
+    () => getSectionQuizQuestions(language, sectionNumber, level),
+    [language, sectionNumber, level]
   );
 
   const [quizSeed, setQuizSeed] = useState(0);
@@ -400,7 +402,7 @@ export function SectionQuizModal({
                 {nextSectionNumber ? ` → Section ${nextSectionNumber}` : ""}
               </p>
               <p className="text-[11px] font-medium text-slate-500 truncate">
-                {language.name} · Syarat Lulus ≥ {SECTION_QUIZ_PASS_PERCENT}% · Bonus +{SECTION_QUIZ_XP_BONUS} XP
+                {language.name} · {level === "advanced" ? "Advanced" : level === "intermediate" ? "Intermediate" : "Beginner"} · Syarat Lulus ≥ {SECTION_QUIZ_PASS_PERCENT}% · Bonus +{SECTION_QUIZ_XP_BONUS} XP
               </p>
             </div>
           </div>

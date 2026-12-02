@@ -12,7 +12,10 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { CURATED_EXERCISES } from "../data/languages";
+import {
+  buildFallbackLevelExercises,
+  getCuratedExercisesForLevel,
+} from "../data/levelLessons";
 import { buildApiUrl } from "../lib/api";
 import type {
   DifficultyLevel,
@@ -101,17 +104,20 @@ export function LessonPracticeModal({
       setLoadingPack(true);
       setPackError(null);
 
-      const curated = CURATED_EXERCISES[language.code]?.[node.id];
-      if (curated && curated.length > 0 && level === "beginner") {
+      const curated = getCuratedExercisesForLevel(language.code, node.id, level);
+      if (curated && curated.length > 0) {
         setExercises(curated);
         setLoadingPack(false);
         return;
       }
 
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 8000);
       try {
         const res = await fetch(buildApiUrl("/api/tutor/lesson-pack"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify({
             languageName: language.name,
             nativeName: language.nativeName,
@@ -126,7 +132,7 @@ export function LessonPracticeModal({
         if (!cancelled && Array.isArray(data.exercises) && data.exercises.length > 0) {
           const formatted: ExerciseItem[] = data.exercises.map(
             (ex: Omit<ExerciseItem, "id">, i: number) => ({
-              id: `${language.code}-${node.id}-${i}`,
+              id: `${language.code}-${level}-${node.id}-${i}`,
               type: ex.type === "speak" ? "speak" : "word-bank",
               indonesianPrompt: ex.indonesianPrompt,
               targetSentence: ex.targetSentence,
@@ -139,15 +145,14 @@ export function LessonPracticeModal({
           );
           setExercises(formatted);
         } else if (!cancelled) {
-          throw new Error("No exercises returned for this lesson.");
+          setExercises(buildFallbackLevelExercises(language, node, level));
         }
-      } catch (err) {
+      } catch {
         if (!cancelled) {
-          setPackError(
-            err instanceof Error ? err.message : "Failed to prepare native lesson."
-          );
+          setExercises(buildFallbackLevelExercises(language, node, level));
         }
       } finally {
+        window.clearTimeout(timeoutId);
         if (!cancelled) setLoadingPack(false);
       }
     }

@@ -1,6 +1,8 @@
+import { ROLEPLAY_SCRIPTS } from "../../shared/roleplay";
 import { CURATED_BASIC_FOUNDATIONS } from "./basicFoundations";
 import { CURATED_EXERCISES } from "./languages";
-import type { BasicFoundationPack, LanguageItem } from "../types";
+import { getCuratedExercisesForLevel } from "./levelLessons";
+import type { BasicFoundationPack, DifficultyLevel, LanguageItem } from "../types";
 
 export interface SectionQuizQuestion {
   id: string;
@@ -1774,10 +1776,218 @@ function buildDynamicFallbackQuiz(
   return questions.slice(0, 5);
 }
 
+function buildLevelSectionQuiz(
+  language: LanguageItem,
+  sectionNumber: number,
+  level: Exclude<DifficultyLevel, "beginner">
+): SectionQuizQuestion[] {
+  const levelLabel = level === "advanced" ? "Advanced" : "Intermediate";
+  const questions: SectionQuizQuestion[] = [];
+  const unitOneNodeId = level === "intermediate" ? "int-u1-n1" : "adv-u1-n1";
+  const curatedLevelExercises = getCuratedExercisesForLevel(
+    language.code,
+    unitOneNodeId,
+    level
+  );
+
+  // Use curated Intermediate/Advanced exercises in Section 1 when available
+  if (sectionNumber === 1 && curatedLevelExercises && curatedLevelExercises.length > 0) {
+    curatedLevelExercises.slice(0, 2).forEach((ex, idx) => {
+      const fallbackDistractors = [
+        "Maaf, saya harus membatalkan pertemuan hari ini.",
+        "Tolong tunjukkan jalan menuju pintu keluar stasiun.",
+        "Berapa biaya tambahan untuk tas bawaan ini?",
+      ];
+      const otherMeanings = curatedLevelExercises
+        .filter((o) => o.id !== ex.id)
+        .map((o) => o.indonesianPrompt);
+      const distractors = [...otherMeanings, ...fallbackDistractors]
+        .filter((d) => d !== ex.indonesianPrompt)
+        .slice(0, 3);
+      const correctPos = idx % 4;
+      const opts = [...distractors];
+      opts.splice(correctPos, 0, ex.indonesianPrompt);
+      questions.push({
+        id: `${language.code}-${level}-s1-cur-${idx}`,
+        promptId: `[${levelLabel}] Apa arti paling tepat dari ungkapan ${language.name} berikut: "${ex.targetSentence}"?`,
+        targetPhrase: ex.targetSentence,
+        romanization: ex.romanization,
+        options: opts.slice(0, 4),
+        correctIndex: correctPos,
+        explanationId: ex.nativeNote,
+      });
+    });
+  }
+
+  // Pull real target-language dialogue lines & options from ROLEPLAY_SCRIPTS
+  const pack = ROLEPLAY_SCRIPTS[language.code] || ROLEPLAY_SCRIPTS.en;
+  const scenarioOrder =
+    sectionNumber === 1
+      ? (["friends", "cafe"] as const)
+      : sectionNumber === 2
+        ? (["market", "friends"] as const)
+        : (["transit", "market"] as const);
+
+  const allPoolEntries = Object.values(pack.scenarios).flatMap((sc) =>
+    sc.steps.flatMap((step) => [
+      { target: step.prompt, indonesian: step.translationId },
+      ...step.options.map((opt) => ({
+        target: opt.target,
+        indonesian: opt.indonesian,
+      })),
+    ])
+  );
+
+  let stepQuestionIdx = 0;
+  for (const scenarioId of scenarioOrder) {
+    const scenario = pack.scenarios[scenarioId];
+    if (!scenario) continue;
+    const targetStepIdx =
+      level === "advanced"
+        ? Math.max(0, scenario.steps.length - 1)
+        : Math.min(scenario.steps.length - 1, 1);
+    const step = scenario.steps[targetStepIdx];
+    const optIdx =
+      level === "advanced"
+        ? Math.max(0, step.options.length - 1)
+        : Math.min(step.options.length - 1, 1);
+    const chosenOption = step.options[optIdx] || step.options[0];
+    const targetPhrase = chosenOption ? chosenOption.target : step.prompt;
+    const correctIndonesian = chosenOption
+      ? chosenOption.indonesian
+      : step.translationId;
+
+    const distractorSet = new Set<string>();
+    for (const entry of allPoolEntries) {
+      if (
+        entry.indonesian &&
+        entry.indonesian !== correctIndonesian &&
+        distractorSet.size < 3
+      ) {
+        distractorSet.add(entry.indonesian);
+      }
+    }
+    const extraDistractors = [
+      "Permisi, di mana ruang tunggu keberangkatan berikutnya?",
+      "Maaf, bisakah Anda mengulangi penjelasannya lebih pelan?",
+      "Saya lebih memilih jadwal yang lebih fleksibel minggu depan.",
+    ];
+    for (const extra of extraDistractors) {
+      if (distractorSet.size >= 3) break;
+      if (extra !== correctIndonesian) distractorSet.add(extra);
+    }
+
+    const correctPos = (stepQuestionIdx + sectionNumber) % 4;
+    const opts = Array.from(distractorSet).slice(0, 3);
+    opts.splice(correctPos, 0, correctIndonesian);
+
+    questions.push({
+      id: `${language.code}-${level}-s${sectionNumber}-rp-${stepQuestionIdx}`,
+      promptId: `[${levelLabel}] Dalam percakapan ${language.name} (${scenarioId}), apa maksud respons "${targetPhrase}"?`,
+      targetPhrase,
+      options: opts.slice(0, 4),
+      correctIndex: correctPos,
+      explanationId: `Pada level ${levelLabel}, frasa "${targetPhrase}" dipakai penutur asli ${language.name} untuk menyatakan "${correctIndonesian}".`,
+    });
+    stepQuestionIdx += 1;
+  }
+
+  // Pragmatic & structure questions tailored to Intermediate vs Advanced
+  const pragmaticPool: SectionQuizQuestion[] =
+    level === "advanced"
+      ? [
+          {
+            id: `${language.code}-adv-prag-1`,
+            promptId: `[Advanced · Section ${sectionNumber}] Mengapa penutur asli ${language.name} membedakan register formal dan kasual saat berbicara dengan rekan baru vs sahabat dekat?`,
+            options: [
+              "Untuk menjaga kesopanan sosial, kedekatan emosional, dan ketepatan konteks budaya",
+              "Karena kata kerja hanya boleh dipakai dalam situasi formal saja",
+              "Agar kalimat selalu terdengar kaku seperti dokumen hukum",
+              "Supaya tidak perlu menggunakan kata penghubung sama sekali",
+            ],
+            correctIndex: 0,
+            explanationId: `Pada tahap Advanced bahasa ${language.name} (${language.nativeName}), ketepatan register sama pentingnya dengan tata bahasa.`,
+          },
+          {
+            id: `${language.code}-adv-prag-2`,
+            promptId: `[Advanced · Section ${sectionNumber}] Saat menyampaikan ketidaksetujuan atau negosiasi halus dalam bahasa ${language.name}, strategi terbaik adalah...`,
+            options: [
+              "Mengakui poin lawan bicara lebih dulu, lalu memakai penanda kontras yang sopan",
+              "Memotong pembicaraan dengan satu kata penolakan keras",
+              "Menghindari penyebutan alasan agar terdengar misterius",
+              "Mengulang frasa dasar berulang kali tanpa variasi",
+            ],
+            correctIndex: 0,
+            explanationId: "Menggunakan penanda kontras & kalimat pelunak menjaga alur negosiasi tetap profesional dan persuasif.",
+          },
+          {
+            id: `${language.code}-adv-prag-3`,
+            promptId: `[Advanced · Section ${sectionNumber}] Apa keunggulan memakai ungkapan idiomatik natural dalam percakapan ${language.name} tingkat lanjut?`,
+            options: [
+              "Menyampaikan nuansa sikap dan opini secara ringkas seperti penutur asli",
+              "Menghilangkan seluruh arti kalimat agar tidak dipahami",
+              "Mengganti semua kata benda menjadi angka",
+              "Membuat percakapan hanya cocok untuk anak kecil",
+            ],
+            correctIndex: 0,
+            explanationId: `Penguasaan idiom dan wacana kompleks membantu kamu terdengar fasih dan autentik dalam bahasa ${language.name}.`,
+          },
+        ]
+      : [
+          {
+            id: `${language.code}-int-prag-1`,
+            promptId: `[Intermediate · Section ${sectionNumber}] Apa fungsi utama kata penghubung sebab-akibat ('karena', 'jadi', 'walaupun') di level Intermediate bahasa ${language.name}?`,
+            options: [
+              "Menghubungkan dua ide menjadi percakapan yang mengalir dan logis",
+              "Menghapus subjek dari seluruh kalimat",
+              "Mengubah kata kerja menjadi tanda baca",
+              "Membatasi percakapan hanya satu kata per giliran",
+            ],
+            correctIndex: 0,
+            explanationId: `Pada level Intermediate, kamu beralih dari frasa terpisah ke kalimat utuh berpenghubung dalam bahasa ${language.name}.`,
+          },
+          {
+            id: `${language.code}-int-prag-2`,
+            promptId: `[Intermediate · Section ${sectionNumber}] Saat meminta penyesuaian pesanan atau klarifikasi jadwal di situasi sehari-hari ${language.name}, cara paling tepat adalah...`,
+            options: [
+              "Menggunakan frasa pembuka sopan lalu menyebut permintaan secara spesifik",
+              "Berbicara tanpa konteks dan langsung menutup pembicaraan",
+              "Hanya menyebutkan sapaan pembuka berulang-ulang",
+              "Menolak menjawab pertanyaan balik dari lawan bicara",
+            ],
+            correctIndex: 0,
+            explanationId: "Kombinasi pembuka sopan dan rincian spesifik membuat interaksi harian di kafe, toko, atau stasiun berjalan mulus.",
+          },
+          {
+            id: `${language.code}-int-prag-3`,
+            promptId: `[Intermediate · Section ${sectionNumber}] Jika ada perubahan rencana atau keterlambatan transportasi, fokus utama respons Intermediate berbahasa ${language.name} adalah...`,
+            options: [
+              "Menjelaskan situasi dengan tenang serta menanyakan alternatif waktu atau rute",
+              "Menghafal alfabet dasar dari awal",
+              "Diam saja tanpa memberi kabar kepada lawan bicara",
+              "Menggunakan istilah hukum klasik yang tidak umum",
+            ],
+            correctIndex: 0,
+            explanationId: `Di Section ${sectionNumber} Intermediate, kemampuan menjelaskan masalah ringan dan mencari solusi sangat diutamakan.`,
+          },
+        ];
+
+  for (const pq of pragmaticPool) {
+    if (questions.length >= 5) break;
+    questions.push(pq);
+  }
+
+  return questions.slice(0, 5);
+}
+
 export function getSectionQuizQuestions(
   language: LanguageItem,
-  sectionNumber: number
+  sectionNumber: number,
+  level: DifficultyLevel = "beginner"
 ): SectionQuizQuestion[] {
+  if (level !== "beginner") {
+    return buildLevelSectionQuiz(language, sectionNumber, level);
+  }
   const curated = CURATED_SECTION_QUIZZES[language.code]?.[sectionNumber];
   if (curated && curated.length >= 5) {
     return curated.slice(0, 5);

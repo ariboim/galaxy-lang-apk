@@ -255,14 +255,22 @@ export function useGalaxyState() {
     [lastScoreByLang, activeLanguage.code]
   );
 
+  const sectionScopeKey = useMemo(
+    () =>
+      level === "beginner"
+        ? activeLanguage.code
+        : `${activeLanguage.code}__${level}`,
+    [activeLanguage.code, level]
+  );
+
   const passedSectionsForLanguage = useMemo(
-    () => passedSectionsByLang[activeLanguage.code] || [],
-    [passedSectionsByLang, activeLanguage.code]
+    () => passedSectionsByLang[sectionScopeKey] || [],
+    [passedSectionsByLang, sectionScopeKey]
   );
 
   const sectionScoresForLanguage = useMemo(
-    () => sectionScoresByLang[activeLanguage.code] || {},
-    [sectionScoresByLang, activeLanguage.code]
+    () => sectionScoresByLang[sectionScopeKey] || {},
+    [sectionScoresByLang, sectionScopeKey]
   );
 
   const hasSavedSchedule = useMemo(
@@ -410,27 +418,27 @@ export function useGalaxyState() {
     (sectionNumber: number, scorePercent: number) => {
       const clampedScore = Math.max(0, Math.min(100, Math.round(scorePercent)));
       setPassedSectionsByLang((prev) => {
-        const current = prev[activeLanguage.code] || [];
+        const current = prev[sectionScopeKey] || [];
         if (current.includes(sectionNumber)) return prev;
         return {
           ...prev,
-          [activeLanguage.code]: [...current, sectionNumber].sort((a, b) => a - b),
+          [sectionScopeKey]: [...current, sectionNumber].sort((a, b) => a - b),
         };
       });
       setSectionScoresByLang((prev) => {
-        const langScores = prev[activeLanguage.code] || {};
+        const langScores = prev[sectionScopeKey] || {};
         const prevBest = langScores[sectionNumber] || 0;
         if (clampedScore <= prevBest) return prev;
         return {
           ...prev,
-          [activeLanguage.code]: {
+          [sectionScopeKey]: {
             ...langScores,
             [sectionNumber]: clampedScore,
           },
         };
       });
     },
-    [activeLanguage.code]
+    [sectionScopeKey]
   );
 
   const setDemoState = useCallback((state: DemoModeState) => {

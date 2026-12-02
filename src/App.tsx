@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import {
   CalendarClock,
@@ -43,7 +43,7 @@ import { StudyReminderBanner } from "./components/StudyReminderBanner";
 import { StudyScheduleModal } from "./components/StudyScheduleModal";
 import { TutorConversationView } from "./components/TutorConversationView";
 import { getMayarPlan } from "../shared/mayar";
-import { JOURNEY_UNITS, LANGUAGES } from "./data/languages";
+import { getJourneyUnitsForLevel, LANGUAGES } from "./data/languages";
 import { useGalaxyState } from "./hooks/useGalaxyState";
 import { auth } from "./lib/firebase";
 import {
@@ -839,10 +839,15 @@ export default function App() {
     snoozedUntil,
   ]);
 
+  const activeJourneyUnits = useMemo(
+    () => getJourneyUnitsForLevel(level),
+    [level]
+  );
+
   const maybeOpenSectionTransitionQuiz = useCallback(
     (completedNodeId: string, updatedCompleted: string[]) => {
       if (!hasActivePass) return;
-      const unitIndex = JOURNEY_UNITS.findIndex((u) =>
+      const unitIndex = activeJourneyUnits.findIndex((u) =>
         u.nodes.some((n) => n.id === completedNodeId)
       );
       if (unitIndex < 0) return;
@@ -853,7 +858,7 @@ export default function App() {
         activeLanguage.code === "ja" ||
         activeLanguage.code === "zh" ||
         activeLanguage.code === "ko";
-      const visibleCheckNodes = JOURNEY_UNITS[unitIndex].nodes.filter(
+      const visibleCheckNodes = activeJourneyUnits[unitIndex].nodes.filter(
         (n) => (n.kind !== "basics-kanji" || isCjk) && n.kind !== "speak"
       );
       const lastNodeId = visibleCheckNodes[visibleCheckNodes.length - 1]?.id;
@@ -865,7 +870,7 @@ export default function App() {
         setActiveSectionQuiz(sectionNumber);
       }
     },
-    [activeLanguage.code, hasActivePass, passedSectionsForLanguage]
+    [activeJourneyUnits, activeLanguage.code, hasActivePass, passedSectionsForLanguage]
   );
 
   const handleSelectJourneyNode = (node: JourneyNode) => {
@@ -880,7 +885,7 @@ export default function App() {
     }
 
     if (hasActivePass) {
-      const unitIndex = JOURNEY_UNITS.findIndex((u) =>
+      const unitIndex = activeJourneyUnits.findIndex((u) =>
         u.nodes.some((n) => n.id === node.id)
       );
       if (unitIndex > 0 && !passedSectionsForLanguage.includes(unitIndex)) {
@@ -1893,17 +1898,18 @@ export default function App() {
           />
         )}
 
-        {hasActivePass && activeSectionQuiz !== null && JOURNEY_UNITS[activeSectionQuiz - 1] && (
+        {hasActivePass && activeSectionQuiz !== null && activeJourneyUnits[activeSectionQuiz - 1] && (
           <SectionQuizModal
             language={activeLanguage}
+            level={level}
             sectionNumber={activeSectionQuiz}
-            sectionTitle={JOURNEY_UNITS[activeSectionQuiz - 1].title}
+            sectionTitle={activeJourneyUnits[activeSectionQuiz - 1].title}
             nextSectionNumber={
-              activeSectionQuiz < JOURNEY_UNITS.length ? activeSectionQuiz + 1 : null
+              activeSectionQuiz < activeJourneyUnits.length ? activeSectionQuiz + 1 : null
             }
             nextSectionTitle={
-              activeSectionQuiz < JOURNEY_UNITS.length
-                ? JOURNEY_UNITS[activeSectionQuiz].title
+              activeSectionQuiz < activeJourneyUnits.length
+                ? activeJourneyUnits[activeSectionQuiz].title
                 : null
             }
             alreadyPassed={passedSectionsForLanguage.includes(activeSectionQuiz)}
