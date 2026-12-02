@@ -47,8 +47,12 @@ interface WorkerEnv {
   RESEND_FROM_EMAIL?: string;
   EMAIL_FROM?: string;
   APP_URL?: string;
-  GEMINI_API_KEY?: string;
-  GOOGLE_API_KEY?: string;
+  GEMINI_API_KEY?: string | { get?: () => Promise<string> };
+  GOOGLE_API_KEY?: string | { get?: () => Promise<string> };
+  GOOGLE_GEMINI_API_KEY?: string | { get?: () => Promise<string> };
+  GEMINI_KEY?: string | { get?: () => Promise<string> };
+  VITE_GEMINI_API_KEY?: string | { get?: () => Promise<string> };
+  [key: string]: unknown;
 }
 
 interface WorkerExecutionContext {

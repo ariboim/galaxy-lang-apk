@@ -1,9 +1,17 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import { buildCorsHeaders } from "./edgeAuthEmail";
 
+export interface SecretsStoreBinding {
+  get?: () => Promise<string>;
+}
+
 export interface EdgeTutorEnv {
-  GEMINI_API_KEY?: string;
-  GOOGLE_API_KEY?: string;
+  GEMINI_API_KEY?: string | SecretsStoreBinding;
+  GOOGLE_API_KEY?: string | SecretsStoreBinding;
+  GOOGLE_GEMINI_API_KEY?: string | SecretsStoreBinding;
+  GEMINI_KEY?: string | SecretsStoreBinding;
+  VITE_GEMINI_API_KEY?: string | SecretsStoreBinding;
+  [key: string]: unknown;
 }
 
 export interface EdgeTutorContext {
@@ -18,20 +26,101 @@ const TTS_MODEL = "gemini-3.8-flash-lite-tts";
 const ttsAudioCache = new Map<string, Uint8Array>();
 const ttsInFlight = new Map<string, Promise<Uint8Array>>();
 
-function resolveGeminiApiKey(env: EdgeTutorEnv): string {
-  const fromEnv = (env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
-  if (fromEnv) return fromEnv;
-  if (typeof process !== "undefined" && process.env) {
-    return (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+const CANDIDATE_GEMINI_KEY_NAMES = [
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_GEMINI_API_KEY",
+  "GEMINI_KEY",
+  "VITE_GEMINI_API_KEY",
+];
+
+async function extractSecretValue(raw: unknown): Promise<string> {
+  if (typeof raw === "string") {
+    return raw.trim();
+  }
+  if (
+    raw &&
+    typeof raw === "object" &&
+    "get" in raw &&
+    typeof (raw as { get?: unknown }).get === "function"
+  ) {
+    try {
+      const resolved = await (raw as { get: () => Promise<unknown> }).get();
+      return typeof resolved === "string" ? resolved.trim() : "";
+    } catch {
+      return "";
+    }
   }
   return "";
 }
 
-function getAiClient(env: EdgeTutorEnv, apiVersion?: string): GoogleGenAI {
-  const apiKey = resolveGeminiApiKey(env);
+async function readKeyFromEnvObject(
+  source: Record<string, unknown> | undefined
+): Promise<string> {
+  if (!source || typeof source !== "object") return "";
+
+  for (const key of CANDIDATE_GEMINI_KEY_NAMES) {
+    const val = await extractSecretValue(source[key]);
+    if (val) return val;
+  }
+
+  // Fallback scan for accidental whitespace or casing differences in Dashboard secret names
+  const allKeys = new Set<string>([
+    ...Object.keys(source),
+    ...(Object.getOwnPropertyNames(source) || []),
+  ]);
+  for (const key of allKeys) {
+    const normalized = key.trim().toUpperCase();
+    if (
+      CANDIDATE_GEMINI_KEY_NAMES.includes(normalized) ||
+      normalized === "GEMINI_API" ||
+      normalized === "GEMINI_API_KEYS"
+    ) {
+      const val = await extractSecretValue(source[key]);
+      if (val) return val;
+    }
+  }
+
+  return "";
+}
+
+async function resolveGeminiApiKey(env?: EdgeTutorEnv): Promise<string> {
+  const fromWorkerEnv = await readKeyFromEnvObject(
+    env as Record<string, unknown> | undefined
+  );
+  if (fromWorkerEnv) return fromWorkerEnv;
+
+  if (typeof process !== "undefined" && process.env) {
+    const fromProcessEnv = await readKeyFromEnvObject(
+      process.env as Record<string, unknown>
+    );
+    if (fromProcessEnv) return fromProcessEnv;
+  }
+
+  try {
+    const cfWorkersSpecifier = "cloudflare:workers";
+    const cfMod = (await import(/* @vite-ignore */ cfWorkersSpecifier)) as {
+      env?: Record<string, unknown>;
+    };
+    const fromCloudflareRuntime = await readKeyFromEnvObject(cfMod?.env);
+    if (fromCloudflareRuntime) return fromCloudflareRuntime;
+  } catch {
+    // Ignore outside Cloudflare workerd runtime (e.g. Node/tsx)
+  }
+
+  return "";
+}
+
+async function getAiClient(
+  env: EdgeTutorEnv,
+  apiVersion?: string
+): Promise<GoogleGenAI> {
+  const apiKey = await resolveGeminiApiKey(env);
   if (!apiKey) {
+    const safeKeys = env && typeof env === "object" ? Object.keys(env) : [];
+    console.error("[EdgeTutor] GEMINI_API_KEY is missing in Worker env. Keys:", safeKeys);
     throw new Error(
-      "GEMINI_API_KEY is not configured on the Cloudflare Worker server."
+      "GEMINI_API_KEY tidak ditemukan pada Worker env saat runtime. Pastikan secret GEMINI_API_KEY dipasang di Worker yang terhubung ke domain superlingo.my.id (bukan hanya di Preview/project lain) lalu deploy ulang."
     );
   }
   return new GoogleGenAI({
@@ -225,7 +314,7 @@ export async function handleTutorScenarioStart(
       );
     }
 
-    const ai = getAiClient(env);
+    const ai = await getAiClient(env);
     const systemInstruction = buildTutorSystemInstruction(
       String(languageName),
       String(nativeName || languageName),
@@ -309,7 +398,7 @@ export async function handleTutorChat(
       );
     }
 
-    const ai = getAiClient(env);
+    const ai = await getAiClient(env);
     const systemInstruction = buildTutorSystemInstruction(
       String(languageName),
       String(nativeName || languageName),
@@ -426,7 +515,7 @@ export async function handleTutorExplainMistake(
       );
     }
 
-    const ai = getAiClient(env);
+    const ai = await getAiClient(env);
     const response = await generateContentWithRetry(ai, {
       contents: [
         `Target Language: ${String(languageName)} (${String(nativeName || languageName)})`,
@@ -492,7 +581,7 @@ export async function handleTutorBasicLesson(
       return jsonResponse(400, { error: "languageName is required." }, request);
     }
 
-    const ai = getAiClient(env);
+    const ai = await getAiClient(env);
     const response = await generateContentWithRetry(ai, {
       contents: `Create a complete absolute-beginner (zero prior knowledge) Indonesian-guided foundation lesson for learning ${String(languageName)} (${String(nativeName || languageName)}).
 Include:
@@ -627,7 +716,7 @@ export async function handleTutorLessonPack(
       );
     }
 
-    const ai = getAiClient(env);
+    const ai = await getAiClient(env);
     const response = await generateContentWithRetry(ai, {
       contents: `Create 3 realistic, everyday conversational exercises for learning ${String(languageName)} (${String(nativeName || languageName)}) at ${String(level || "beginner")} level on the theme "${String(unitTitle)}". Use natural spoken phrasing—never stiff textbook sentences. Include wordBreakdown so learners can inspect the reading and Indonesian meaning of every word.`,
       config: {
@@ -820,7 +909,7 @@ async function synthesizeTtsWavBytes(
   if (existing) return existing;
 
   const promise = (async () => {
-    const ai = getAiClient(env, "v1beta");
+    const ai = await getAiClient(env, "v1beta");
     const styleHint = speechLang
       ? `Natural native speaker of language ${speechLang}, pronouncing clearly and slightly slowly for a language learner.`
       : "Natural native speaker pronouncing clearly and slightly slowly for a language learner.";
@@ -1019,7 +1108,7 @@ export async function handleTtsStream(
       });
     }
 
-    const ai = getAiClient(env, "v1beta");
+    const ai = await getAiClient(env, "v1beta");
     const styleHint = speechLang
       ? `Natural native speaker of language ${speechLang}, pronouncing clearly and slightly slowly for a language learner.`
       : "Natural native speaker pronouncing clearly and slightly slowly for a language learner.";
@@ -1095,6 +1184,14 @@ export async function handleTtsStream(
   }
 }
 
-export function handleHealthCheck(request: Request): Response {
-  return jsonResponse(200, { ok: true, service: "superlingo-tutor" }, request);
+export async function handleHealthCheck(
+  request: Request,
+  env?: EdgeTutorEnv
+): Promise<Response> {
+  const hasGeminiKey = Boolean(await resolveGeminiApiKey(env));
+  return jsonResponse(
+    200,
+    { ok: true, service: "superlingo-tutor", geminiConfigured: hasGeminiKey },
+    request
+  );
 }

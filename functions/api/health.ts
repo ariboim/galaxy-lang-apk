@@ -4,5 +4,5 @@ import {
 } from "../../shared/edgeTutor";
 
 export async function onRequest(context: EdgeTutorContext): Promise<Response> {
-  return handleHealthCheck(context.request);
+  return handleHealthCheck(context.request, context.env);
 }
