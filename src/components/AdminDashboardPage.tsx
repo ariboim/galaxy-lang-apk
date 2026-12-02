@@ -85,10 +85,10 @@ function previewExpiryText(user: AdminManagedUser, days: AdminDurationDays): str
 
 export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) {
   const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [adminUsername, setAdminUsername] = useState<string>("admin");
+  const [adminUsername, setAdminUsername] = useState<string>("");
 
   // Login form state
-  const [loginUsername, setLoginUsername] = useState("admin");
+  const [loginUsername, setLoginUsername] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loggingIn, setLoggingIn] = useState(false);
@@ -244,7 +244,7 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
     setLoginError(null);
     const cleanUser = loginUsername.trim();
     if (!cleanUser || !loginPassword) {
-      setLoginError("Masukkan username dan password admin.");
+      setLoginError("Masukkan username dan password.");
       return;
     }
 
@@ -263,6 +263,9 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
 
   const handleLogout = () => {
     setAdminToken(null);
+    setAdminUsername("");
+    setLoginUsername("");
+    setLoginPassword("");
     setUsers([]);
     setUsersError(null);
     setToast(null);
@@ -486,7 +489,7 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
                     autoComplete="username"
                     value={loginUsername}
                     onChange={(e) => setLoginUsername(e.target.value)}
-                    placeholder="admin"
+                    placeholder="Masukkan username"
                     className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 text-sm text-slate-900"
                   />
                 </div>
@@ -507,7 +510,7 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
                     autoComplete="current-password"
                     value={loginPassword}
                     onChange={(e) => setLoginPassword(e.target.value)}
-                    placeholder="Masukkan password admin"
+                    placeholder="Masukkan password"
                     className="w-full min-h-[44px] pl-10 pr-12 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 text-sm text-slate-900"
                   />
                   <button
