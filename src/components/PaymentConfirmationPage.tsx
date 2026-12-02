@@ -344,6 +344,9 @@ export function PaymentConfirmationPage({
             <div className="rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600 leading-relaxed">
               <p className="font-semibold text-slate-700 mb-1">Format pesan otomatis:</p>
               <p className="italic text-slate-800 break-words">&ldquo;{whatsappMessage}&rdquo;</p>
+              <p className="mt-2 font-bold italic text-slate-800">
+                sertakan bukti transfer/screenshot pembayaran saat konfirmasi ke admin
+              </p>
             </div>
 
             {canOpenWhatsApp ? (
