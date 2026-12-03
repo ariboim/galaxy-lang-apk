@@ -321,9 +321,9 @@ export default function App() {
   ]);
 
   const handleClosePromoBanner = useCallback(() => {
-    markUpgradeBannerClosedInSession();
+    markUpgradeBannerClosedInSession(promoBannerState.reason);
     setPromoBannerState((prev) => ({ ...prev, isOpen: false }));
-  }, []);
+  }, [promoBannerState.reason]);
 
   const handleCloseCheckout = useCallback(() => {
     setCheckoutOpen(false);
@@ -337,7 +337,7 @@ export default function App() {
   }, []);
 
   const handleUpgradeBannerClick = useCallback(() => {
-    markUpgradeBannerClosedInSession();
+    markUpgradeBannerClosedInSession(promoBannerState.reason);
     setPromoBannerState((prev) => ({ ...prev, isOpen: false }));
     if (typeof window !== "undefined") {
       try {
@@ -347,10 +347,14 @@ export default function App() {
       }
     }
     setCheckoutOpen(true);
-  }, []);
+  }, [promoBannerState.reason]);
 
   const handleTutorTrialExhausted = useCallback(() => {
-    if (hasActivePass || checkoutOpen || isUpgradeBannerClosedInSession()) {
+    if (
+      hasActivePass ||
+      checkoutOpen ||
+      isUpgradeBannerClosedInSession("trial_exhausted")
+    ) {
       return;
     }
     setPromoBannerState({ isOpen: true, reason: "trial_exhausted" });

@@ -2,16 +2,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, X } from "lucide-react";
 
 export const UPGRADE_BANNER_CLOSED_KEY = "superlingo_upgrade_banner_closed";
+export const UPGRADE_BANNER_TRIAL_CLOSED_KEY =
+  "superlingo_upgrade_banner_trial_closed";
 export const VISITOR_SEEN_KEY = "superlingo_visited_before";
-export const UPGRADE_BANNER_AUTO_CLOSE_MS = 5000;
+export const UPGRADE_BANNER_AUTO_CLOSE_MS = 15000;
 const FADE_DURATION_MS = 400;
 
 export type UpgradeBannerReason = "new_visitor" | "trial_exhausted";
 
-export function isUpgradeBannerClosedInSession(): boolean {
+function readSessionOrCookieFlag(key: string): boolean {
   if (typeof window === "undefined") return false;
   try {
-    if (window.sessionStorage.getItem(UPGRADE_BANNER_CLOSED_KEY) === "true") {
+    if (window.sessionStorage.getItem(key) === "true") {
       return true;
     }
   } catch {
@@ -22,7 +24,7 @@ export function isUpgradeBannerClosedInSession(): boolean {
       typeof document !== "undefined" &&
       document.cookie
         .split(";")
-        .some((c) => c.trim() === `${UPGRADE_BANNER_CLOSED_KEY}=true`)
+        .some((c) => c.trim() === `${key}=true`)
     ) {
       return true;
     }
@@ -32,26 +34,44 @@ export function isUpgradeBannerClosedInSession(): boolean {
   return false;
 }
 
-export function markUpgradeBannerClosedInSession(): void {
+function writeSessionAndCookieFlag(key: string): void {
   if (typeof window === "undefined") return;
   try {
-    window.sessionStorage.setItem(UPGRADE_BANNER_CLOSED_KEY, "true");
+    window.sessionStorage.setItem(key, "true");
   } catch {
     // ignore sessionStorage errors
   }
   try {
     if (typeof document !== "undefined") {
       // Session-only cookie (no Max-Age / Expires): persists across refreshes & page transitions within the same browser session
-      document.cookie = `${UPGRADE_BANNER_CLOSED_KEY}=true; path=/; SameSite=Lax`;
+      document.cookie = `${key}=true; path=/; SameSite=Lax`;
     }
   } catch {
     // ignore cookie errors
   }
 }
 
+export function isUpgradeBannerClosedInSession(
+  reason: UpgradeBannerReason = "new_visitor"
+): boolean {
+  if (reason === "trial_exhausted") {
+    return readSessionOrCookieFlag(UPGRADE_BANNER_TRIAL_CLOSED_KEY);
+  }
+  return readSessionOrCookieFlag(UPGRADE_BANNER_CLOSED_KEY);
+}
+
+export function markUpgradeBannerClosedInSession(
+  reason: UpgradeBannerReason = "new_visitor"
+): void {
+  writeSessionAndCookieFlag(UPGRADE_BANNER_CLOSED_KEY);
+  if (reason === "trial_exhausted") {
+    writeSessionAndCookieFlag(UPGRADE_BANNER_TRIAL_CLOSED_KEY);
+  }
+}
+
 export function consumeNewVisitorTrigger(): boolean {
   if (typeof window === "undefined") return false;
-  if (isUpgradeBannerClosedInSession()) return false;
+  if (isUpgradeBannerClosedInSession("new_visitor")) return false;
   try {
     const alreadyVisited = window.localStorage.getItem(VISITOR_SEEN_KEY);
     if (alreadyVisited) {
@@ -87,6 +107,8 @@ export function UpgradePromoModal({
   const unmountTimerRef = useRef<number | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const reasonRef = useRef(reason);
+  reasonRef.current = reason;
 
   const clearAllTimers = useCallback(() => {
     if (autoCloseTimerRef.current !== null) {
@@ -103,7 +125,7 @@ export function UpgradePromoModal({
     if (closingRef.current) return;
     closingRef.current = true;
     clearAllTimers();
-    markUpgradeBannerClosedInSession();
+    markUpgradeBannerClosedInSession(reasonRef.current);
     setVisible(false);
 
     unmountTimerRef.current = window.setTimeout(() => {
@@ -152,13 +174,13 @@ export function UpgradePromoModal({
       window.removeEventListener("keydown", handleKeyDown);
       clearAllTimers();
     };
-  }, [beginClose, clearAllTimers, isOpen]);
+  }, [beginClose, clearAllTimers, isOpen, reason]);
 
   if (!rendered) return null;
 
   const handleBannerAction = () => {
     clearAllTimers();
-    markUpgradeBannerClosedInSession();
+    markUpgradeBannerClosedInSession(reasonRef.current);
     setVisible(false);
     setRendered(false);
     onUpgradeClick();
@@ -263,7 +285,7 @@ export function UpgradePromoModal({
           </div>
         </div>
 
-        {/* Smooth 5-second Auto-Close Progress Indicator */}
+        {/* Smooth 15-second Auto-Close Progress Indicator */}
         <div
           aria-hidden="true"
           className="relative z-10 h-1 w-full bg-white/15 overflow-hidden"
