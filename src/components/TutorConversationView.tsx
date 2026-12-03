@@ -65,6 +65,7 @@ interface TutorConversationViewProps {
   onAwardXp: (xp: number) => void;
   onOpenPaywall: () => void;
   onRequireRegistration: () => void;
+  onTrialExhausted?: () => void;
 }
 
 const SCENARIOS = [
@@ -177,6 +178,7 @@ export function TutorConversationView({
   onAwardXp,
   onOpenPaywall,
   onRequireRegistration,
+  onTrialExhausted,
 }: TutorConversationViewProps) {
   const [selectedScenario, setSelectedScenario] = useState(
     () => initialScenario || SCENARIOS[0]
@@ -218,6 +220,22 @@ export function TutorConversationView({
   );
   const isTrialExpired =
     !effectiveIsPremium && !requiresRegistration && remainingTrialSeconds <= 0;
+
+  const onTrialExhaustedRef = useRef(onTrialExhausted);
+  onTrialExhaustedRef.current = onTrialExhausted;
+  const trialExhaustedReportedRef = useRef(false);
+
+  useEffect(() => {
+    if (!quotaHydrated) return;
+    if (isTrialExpired) {
+      if (!trialExhaustedReportedRef.current) {
+        trialExhaustedReportedRef.current = true;
+        onTrialExhaustedRef.current?.();
+      }
+    } else {
+      trialExhaustedReportedRef.current = false;
+    }
+  }, [isTrialExpired, quotaHydrated]);
 
   const [isListening, setIsListening] = useState(false);
   const [speechError, setSpeechError] = useState<string | null>(null);

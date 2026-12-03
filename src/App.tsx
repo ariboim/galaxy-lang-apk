@@ -41,6 +41,13 @@ import { StreakAndLeaderboard } from "./components/StreakAndLeaderboard";
 import { StudyReminderBanner } from "./components/StudyReminderBanner";
 import { StudyScheduleModal } from "./components/StudyScheduleModal";
 import { TutorConversationView } from "./components/TutorConversationView";
+import {
+  UpgradePromoModal,
+  consumeNewVisitorTrigger,
+  isUpgradeBannerClosedInSession,
+  markUpgradeBannerClosedInSession,
+  type UpgradeBannerReason,
+} from "./components/UpgradePromoModal";
 import { getMayarPlan } from "../shared/mayar";
 import { getJourneyUnitsForLevel, LANGUAGES } from "./data/languages";
 import { useGalaxyState } from "./hooks/useGalaxyState";
@@ -76,6 +83,24 @@ import {
   playStudyAlarmChime,
   sendStudyBrowserNotification,
 } from "./utils/alarm";
+
+function isUpgradeOrPricingLocation(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const normalizedPath = window.location.pathname.replace(/\/+$/, "") || "/";
+    const pageParam = (
+      new URLSearchParams(window.location.search).get("page") || ""
+    ).toLowerCase();
+    return (
+      normalizedPath === "/upgrade" ||
+      normalizedPath === "/pricing" ||
+      pageParam === "upgrade" ||
+      pageParam === "pricing"
+    );
+  } catch {
+    return false;
+  }
+}
 
 export default function App() {
   const {
@@ -224,6 +249,11 @@ export default function App() {
       setIsPaymentSuccessRoute(false);
       setIsPaymentConfirmationRoute(false);
       setIsAdminRoute(false);
+      if (isUpgradeOrPricingLocation()) {
+        setCheckoutOpen(true);
+        return;
+      }
+      setCheckoutOpen(false);
       if (normalizedPath === "/dashboard") {
         setActiveTab("dashboard");
         return;
@@ -258,7 +288,73 @@ export default function App() {
   const [languageModalOpen, setLanguageModalOpen] = useState(false);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [openedScheduleFromLangSwitch, setOpenedScheduleFromLangSwitch] = useState(false);
-  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [checkoutOpen, setCheckoutOpen] = useState<boolean>(() =>
+    isUpgradeOrPricingLocation()
+  );
+  const [promoBannerState, setPromoBannerState] = useState<{
+    isOpen: boolean;
+    reason: UpgradeBannerReason;
+  }>({
+    isOpen: false,
+    reason: "new_visitor",
+  });
+
+  useEffect(() => {
+    if (
+      hasActivePass ||
+      isAdminRoute ||
+      isPaymentSuccessRoute ||
+      isPaymentConfirmationRoute ||
+      checkoutOpen
+    ) {
+      return;
+    }
+    if (consumeNewVisitorTrigger()) {
+      setPromoBannerState({ isOpen: true, reason: "new_visitor" });
+    }
+  }, [
+    checkoutOpen,
+    hasActivePass,
+    isAdminRoute,
+    isPaymentConfirmationRoute,
+    isPaymentSuccessRoute,
+  ]);
+
+  const handleClosePromoBanner = useCallback(() => {
+    markUpgradeBannerClosedInSession();
+    setPromoBannerState((prev) => ({ ...prev, isOpen: false }));
+  }, []);
+
+  const handleCloseCheckout = useCallback(() => {
+    setCheckoutOpen(false);
+    if (typeof window !== "undefined" && isUpgradeOrPricingLocation()) {
+      try {
+        window.history.replaceState({}, "", "/");
+      } catch {
+        // ignore history API errors
+      }
+    }
+  }, []);
+
+  const handleUpgradeBannerClick = useCallback(() => {
+    markUpgradeBannerClosedInSession();
+    setPromoBannerState((prev) => ({ ...prev, isOpen: false }));
+    if (typeof window !== "undefined") {
+      try {
+        window.history.pushState({}, "", "/upgrade");
+      } catch {
+        // ignore history API errors
+      }
+    }
+    setCheckoutOpen(true);
+  }, []);
+
+  const handleTutorTrialExhausted = useCallback(() => {
+    if (hasActivePass || checkoutOpen || isUpgradeBannerClosedInSession()) {
+      return;
+    }
+    setPromoBannerState({ isOpen: true, reason: "trial_exhausted" });
+  }, [checkoutOpen, hasActivePass]);
   const [activeLessonNode, setActiveLessonNode] = useState<JourneyNode | null>(null);
   const [activeSectionQuiz, setActiveSectionQuiz] = useState<number | null>(null);
   const [repeatNoticeSection, setRepeatNoticeSection] = useState<number | null>(null);
@@ -1730,6 +1826,7 @@ export default function App() {
                 onAwardXp={handleTutorXpAwarded}
                 onOpenPaywall={() => setCheckoutOpen(true)}
                 onRequireRegistration={() => setActiveTab("dashboard")}
+                onTrialExhausted={handleTutorTrialExhausted}
               />
             )}
 
@@ -1988,7 +2085,7 @@ export default function App() {
 
         <CheckoutModal
           isOpen={checkoutOpen}
-          onClose={() => setCheckoutOpen(false)}
+          onClose={handleCloseCheckout}
           language={activeLanguage}
           activePass={galaxyPass}
           hasActivePass={hasActivePass}
@@ -1997,7 +2094,7 @@ export default function App() {
           userEmail={authUser?.email || ""}
           userName={userProfile?.fullName || authUser?.displayName || ""}
           onRequireAuth={() => {
-            setCheckoutOpen(false);
+            handleCloseCheckout();
             setActiveTab("dashboard");
           }}
           onActivatePass={handleActivatePass}
@@ -2005,6 +2102,20 @@ export default function App() {
             setCheckoutOpen(false);
             openSpecialRoute("konfirmasi-pembayaran");
           }}
+        />
+
+        <UpgradePromoModal
+          isOpen={
+            promoBannerState.isOpen &&
+            !hasActivePass &&
+            !checkoutOpen &&
+            !isAdminRoute &&
+            !isPaymentSuccessRoute &&
+            !isPaymentConfirmationRoute
+          }
+          reason={promoBannerState.reason}
+          onClose={handleClosePromoBanner}
+          onUpgradeClick={handleUpgradeBannerClick}
         />
       </div>
     </ErrorBoundary>
