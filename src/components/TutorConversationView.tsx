@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  ArrowDown,
   Clock,
   Crown,
   Eye,
@@ -226,6 +227,9 @@ export function TutorConversationView({
   const chatFeedRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const startRequestSeqRef = useRef(0);
+  const isNearBottomRef = useRef(true);
+  const forceScrollNextRef = useRef(false);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
   const virtualKeyboard = useMemo(
@@ -476,7 +480,13 @@ export function TutorConversationView({
     setInputText("");
     setExpandedMistakes({});
     setMessages([]);
+    isNearBottomRef.current = true;
+    forceScrollNextRef.current = true;
+    setShowScrollToBottom(false);
     setLoadingStart(true);
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 22_000);
 
     try {
       const headers = await getOptionalAuthHeaders();
@@ -487,6 +497,7 @@ export function TutorConversationView({
       const res = await fetch(buildApiUrl("/api/tutor/scenario-start"), {
         method: "POST",
         headers,
+        signal: controller.signal,
         body: JSON.stringify({
           languageCode: language.code,
           languageName: language.name,
@@ -534,8 +545,14 @@ export function TutorConversationView({
       }
 
       const nextTutorName = data.tutorName || "Elena";
-      const openerText = data.reply || language.greeting;
-      const openerTranslation = data.translationId || language.greetingId;
+      const openerText = typeof data.reply === "string" ? data.reply.trim() : "";
+      if (!openerText) {
+        throw new Error(
+          "Balasan pembuka AI Tutor dari server kosong. Silakan tap Retry."
+        );
+      }
+      const openerTranslation =
+        typeof data.translationId === "string" ? data.translationId.trim() : "";
       const openerSuggestions = Array.isArray(data.suggestions)
         ? data.suggestions
         : [];
@@ -563,12 +580,16 @@ export function TutorConversationView({
       );
     } catch (err) {
       if (reqSeq !== startRequestSeqRef.current) return;
+      const isAbort = err instanceof DOMException && err.name === "AbortError";
       setError(
-        err instanceof Error
-          ? err.message
-          : "Gagal terhubung ke AI Tutor. Silakan tap Retry."
+        isAbort
+          ? "Koneksi ke AI Tutor melebihi batas waktu. Silakan tap Retry."
+          : err instanceof Error
+            ? err.message
+            : "Gagal terhubung ke AI Tutor. Silakan tap Retry."
       );
     } finally {
+      window.clearTimeout(timeoutId);
       if (reqSeq === startRequestSeqRef.current) {
         setLoadingStart(false);
       }
@@ -599,17 +620,78 @@ export function TutorConversationView({
     };
   }, [startConversation]);
 
+  const scrollChatToBottom = useCallback(
+    (behavior: ScrollBehavior = "smooth") => {
+      const container = chatFeedRef.current;
+      if (!container) return;
+      window.requestAnimationFrame(() => {
+        const el = chatFeedRef.current;
+        if (!el) return;
+        el.scrollTo({
+          top: el.scrollHeight,
+          behavior,
+        });
+        isNearBottomRef.current = true;
+        setShowScrollToBottom(false);
+      });
+    },
+    []
+  );
+
+  const handleChatScroll = useCallback(() => {
+    const el = chatFeedRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom <= 88;
+    isNearBottomRef.current = nearBottom;
+    setShowScrollToBottom(!nearBottom && messages.length > 1);
+  }, [messages.length]);
+
   useEffect(() => {
     const container = chatFeedRef.current;
     if (!container) return;
-    const frame = window.requestAnimationFrame(() => {
-      container.scrollTo({
-        top: container.scrollHeight,
-        behavior: messages.length <= 1 ? "auto" : "smooth",
-      });
+
+    const shouldAutoScroll =
+      forceScrollNextRef.current || isNearBottomRef.current;
+
+    if (!shouldAutoScroll) {
+      handleChatScroll();
+      return;
+    }
+
+    const behavior: ScrollBehavior = messages.length <= 1 ? "auto" : "smooth";
+    scrollChatToBottom(behavior);
+
+    // Re-check after layout/Ideas bar/mistake cards finish settling
+    const settleTimer = window.setTimeout(() => {
+      if (forceScrollNextRef.current || isNearBottomRef.current) {
+        scrollChatToBottom(behavior);
+      }
+      forceScrollNextRef.current = false;
+    }, 90);
+
+    return () => window.clearTimeout(settleTimer);
+  }, [
+    messages,
+    sending,
+    loadingStart,
+    error,
+    expandedMistakes,
+    handleChatScroll,
+    scrollChatToBottom,
+  ]);
+
+  useEffect(() => {
+    const container = chatFeedRef.current;
+    if (!container || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (isNearBottomRef.current) {
+        container.scrollTop = container.scrollHeight;
+      }
     });
-    return () => window.cancelAnimationFrame(frame);
-  }, [messages, sending]);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [requiresRegistration]);
 
   const handleListen = useCallback(
     (key: string, textToSpeak: string, toggleIfActive = true) => {
@@ -651,7 +733,10 @@ export function TutorConversationView({
     [audioKey, audioStatus, language.speechLang]
   );
 
-  const sendMessage = async (textOverride?: string) => {
+  const sendMessage = async (
+    textOverride?: string,
+    options?: { retryUserMsgId?: string }
+  ) => {
     const text = (textOverride ?? inputText).trim();
     if (!text || sending || loadingStart) return;
 
@@ -667,6 +752,10 @@ export function TutorConversationView({
       return;
     }
 
+    const baseMessages = options?.retryUserMsgId
+      ? messages.filter((m) => m.id !== options.retryUserMsgId)
+      : messages;
+
     const now = Date.now();
     const userMsg: TutorMessage = {
       id: `user-${now}`,
@@ -675,11 +764,14 @@ export function TutorConversationView({
       timestamp: now,
     };
 
-    const nextHistory = [...messages, userMsg];
+    const nextHistory = [...baseMessages, userMsg];
     const recentHistoryPayload = nextHistory
       .slice(-10)
       .map((m) => ({ role: m.role, text: m.text }));
 
+    forceScrollNextRef.current = true;
+    isNearBottomRef.current = true;
+    setShowScrollToBottom(false);
     setMessages(nextHistory);
     setInputText("");
     setError(null);
@@ -687,6 +779,10 @@ export function TutorConversationView({
 
     const deltaToSync = unsyncedDeltaRef.current;
     unsyncedDeltaRef.current = 0;
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 22_000);
+    let receivedHttpResponse = false;
 
     try {
       const headers = await getOptionalAuthHeaders();
@@ -697,6 +793,7 @@ export function TutorConversationView({
       const res = await fetch(buildApiUrl("/api/tutor/chat"), {
         method: "POST",
         headers,
+        signal: controller.signal,
         body: JSON.stringify({
           languageCode: language.code,
           languageName: language.name,
@@ -716,6 +813,7 @@ export function TutorConversationView({
           clientUpdatedAtMs: localCached.updatedAtMs || Date.now(),
         }),
       });
+      receivedHttpResponse = true;
 
       const result = (await res.json().catch(() => ({}))) as {
         tutorName?: string;
@@ -743,7 +841,6 @@ export function TutorConversationView({
             TUTOR_TRIAL_LIMIT_SECONDS,
             Date.now()
           );
-          setSending(false);
           return;
         }
         throw new Error(
@@ -752,7 +849,13 @@ export function TutorConversationView({
       }
 
       const replyId = `tutor-${Date.now()}`;
-      const replyText = result.reply || "...";
+      const replyText = typeof result.reply === "string" ? result.reply.trim() : "";
+      if (!replyText) {
+        throw new Error(
+          "Balasan AI Tutor dari server kosong atau tidak valid. Silakan tap Retry."
+        );
+      }
+
       const suggestions = Array.isArray(result.suggestions)
         ? result.suggestions
         : [];
@@ -760,7 +863,8 @@ export function TutorConversationView({
         id: replyId,
         role: "tutor",
         text: replyText,
-        translationId: result.translationId || "",
+        translationId:
+          typeof result.translationId === "string" ? result.translationId.trim() : "",
         hasMistake: Boolean(result.hasMistake),
         mistakeExplanation: result.mistakeExplanation || "",
         nativeSuggestion: result.nativeSuggestion || "",
@@ -772,6 +876,9 @@ export function TutorConversationView({
         setTutorName(result.tutorName);
       }
 
+      if (isNearBottomRef.current) {
+        forceScrollNextRef.current = true;
+      }
       setMessages((prev) => [...prev, tutorReply]);
       if (tutorReply.hasMistake) {
         setExpandedMistakes((prev) => ({ ...prev, [tutorReply.id]: true }));
@@ -783,8 +890,10 @@ export function TutorConversationView({
           : 15
       );
 
-      handleListen(tutorReply.id, replyText, false);
+      // Prefetch audio silently in background so the bubble stays cleanly ready ("Tap to Listen")
+      // instead of blocking or showing "Memuat..." after async chat fetch.
       const audioQueue = [
+        { text: replyText, speechLang: language.speechLang },
         ...(tutorReply.nativeSuggestion
           ? [{ text: tutorReply.nativeSuggestion, speechLang: language.speechLang }]
           : []),
@@ -793,16 +902,21 @@ export function TutorConversationView({
           speechLang: language.speechLang,
         })),
       ];
-      if (audioQueue.length > 0) {
-        prefetchNativeAudio(audioQueue, 4);
-      }
+      prefetchNativeAudio(audioQueue, 5);
     } catch (err) {
+      if (!receivedHttpResponse && deltaToSync > 0) {
+        unsyncedDeltaRef.current += deltaToSync;
+      }
+      const isAbort = err instanceof DOMException && err.name === "AbortError";
       setError(
-        err instanceof Error
-          ? err.message
-          : "Gagal terhubung ke AI Tutor. Silakan tap Retry."
+        isAbort
+          ? "Respons AI Tutor melebihi batas waktu. Silakan tap Retry."
+          : err instanceof Error
+            ? err.message
+            : "Gagal terhubung ke AI Tutor. Silakan tap Retry."
       );
     } finally {
+      window.clearTimeout(timeoutId);
       setSending(false);
     }
   };
@@ -922,11 +1036,11 @@ export function TutorConversationView({
   const latestTutorMsg = [...messages].reverse().find((m) => m.role === "tutor");
 
   return (
-    <section className="w-full min-w-0 max-w-full bg-white rounded-2xl sm:rounded-3xl border border-slate-200 flex flex-col h-[calc(100dvh-13.5rem)] sm:h-[calc(100dvh-13rem)] lg:h-[calc(100dvh-8rem)] min-h-[420px] lg:max-h-[780px] overflow-hidden">
-      {/* Header */}
-      <div className="shrink-0 p-4 sm:p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-12 h-12 rounded-2xl overflow-hidden bg-sky-100 border border-sky-200 shrink-0 flex items-center justify-center">
+    <section className="w-full min-w-0 max-w-full bg-white rounded-2xl sm:rounded-3xl border border-slate-200 flex flex-col h-[calc(100dvh-9rem)] sm:h-[calc(100dvh-10.5rem)] lg:h-[calc(100dvh-7.5rem)] min-h-[480px] lg:max-h-[820px] overflow-hidden">
+      {/* Compact Header */}
+      <div className="shrink-0 px-3 py-2 sm:px-5 sm:py-3.5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl overflow-hidden bg-sky-100 border border-sky-200 shrink-0 flex items-center justify-center">
             {!avatarFailed ? (
               <img
                 src="/src/assets/images/superlingo_tutor_avatar.jpg"
@@ -936,16 +1050,16 @@ export function TutorConversationView({
                 className="w-full h-full object-cover"
               />
             ) : (
-              <span className="font-display font-bold text-sky-700 text-lg">
+              <span className="font-display font-bold text-sky-700 text-base sm:text-lg">
                 {tutorName[0]}
               </span>
             )}
           </div>
-          <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate leading-tight">
               {tutorName} · {language.flag} {language.name} Native Tutor
             </h2>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-slate-500 mt-0.5">
               <span className="truncate">
                 {selectedScenario.title} ·{" "}
                 {level.charAt(0).toUpperCase() + level.slice(1)}
@@ -983,11 +1097,11 @@ export function TutorConversationView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 self-end sm:self-auto">
           <button
             type="button"
             onClick={() => setShowHints((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg sm:rounded-xl border border-slate-200 text-[11px] sm:text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
             {showHints ? (
               <EyeOff className="w-3.5 h-3.5" />
@@ -1001,7 +1115,7 @@ export function TutorConversationView({
             type="button"
             onClick={() => void startConversation()}
             disabled={loadingStart || isTrialExpired || requiresRegistration}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg sm:rounded-xl border border-slate-200 text-[11px] sm:text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw
               className={`w-3.5 h-3.5 ${loadingStart ? "animate-spin" : ""}`}
@@ -1012,7 +1126,7 @@ export function TutorConversationView({
       </div>
 
       {/* Topic / Conversation Mode Switcher */}
-      <div className="w-full min-w-0 max-w-full shrink-0 px-4 sm:px-5 py-2.5 border-b border-slate-100 bg-slate-50/70 flex items-center gap-1.5 overflow-x-auto">
+      <div className="w-full min-w-0 max-w-full shrink-0 px-2.5 sm:px-5 py-1.5 sm:py-2 border-b border-slate-100 bg-slate-50/70 flex items-center gap-1.5 overflow-x-auto">
         {SCENARIOS.map((sc) => {
           const active = selectedScenario.title === sc.title;
           return (
@@ -1021,7 +1135,7 @@ export function TutorConversationView({
               type="button"
               disabled={isTrialExpired}
               onClick={() => setSelectedScenario(sc)}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-60 ${
+              className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-60 ${
                 active
                   ? "bg-sky-500 text-white"
                   : "bg-white text-slate-600 border border-slate-200 hover:text-slate-900"
@@ -1058,10 +1172,12 @@ export function TutorConversationView({
         </div>
       ) : (
         <>
-          <div
-            ref={chatFeedRef}
-            className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4"
-          >
+          <div className="relative flex-1 min-h-0 flex flex-col">
+            <div
+              ref={chatFeedRef}
+              onScroll={handleChatScroll}
+              className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 sm:p-5 space-y-3 sm:space-y-4"
+            >
             {loadingStart ? (
               <div className="py-12 text-center space-y-2">
                 <Loader2 className="w-7 h-7 text-sky-500 animate-spin mx-auto" />
@@ -1096,7 +1212,7 @@ export function TutorConversationView({
                     } space-y-2`}
                   >
                     <div
-                      className={`max-w-[88%] sm:max-w-[78%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                      className={`max-w-[92%] sm:max-w-[82%] rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 text-sm leading-relaxed ${
                         isTutor
                           ? "bg-sky-50 border border-sky-200 text-slate-900 rounded-tl-sm"
                           : "bg-sky-500 text-white rounded-tr-sm"
@@ -1171,7 +1287,7 @@ export function TutorConversationView({
                     </div>
 
                     {isTutor && msg.hasMistake && mistakeOpen && (
-                      <div className="max-w-[88%] sm:max-w-[78%] p-3.5 rounded-2xl bg-amber-50/80 border border-amber-200 text-xs text-slate-700 space-y-1.5">
+                      <div className="max-w-[92%] sm:max-w-[82%] p-3 sm:p-3.5 rounded-2xl bg-amber-50/80 border border-amber-200 text-xs text-slate-700 space-y-1.5">
                         <p className="font-extrabold text-amber-900">
                           Tips Biar Makin Natural
                         </p>
@@ -1242,10 +1358,9 @@ export function TutorConversationView({
                         .reverse()
                         .find((m) => m.role === "user");
                       if (lastUser) {
-                        setMessages((prev) =>
-                          prev.filter((m) => m.id !== lastUser.id)
-                        );
-                        void sendMessage(lastUser.text);
+                        void sendMessage(lastUser.text, {
+                          retryUserMsgId: lastUser.id,
+                        });
                       } else {
                         void startConversation();
                       }
@@ -1256,6 +1371,18 @@ export function TutorConversationView({
                   Retry
                 </button>
               </div>
+            )}
+            </div>
+
+            {showScrollToBottom && !loadingStart && (
+              <button
+                type="button"
+                onClick={() => scrollChatToBottom("smooth")}
+                className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-10 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/85 hover:bg-slate-900 text-white text-[11px] font-bold shadow-md backdrop-blur-sm transition-all cursor-pointer whitespace-nowrap"
+              >
+                <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                <span>Ke pesan terbaru</span>
+              </button>
             )}
           </div>
 
@@ -1288,8 +1415,8 @@ export function TutorConversationView({
             !isTrialExpired &&
             latestTutorMsg?.suggestions &&
             latestTutorMsg.suggestions.length > 0 && (
-              <div className="w-full min-w-0 max-w-full shrink-0 px-4 sm:px-5 py-2 border-t border-slate-100 bg-slate-50/50 flex items-center gap-2 overflow-x-auto">
-                <span className="text-xs font-semibold text-slate-400 shrink-0">
+              <div className="w-full min-w-0 max-w-full shrink-0 px-2.5 sm:px-5 py-1.5 sm:py-2 border-t border-slate-100 bg-slate-50/50 flex items-center gap-1.5 sm:gap-2 overflow-x-auto">
+                <span className="text-[11px] sm:text-xs font-semibold text-slate-400 shrink-0">
                   Ideas:
                 </span>
                 {latestTutorMsg.suggestions.map((sug, idx) => (
@@ -1297,7 +1424,7 @@ export function TutorConversationView({
                     key={idx}
                     type="button"
                     onClick={() => void sendMessage(sug.target)}
-                    className="min-h-[44px] px-3 py-1.5 rounded-2xl bg-white border border-slate-200 hover:border-sky-300 hover:bg-sky-50 text-left shrink-0 flex flex-col justify-center transition-colors cursor-pointer"
+                    className="min-h-[38px] sm:min-h-[44px] px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-xl sm:rounded-2xl bg-white border border-slate-200 hover:border-sky-300 hover:bg-sky-50 text-left shrink-0 flex flex-col justify-center transition-colors cursor-pointer"
                   >
                     <p className="text-xs font-bold text-slate-800 whitespace-nowrap">
                       {sug.target}
@@ -1332,20 +1459,20 @@ export function TutorConversationView({
               e.preventDefault();
               void sendMessage();
             }}
-            className="shrink-0 p-3 sm:p-4 border-t border-slate-200 bg-white space-y-2"
+            className="shrink-0 px-2.5 py-2 sm:p-3.5 border-t border-slate-200 bg-white space-y-1.5"
           >
             {speechError && (
               <p className="text-xs text-amber-700 font-medium px-1">
                 {speechError}
               </p>
             )}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 disabled={isTrialExpired || loadingStart}
                 onClick={handleToggleSpeech}
                 title={speechSupported ? "Tap to Speak" : "Voice fallback"}
-                className={`min-h-[46px] px-3.5 rounded-2xl font-bold text-xs inline-flex items-center gap-1.5 border-b-4 transition-all shrink-0 cursor-pointer disabled:opacity-50 ${
+                className={`h-10 sm:h-11 px-3 sm:px-3.5 rounded-xl sm:rounded-2xl font-bold text-xs inline-flex items-center gap-1.5 border-b-4 transition-all shrink-0 cursor-pointer disabled:opacity-50 ${
                   isListening
                     ? "bg-rose-500 border-rose-700 text-white"
                     : "bg-sky-100 border-sky-300 text-sky-800 hover:bg-sky-200"
@@ -1370,17 +1497,17 @@ export function TutorConversationView({
                 onChange={(e) => setInputText(e.target.value)}
                 placeholder={
                   isTrialExpired
-                    ? "Kuota Free Trial habis — Upgrade ke PREMIUM untuk lanjut chat"
-                    : `Ngobrol bebas dalam ${language.name}...`
+                    ? "Trial habis — Upgrade PREMIUM"
+                    : `Tulis pesan (${language.name})...`
                 }
-                className="flex-1 min-w-0 h-11 px-4 rounded-2xl border border-slate-200 bg-slate-50 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-sky-500 disabled:bg-slate-100 disabled:text-slate-400"
+                className="flex-1 min-w-0 h-10 sm:h-11 px-3 sm:px-4 rounded-xl sm:rounded-2xl border border-slate-200 bg-slate-50 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-sky-500 disabled:bg-slate-100 disabled:text-slate-400"
               />
 
               <button
                 type="submit"
                 disabled={!inputText.trim() || sending || isTrialExpired || loadingStart}
                 aria-label="Send reply"
-                className="min-h-[46px] min-w-[46px] px-4 rounded-2xl bg-sky-500 hover:bg-sky-600 disabled:bg-slate-200 disabled:border-slate-300 disabled:text-slate-400 text-white border-b-4 border-sky-700 flex items-center justify-center transition-all shrink-0 cursor-pointer"
+                className="h-10 w-10 sm:h-11 sm:w-auto sm:min-w-[46px] sm:px-4 rounded-xl sm:rounded-2xl bg-sky-500 hover:bg-sky-600 disabled:bg-slate-200 disabled:border-slate-300 disabled:text-slate-400 text-white border-b-4 border-sky-700 flex items-center justify-center transition-all shrink-0 cursor-pointer"
               >
                 <Send className="w-4 h-4" />
               </button>

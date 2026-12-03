@@ -246,24 +246,36 @@ async function fetchTtsWav(text: string, speechLang: string): Promise<ArrayBuffe
   if (existing) return existing;
 
   const promise = (async () => {
-    const res = await fetch(buildApiUrl("/api/tts"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, speechLang }),
-    });
-    const contentType = res.headers.get("content-type") || "";
-    if (!res.ok || contentType.includes("text/html")) {
-      if (res.status === 404 || res.status === 405 || contentType.includes("text/html")) {
-        serverTtsUnavailable = true;
+    const controller = new AbortController();
+    const timer =
+      typeof window !== "undefined"
+        ? window.setTimeout(() => controller.abort(), 8000)
+        : null;
+    try {
+      const res = await fetch(buildApiUrl("/api/tts"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, speechLang }),
+        signal: controller.signal,
+      });
+      const contentType = res.headers.get("content-type") || "";
+      if (!res.ok || contentType.includes("text/html")) {
+        if (res.status === 404 || res.status === 405 || contentType.includes("text/html")) {
+          serverTtsUnavailable = true;
+        }
+        throw new Error(`TTS failed with status ${res.status}`);
       }
-      throw new Error(`TTS failed with status ${res.status}`);
+      const buf = await res.arrayBuffer();
+      if (!buf || buf.byteLength < 44) {
+        throw new Error("Invalid audio buffer returned.");
+      }
+      cacheWavBuffer(key, buf);
+      return buf;
+    } finally {
+      if (timer !== null && typeof window !== "undefined") {
+        window.clearTimeout(timer);
+      }
     }
-    const buf = await res.arrayBuffer();
-    if (!buf || buf.byteLength < 44) {
-      throw new Error("Invalid audio buffer returned.");
-    }
-    cacheWavBuffer(key, buf);
-    return buf;
   })();
 
   inFlightTts.set(key, promise);
@@ -452,6 +464,14 @@ async function playStreamedTtsPcm(
 
   const controller = new AbortController();
   activeAbortController = controller;
+  let timedOut = false;
+  const streamTimer =
+    typeof window !== "undefined"
+      ? window.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, 8000)
+      : null;
 
   try {
     const res = await fetch(buildApiUrl("/api/tts/stream"), {
@@ -460,6 +480,9 @@ async function playStreamedTtsPcm(
       body: JSON.stringify({ text, speechLang }),
       signal: controller.signal,
     });
+    if (streamTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(streamTimer);
+    }
 
     if (gen !== activeGeneration) return "aborted";
 
@@ -598,8 +621,14 @@ async function playStreamedTtsPcm(
 
     return "played";
   } catch (err) {
+    if (streamTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(streamTimer);
+    }
     if (activeAbortController === controller) {
       activeAbortController = null;
+    }
+    if (timedOut) {
+      return "fallback";
     }
     if (gen !== activeGeneration || (err instanceof DOMException && err.name === "AbortError")) {
       return "aborted";

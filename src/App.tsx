@@ -1515,7 +1515,13 @@ export default function App() {
         </header>
 
         {/* Main Responsive Layout (Mobile Full, Tablet Centered max-w-4xl, Desktop App Shell) */}
-        <div className="flex-1 w-full max-w-full md:max-w-4xl lg:max-w-6xl xl:max-w-7xl mx-auto px-4 md:px-6 pt-3 sm:pt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start min-w-0">
+        <div
+          className={`flex-1 w-full max-w-full md:max-w-4xl lg:max-w-6xl xl:max-w-7xl mx-auto ${
+            activeTab === "speak"
+              ? "px-2 sm:px-4 md:px-6 pt-2 sm:pt-5"
+              : "px-4 md:px-6 pt-3 sm:pt-6"
+          } grid grid-cols-1 lg:grid-cols-12 gap-6 items-start min-w-0`}
+        >
           {/* Left Navigation Rail (Desktop) */}
           <aside className="hidden lg:flex lg:col-span-3 flex-col gap-3 sticky top-20 min-w-0 max-w-full">
             <nav className="bg-white rounded-3xl border border-slate-200 p-3 space-y-1">
@@ -1526,7 +1532,12 @@ export default function App() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setActiveTab(item.id)}
+                    onClick={() => {
+                      if (item.id === "speak") {
+                        setTutorScenario(null);
+                      }
+                      setActiveTab(item.id);
+                    }}
                     className={`w-full flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-bold transition-colors whitespace-nowrap cursor-pointer ${
                       active
                         ? "bg-sky-50 text-sky-700 border border-sky-200"
@@ -1880,7 +1891,12 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => {
+                  if (item.id === "speak") {
+                    setTutorScenario(null);
+                  }
+                  setActiveTab(item.id);
+                }}
                 className={`h-full flex flex-col items-center justify-center gap-1 text-[10px] font-bold cursor-pointer ${
                   active ? "text-sky-600" : "text-slate-500"
                 }`}

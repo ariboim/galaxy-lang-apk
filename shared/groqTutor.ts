@@ -221,8 +221,12 @@ function sanitizeSuggestions(raw: unknown): TutorChatSuggestion[] {
   return out;
 }
 
+function stripThinkingTags(rawText: string): string {
+  return rawText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+}
+
 function extractJsonObject(rawText: string): Record<string, unknown> | null {
-  const trimmed = rawText.trim();
+  const trimmed = stripThinkingTags(rawText);
   if (!trimmed) return null;
 
   try {
@@ -262,6 +266,35 @@ function extractJsonObject(rawText: string): Record<string, unknown> | null {
   return null;
 }
 
+function extractTutorReplyText(
+  parsed: Record<string, unknown> | null,
+  rawContent: string
+): string {
+  if (parsed) {
+    for (const key of ["reply", "response", "message", "text", "answer"]) {
+      const val = parsed[key];
+      if (typeof val === "string" && val.trim()) {
+        return val.trim();
+      }
+    }
+  }
+
+  const cleanedRaw = stripThinkingTags(rawContent);
+  if (
+    !cleanedRaw ||
+    cleanedRaw.startsWith("{") ||
+    cleanedRaw.startsWith("```") ||
+    /"(reply|translationId|suggestions)"\s*:/.test(cleanedRaw)
+  ) {
+    throw new GroqTutorError(
+      502,
+      "Format balasan AI Tutor tidak valid atau terpotong. Silakan tap Retry."
+    );
+  }
+
+  return cleanedRaw.slice(0, 600);
+}
+
 export class GroqTutorError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -295,113 +328,135 @@ async function callGroqChatCompletions(params: {
   for (let i = 0; i < modelsToTry.length; i += 1) {
     const model = modelsToTry[i];
     const isGptOss = model.toLowerCase().includes("gpt-oss");
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), GROQ_TIMEOUT_MS);
+    let useJsonFormat = true;
 
-    try {
-      const requestBody: Record<string, unknown> = {
-        model,
-        temperature: params.temperature ?? 0.75,
-        max_tokens: isGptOss
-          ? Math.max(params.maxTokens ?? 650, 1200)
-          : (params.maxTokens ?? 650),
-        response_format: { type: "json_object" },
-        messages: params.messages,
-      };
-      if (isGptOss) {
-        requestBody.reasoning_effort = "low";
-      }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), GROQ_TIMEOUT_MS);
 
-      const response = await fetch(GROQ_CHAT_COMPLETIONS_URL, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(requestBody),
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        const errBody = await response.text().catch(() => "");
-        let providerMsg = `HTTP ${response.status}`;
-        try {
-          const parsedErr = JSON.parse(errBody) as {
-            error?: { message?: string };
-          };
-          if (parsedErr?.error?.message) {
-            providerMsg = parsedErr.error.message;
-          }
-        } catch {
-          if (errBody.trim()) {
-            providerMsg = errBody.slice(0, 180);
-          }
+      try {
+        const requestBody: Record<string, unknown> = {
+          model,
+          temperature: params.temperature ?? 0.75,
+          messages: params.messages,
+        };
+        if (useJsonFormat) {
+          requestBody.response_format = { type: "json_object" };
+        }
+        if (isGptOss) {
+          requestBody.max_completion_tokens = Math.max(
+            params.maxTokens ?? 1200,
+            1800
+          );
+          requestBody.reasoning_effort = "low";
+        } else {
+          requestBody.max_tokens = params.maxTokens ?? 650;
         }
 
-        const isRetryable =
-          response.status === 429 ||
-          response.status === 500 ||
-          response.status === 502 ||
-          response.status === 503 ||
-          response.status === 504 ||
-          response.status === 404;
+        const response = await fetch(GROQ_CHAT_COMPLETIONS_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(requestBody),
+          signal: controller.signal,
+        });
 
-        lastError = new GroqTutorError(
-          response.status === 429 || response.status >= 500 ? 503 : response.status,
-          response.status === 401 || response.status === 403
-            ? "GROQ_API_KEY tidak valid atau ditolak oleh server Groq."
-            : response.status === 429
-              ? "Server AI Tutor sedang sibuk karena banyak permintaan. Silakan tap Retry sesaat lagi."
-              : `Gagal menghubungi AI Tutor Groq (${providerMsg}).`
-        );
+        if (!response.ok) {
+          const errBody = await response.text().catch(() => "");
+          let providerMsg = `HTTP ${response.status}`;
+          try {
+            const parsedErr = JSON.parse(errBody) as {
+              error?: { message?: string };
+            };
+            if (parsedErr?.error?.message) {
+              providerMsg = parsedErr.error.message;
+            }
+          } catch {
+            if (errBody.trim()) {
+              providerMsg = errBody.slice(0, 180);
+            }
+          }
 
-        if (isRetryable && i < modelsToTry.length - 1) {
-          continue;
+          if (
+            response.status === 400 &&
+            useJsonFormat &&
+            /response_format|json_object/i.test(providerMsg)
+          ) {
+            useJsonFormat = false;
+            continue;
+          }
+
+          const isRetryable =
+            response.status === 429 ||
+            response.status === 500 ||
+            response.status === 502 ||
+            response.status === 503 ||
+            response.status === 504 ||
+            response.status === 404;
+
+          lastError = new GroqTutorError(
+            response.status === 429 || response.status >= 500
+              ? 503
+              : response.status,
+            response.status === 401 || response.status === 403
+              ? "GROQ_API_KEY tidak valid atau ditolak oleh server Groq."
+              : response.status === 429
+                ? "Server AI Tutor sedang sibuk karena banyak permintaan. Silakan tap Retry sesaat lagi."
+                : `Gagal menghubungi AI Tutor Groq (${providerMsg}).`
+          );
+
+          if (isRetryable && i < modelsToTry.length - 1) {
+            break;
+          }
+          throw lastError;
         }
-        throw lastError;
-      }
 
-      const data = (await response.json()) as {
-        choices?: Array<{
-          message?: { content?: string };
-        }>;
-      };
-      const rawContent = data?.choices?.[0]?.message?.content?.trim() || "";
-      if (!rawContent) {
+        const data = (await response.json()) as {
+          choices?: Array<{
+            message?: { content?: string | null; refusal?: string | null };
+          }>;
+        };
+        const rawContent = data?.choices?.[0]?.message?.content?.trim() || "";
+        if (!rawContent) {
+          throw new GroqTutorError(
+            502,
+            "AI Tutor tidak mengembalikan isi balasan. Silakan tap Retry."
+          );
+        }
+
+        return { rawContent, modelUsed: model };
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          lastError = new GroqTutorError(
+            504,
+            "Respons AI Tutor melebihi batas waktu. Silakan tap Retry untuk mencoba lagi."
+          );
+          if (i < modelsToTry.length - 1) break;
+          throw lastError;
+        }
+        if (err instanceof GroqTutorError) {
+          lastError = err;
+          if (
+            (err.status === 503 || err.status === 504) &&
+            i < modelsToTry.length - 1
+          ) {
+            break;
+          }
+          throw err;
+        }
+        lastError = err;
+        if (i < modelsToTry.length - 1) break;
         throw new GroqTutorError(
           502,
-          "AI Tutor tidak mengembalikan balasan. Silakan tap Retry."
+          err instanceof Error
+            ? err.message
+            : "Gagal terhubung ke server AI Tutor."
         );
+      } finally {
+        clearTimeout(timer);
       }
-
-      return { rawContent, modelUsed: model };
-    } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
-        lastError = new GroqTutorError(
-          504,
-          "Respons AI Tutor melebihi batas waktu. Silakan tap Retry untuk mencoba lagi."
-        );
-        if (i < modelsToTry.length - 1) continue;
-        throw lastError;
-      }
-      if (err instanceof GroqTutorError) {
-        lastError = err;
-        if (
-          (err.status === 503 || err.status === 504) &&
-          i < modelsToTry.length - 1
-        ) {
-          continue;
-        }
-        throw err;
-      }
-      lastError = err;
-      if (i < modelsToTry.length - 1) continue;
-      throw new GroqTutorError(
-        502,
-        err instanceof Error ? err.message : "Gagal terhubung ke server AI Tutor."
-      );
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -473,14 +528,11 @@ export async function generateGroqTutorGreeting(params: {
   });
 
   const parsed = extractJsonObject(rawContent);
-  const reply =
-    parsed && typeof parsed.reply === "string" && parsed.reply.trim()
-      ? parsed.reply.trim()
-      : rawContent.slice(0, 400);
+  const reply = extractTutorReplyText(parsed, rawContent);
   const translationId =
     parsed && typeof parsed.translationId === "string" && parsed.translationId.trim()
       ? parsed.translationId.trim()
-      : `Halo ${learnerName}! Yuk ngobrol santai dalam bahasa ${languageName} tentang apa saja hari ini.`;
+      : "";
   const suggestions = parsed ? sanitizeSuggestions(parsed.suggestions) : [];
 
   return {
@@ -523,16 +575,16 @@ export async function generateGroqTutorReply(params: {
     `You are ${tutorName}, a warm, empathetic, funny, human-like native ${languageName} (${nativeName}) friend and conversational tutor on Superlingo.`,
     `You are having an open-ended, free-flowing casual conversation ("ngobrol ngalor-ngidul", santai, diskusi, atau curhat) with an Indonesian learner named "${learnerName}".`,
     topicTitle && !topicTitle.toLowerCase().includes("bebas")
-      ? `Current starting vibe: "${topicTitle}" (${topicContext}), but ALWAYS follow wherever ${learnerName} takes the conversation naturally.`
+      ? `Optional background setting: "${topicTitle}" (${topicContext}). NEVER force scripted questionnaire questions from this topic if ${learnerName} is just saying hi or talking about something else—always react naturally to ${learnerName}'s actual message first.`
       : `No rigid script or quiz rules—just chat like real friends about whatever ${learnerName} brings up.`,
     levelGuide,
     `Language & Correction Rules:`,
-    `1. Write "reply" STRICTLY in ${languageName} (using authentic script when applicable), reacting genuinely to what ${learnerName} shared and keeping the chat alive with a natural follow-up thought or question.`,
+    `1. React directly and genuinely to what ${learnerName} just wrote ("${String(params.userMessage).trim().slice(0, 120)}"). Write "reply" STRICTLY in ${languageName} (using authentic script when applicable) and keep the conversation flowing warmly.`,
     `2. Write "translationId" as a natural, casual Indonesian translation of your "reply".`,
     `3. Check ${learnerName}'s message gently & supportively:`,
     `   - If ${learnerName} wrote in Indonesian (or mixed Indonesian) because they're stuck or curhat, understand them warmly in "reply", set "hasMistake": true, explain warmly in Indonesian in "mistakeExplanation" how to express that thought naturally in ${languageName}, and put the natural phrasing in "nativeSuggestion".`,
     `   - If ${learnerName} attempted ${languageName} and has a noticeable grammar/vocabulary/word-order slip, set "hasMistake": true, explain gently & encouragingly in casual Indonesian in "mistakeExplanation", and provide the natural native phrasing in "nativeSuggestion".`,
-    `   - Do NOT nitpick minor missing diacritics/accents or tiny typos if the sentence is already natural and clear—in that case set "hasMistake": false, "mistakeExplanation": "", "nativeSuggestion": "".`,
+    `   - Do NOT nitpick simple greetings like "Hi"/"Halo" or minor missing diacritics/accents—in that case set "hasMistake": false, "mistakeExplanation": "", "nativeSuggestion": "".`,
     `4. Always provide 2-3 short, realistic "suggestions" (${languageName} + Indonesian meaning) tailored directly to your latest reply so ${learnerName} can tap an idea OR type freely.`,
     `Respond ONLY with valid JSON:`,
     `{`,
@@ -581,14 +633,11 @@ export async function generateGroqTutorReply(params: {
     env: params.env,
     messages: messagesPayload,
     temperature: 0.78,
-    maxTokens: 650,
+    maxTokens: 700,
   });
 
   const parsed = extractJsonObject(rawContent);
-  const reply =
-    parsed && typeof parsed.reply === "string" && parsed.reply.trim()
-      ? parsed.reply.trim()
-      : rawContent.slice(0, 600);
+  const reply = extractTutorReplyText(parsed, rawContent);
   const translationId =
     parsed &&
     typeof parsed.translationId === "string" &&
