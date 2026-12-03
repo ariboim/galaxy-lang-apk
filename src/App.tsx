@@ -40,6 +40,7 @@ import { SectionQuizModal } from "./components/SectionQuizModal";
 import { StreakAndLeaderboard } from "./components/StreakAndLeaderboard";
 import { StudyReminderBanner } from "./components/StudyReminderBanner";
 import { StudyScheduleModal } from "./components/StudyScheduleModal";
+import { SuperlingoFunGame } from "./components/SuperlingoFunGame";
 import { TutorConversationView } from "./components/TutorConversationView";
 import {
   UpgradePromoModal,
@@ -360,6 +361,7 @@ export default function App() {
     setPromoBannerState({ isOpen: true, reason: "trial_exhausted" });
   }, [checkoutOpen, hasActivePass]);
   const [activeLessonNode, setActiveLessonNode] = useState<JourneyNode | null>(null);
+  const [funGameOpen, setFunGameOpen] = useState(false);
   const [activeSectionQuiz, setActiveSectionQuiz] = useState<number | null>(null);
   const [repeatNoticeSection, setRepeatNoticeSection] = useState<number | null>(null);
   const [tutorScenario, setTutorScenario] = useState<{
@@ -1057,6 +1059,18 @@ export default function App() {
       addedXp: earned,
     });
   };
+
+  const handleFunGameXpAwarded = useCallback(
+    (earned: number, practiceMinutes = 2, accuracyScore = 95) => {
+      addXpAndCompleteNode(null, earned, practiceMinutes, accuracyScore);
+      pushProgressToCloud({
+        addedMinutes: practiceMinutes,
+        nextScore: accuracyScore,
+        addedXp: earned,
+      });
+    },
+    [addXpAndCompleteNode, pushProgressToCloud]
+  );
 
   const handleActivatePass = useCallback(
     (
@@ -1806,6 +1820,7 @@ export default function App() {
                   setOpenedScheduleFromLangSwitch(false);
                   setScheduleModalOpen(true);
                 }}
+                onOpenFunGame={() => setFunGameOpen(true)}
               />
             )}
 
@@ -2106,6 +2121,15 @@ export default function App() {
             setCheckoutOpen(false);
             openSpecialRoute("konfirmasi-pembayaran");
           }}
+        />
+
+        <SuperlingoFunGame
+          isOpen={funGameOpen}
+          language={activeLanguage}
+          level={level}
+          onChangeLevel={handleChangeLevel}
+          onClose={() => setFunGameOpen(false)}
+          onAwardXp={handleFunGameXpAwarded}
         />
 
         <UpgradePromoModal

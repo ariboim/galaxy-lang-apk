@@ -6,6 +6,7 @@ import {
   CalendarClock,
   Check,
   Crown,
+  Gamepad2,
   Languages,
   Lock,
   Mic,
@@ -16,6 +17,7 @@ import {
   Type,
   Volume2,
 } from "lucide-react";
+import { getLevelMetaForFunGame } from "../data/funGameData";
 import { getJourneyUnitsForLevel } from "../data/languages";
 import type { DifficultyLevel, JourneyNode, LanguageItem, StudySchedule } from "../types";
 import { formatStudyDaysSummary } from "../utils/alarm";
@@ -42,6 +44,7 @@ interface JourneyPathProps {
   schedule: StudySchedule;
   hasSavedSchedule: boolean;
   onOpenSchedule: () => void;
+  onOpenFunGame?: () => void;
 }
 
 const LEVELS: {
@@ -91,6 +94,7 @@ export function JourneyPath({
   schedule,
   hasSavedSchedule,
   onOpenSchedule,
+  onOpenFunGame,
 }: JourneyPathProps) {
   const [mascotFailed, setMascotFailed] = useState(false);
   const [chestFailed, setChestFailed] = useState(false);
@@ -259,6 +263,47 @@ export function JourneyPath({
           </div>
         </div>
       </section>
+
+      {onOpenFunGame && (() => {
+        const gameMeta = getLevelMetaForFunGame(level);
+        return (
+          <section
+            aria-label="Superlingo Fun Game"
+            className="w-full min-w-0 max-w-full rounded-2xl sm:rounded-3xl border border-sky-200 bg-gradient-to-r from-sky-50 via-indigo-50/70 to-emerald-50/70 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs"
+          >
+            <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+              <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                <Gamepad2 className="w-6 h-6" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-sm sm:text-base font-extrabold text-slate-900">
+                    Superlingo Fun Game
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-extrabold border ${gameMeta.badgeClass}`}
+                  >
+                    {level.toUpperCase()} · {gameMeta.modeTitle}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {language.flag} {language.name} — {gameMeta.modeSubtitle}{" "}
+                  <span className="font-bold text-sky-700">({gameMeta.xpRange})</span>
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenFunGame}
+              className="min-h-[44px] w-full sm:w-auto px-5 py-2.5 rounded-2xl bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-600 hover:to-indigo-700 text-white text-xs sm:text-sm font-extrabold border-b-4 border-indigo-800 active:translate-y-0.5 transition-all inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>Mainkan Fun Game</span>
+            </button>
+          </section>
+        );
+      })()}
 
       {/* Units & Sinuous Node Path */}
       <div className="space-y-8">
