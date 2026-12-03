@@ -26,7 +26,6 @@ import {
   formatCountdown,
   readPendingMayarCheckout,
 } from "./components/CheckoutModal";
-import { DemoControls } from "./components/DemoControls";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HeadsetTipCard } from "./components/HeadsetTipCard";
 import { JourneyPath } from "./components/JourneyPath";
@@ -64,7 +63,6 @@ import {
 } from "./services/userAccountService";
 import type {
   AppTab,
-  DemoModeState,
   DifficultyLevel,
   GalaxyPass,
   JourneyNode,
@@ -105,14 +103,12 @@ export default function App() {
     activeSchedule,
     hasSavedSchedule,
     saveStudySchedule,
-    demoModeState,
     markTrialUsed,
     addXpAndCompleteNode,
     recordSectionQuizPass,
     activatePass,
     clearPass,
     mergeCloudProgress,
-    setDemoState,
     resetForFreshTrial,
   } = useGalaxyState();
 
@@ -694,18 +690,6 @@ export default function App() {
       });
     }
   }, [authUser, hasActivePass, markTrialUsed]);
-
-  const handleSelectDemoState = useCallback(
-    (state: DemoModeState) => {
-      setDemoState(state);
-      if (state === "trial_available" && authUser) {
-        void syncTrialUsedToFirestore(authUser.uid, false, false).catch((err) => {
-          console.error("Free trial demo sync warning:", err);
-        });
-      }
-    },
-    [authUser, setDemoState]
-  );
 
   const pushProgressToCloud = useCallback(
     (overrides?: {
@@ -2021,11 +2005,6 @@ export default function App() {
             setCheckoutOpen(false);
             openSpecialRoute("konfirmasi-pembayaran");
           }}
-        />
-
-        <DemoControls
-          currentState={demoModeState}
-          onSelectState={handleSelectDemoState}
         />
       </div>
     </ErrorBoundary>
