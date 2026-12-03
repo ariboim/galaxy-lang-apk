@@ -365,7 +365,7 @@ export function TutorConversationView({
   const latestTutorMsg = [...messages].reverse().find((m) => m.role === "tutor");
 
   return (
-    <section className="bg-white rounded-3xl border border-slate-200 flex flex-col h-[calc(100dvh-13.5rem)] sm:h-[calc(100dvh-13rem)] lg:h-[calc(100dvh-8rem)] min-h-[420px] lg:max-h-[780px] overflow-hidden">
+    <section className="w-full min-w-0 max-w-full bg-white rounded-2xl sm:rounded-3xl border border-slate-200 flex flex-col h-[calc(100dvh-13.5rem)] sm:h-[calc(100dvh-13rem)] lg:h-[calc(100dvh-8rem)] min-h-[420px] lg:max-h-[780px] overflow-hidden">
       {/* Header */}
       <div className="shrink-0 p-4 sm:p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -420,7 +420,7 @@ export function TutorConversationView({
       </div>
 
       {/* Scenario Switcher */}
-      <div className="shrink-0 px-4 sm:px-5 py-2.5 border-b border-slate-100 bg-slate-50/70 flex items-center gap-1.5 overflow-x-auto">
+      <div className="w-full min-w-0 max-w-full shrink-0 px-4 sm:px-5 py-2.5 border-b border-slate-100 bg-slate-50/70 flex items-center gap-1.5 overflow-x-auto">
         {SCENARIOS.map((sc) => {
           const active = selectedScenario.title === sc.title;
           return (
@@ -663,7 +663,7 @@ export function TutorConversationView({
             !loadingStart &&
             ((latestTutorMsg?.suggestions && latestTutorMsg.suggestions.length > 0) ||
               isScenarioComplete) && (
-              <div className="shrink-0 px-4 sm:px-5 py-2 border-t border-slate-100 bg-slate-50/50 flex items-center gap-2 overflow-x-auto">
+              <div className="w-full min-w-0 max-w-full shrink-0 px-4 sm:px-5 py-2 border-t border-slate-100 bg-slate-50/50 flex items-center gap-2 overflow-x-auto">
                 <span className="text-xs font-semibold text-slate-400 shrink-0">
                   {isScenarioComplete ? "Selesai:" : "Ideas:"}
                 </span>

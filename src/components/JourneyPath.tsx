@@ -110,9 +110,9 @@ export function JourneyPath({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 w-full min-w-0 max-w-full">
       {/* Hero Greeting & Level Bar */}
-      <section className="rounded-3xl border border-slate-200 bg-gradient-to-br from-sky-50/90 via-white to-white p-5 sm:p-6">
+      <section className="w-full min-w-0 max-w-full rounded-2xl sm:rounded-3xl border border-slate-200 bg-gradient-to-br from-sky-50/90 via-white to-white p-4 sm:p-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
           <div className="flex items-center gap-4">
             <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl bg-white border border-sky-100 p-1.5 overflow-hidden shrink-0 flex items-center justify-center shadow-xs">
@@ -179,12 +179,12 @@ export function JourneyPath({
           </div>
         </div>
 
-        <div className="mt-5 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1.5">
+        <div className="mt-5 pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 min-w-0">
+          <div className="space-y-1.5 min-w-0 max-w-full">
             <div
               role="tablist"
               aria-label="Pilih level pembelajaran"
-              className="inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-2xl"
+              className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-2xl max-w-full"
             >
               {LEVELS.map((lvl) => {
                 const active = level === lvl.id;
@@ -195,7 +195,7 @@ export function JourneyPath({
                     role="tab"
                     aria-selected={active}
                     onClick={() => onChangeLevel(lvl.id)}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`min-w-0 px-2 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-extrabold transition-all whitespace-nowrap text-center truncate cursor-pointer ${
                       active
                         ? lvl.activeClass
                         : "text-slate-600 hover:text-slate-900 hover:bg-white/70"
@@ -206,7 +206,7 @@ export function JourneyPath({
                 );
               })}
             </div>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-slate-600 leading-relaxed">
               <span className="font-extrabold text-slate-800">
                 {(LEVELS.find((l) => l.id === level) || LEVELS[0]).label}:
               </span>{" "}
@@ -296,31 +296,31 @@ export function JourneyPath({
           <section
             key={unit.id}
             id={`journey-section-${sectionNumber}`}
-            className="space-y-6 scroll-mt-24"
+            className="space-y-6 scroll-mt-24 w-full min-w-0 max-w-full"
           >
             <div
               className={`${
                 lockedBySectionQuiz ? "bg-slate-600 border-slate-700" : `${unit.accentBg} ${unit.accentBorder}`
-              } text-white rounded-3xl p-5 border-b-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors`}
+              } text-white rounded-2xl sm:rounded-3xl p-4 sm:p-5 border-b-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors w-full min-w-0 max-w-full`}
             >
-              <div>
+              <div className="min-w-0">
                 <p className="text-xs font-bold text-white/85">
                   Section {sectionNumber} · Unit {unit.number}
                   {lockedBySectionQuiz
                     ? ` · Terkunci (Lulus Quiz Section ${unitIndex} ≥ 80%)`
                     : ""}
                 </p>
-                <h2 className="text-xl font-extrabold tracking-tight mt-0.5">{unit.title}</h2>
-                <p className="text-sm text-white/90 mt-1">{unit.description}</p>
+                <h2 className="text-lg sm:text-xl font-extrabold tracking-tight mt-0.5 break-words">{unit.title}</h2>
+                <p className="text-xs sm:text-sm text-white/90 mt-1 leading-relaxed">{unit.description}</p>
               </div>
-              <span className="text-xs font-bold bg-white/20 px-3.5 py-2 rounded-2xl whitespace-nowrap self-start sm:self-center tabular-nums">
+              <span className="text-xs font-bold bg-white/20 px-3.5 py-2 rounded-2xl whitespace-nowrap self-start sm:self-center tabular-nums shrink-0">
                 {sectionCompletedCount}/{visibleNodes.length} Completed
               </span>
             </div>
 
             {repeatNoticeSection === sectionNumber && (
-              <div className="rounded-2xl border border-sky-200 bg-sky-50/80 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-sky-950">
-                <div className="flex items-start sm:items-center gap-2.5">
+              <div className="rounded-2xl border border-sky-200 bg-sky-50/80 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-sky-950 w-full min-w-0 max-w-full">
+                <div className="flex items-start sm:items-center gap-2.5 min-w-0">
                   <RotateCcw className="w-4 h-4 text-sky-600 shrink-0 mt-0.5 sm:mt-0" />
                   <p className="font-semibold leading-relaxed">
                     Silakan ulangi lesson di Section {sectionNumber} di bawah ini untuk memantapkan materi sebelum mencoba Quiz Section {sectionNumber} lagi.
@@ -329,14 +329,14 @@ export function JourneyPath({
                 <button
                   type="button"
                   onClick={onDismissRepeatNotice}
-                  className="text-xs font-bold text-sky-700 hover:text-sky-900 self-end sm:self-center cursor-pointer whitespace-nowrap"
+                  className="text-xs font-bold text-sky-700 hover:text-sky-900 self-end sm:self-center cursor-pointer whitespace-nowrap shrink-0"
                 >
                   Tutup
                 </button>
               </div>
             )}
 
-            <div className="flex flex-col items-center gap-6 py-2">
+            <div className="flex flex-col items-center gap-6 py-2 w-full min-w-0 overflow-x-clip">
               {visibleNodes.map((node, idx) => {
                 const isCompleted = completedNodeIds.includes(node.id);
                 const lockedByRegistration = requiresRegistration;
@@ -360,9 +360,9 @@ export function JourneyPath({
                 };
                 const offsetClass =
                   node.offset === "left"
-                    ? "-translate-x-8 sm:-translate-x-14"
+                    ? "-translate-x-6 sm:-translate-x-12"
                     : node.offset === "right"
-                      ? "translate-x-8 sm:translate-x-14"
+                      ? "translate-x-6 sm:translate-x-12"
                       : "translate-x-0";
 
                 const isCurrentNext =
@@ -471,7 +471,7 @@ export function JourneyPath({
             {/* Premium Section Transition Quiz Gate */}
             {hasActivePass && !lockedBySectionQuiz && (
               <div
-                className={`rounded-3xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                className={`rounded-2xl sm:rounded-3xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 w-full min-w-0 max-w-full ${
                   sectionPassed
                     ? "border-emerald-200 bg-emerald-50/50"
                     : allSectionLessonsDone
@@ -515,7 +515,7 @@ export function JourneyPath({
                 <button
                   type="button"
                   onClick={() => onStartSectionQuiz(sectionNumber)}
-                  className={`min-h-[44px] px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`min-h-[44px] w-full sm:w-auto px-4 sm:px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer sm:whitespace-nowrap text-center shrink-0 ${
                     sectionPassed
                       ? "border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-800"
                       : "bg-sky-500 hover:bg-sky-600 text-white border-b-4 border-sky-700 active:translate-y-0.5"

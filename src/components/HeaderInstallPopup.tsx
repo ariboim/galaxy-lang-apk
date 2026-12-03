@@ -41,9 +41,9 @@ export function HeaderInstallPopup() {
         <div
           role="region"
           aria-label="Install Aplikasi Superlingo"
-          className="w-full border-t border-sky-100 bg-gradient-to-r from-sky-50/95 via-white to-sky-50/95"
+          className="w-full max-w-full overflow-x-clip border-t border-sky-100 bg-gradient-to-r from-sky-50/95 via-white to-sky-50/95"
         >
-          <div className="max-w-7xl mx-auto px-2.5 sm:px-6 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-4">
+          <div className="w-full max-w-6xl xl:max-w-7xl mx-auto px-2.5 sm:px-6 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-4 min-w-0">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <img
                 src="/pwa-192x192.png"

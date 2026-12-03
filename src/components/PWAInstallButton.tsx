@@ -81,17 +81,17 @@ export function PWAInstallButton({ variant = "banner" }: PWAInstallButtonProps) 
       {variant === "banner" && (
         <section
           aria-label="Install Aplikasi Superlingo"
-          className="lg:hidden rounded-3xl border-2 border-sky-300 bg-gradient-to-r from-sky-50 via-white to-sky-50/50 p-3.5 flex items-center justify-between gap-3 shadow-sm"
+          className="lg:hidden w-full min-w-0 max-w-full rounded-2xl sm:rounded-3xl border-2 border-sky-300 bg-gradient-to-r from-sky-50 via-white to-sky-50/50 p-3 sm:p-3.5 flex items-center justify-between gap-2.5 sm:gap-3 shadow-sm"
         >
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
             <img
               src="/pwa-192x192.png"
               alt="Superlingo - AI Language Tutor"
-              className="w-12 h-12 rounded-2xl border border-sky-200 object-contain bg-white p-0.5 shrink-0 shadow-xs"
+              className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl border border-sky-200 object-contain bg-white p-0.5 shrink-0 shadow-xs"
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1">
-                <h2 className="text-sm font-extrabold text-slate-900 truncate">Superlingo</h2>
+                <h2 className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">Superlingo</h2>
                 <CheckCircle2 className="w-3.5 h-3.5 text-sky-600 shrink-0" />
               </div>
               <p className="text-[11px] font-medium text-slate-600 truncate">
@@ -103,9 +103,9 @@ export function PWAInstallButton({ variant = "banner" }: PWAInstallButtonProps) 
           <button
             type="button"
             onClick={handleInstallClick}
-            className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-extrabold border-b-4 border-sky-700 active:translate-y-0.5 transition-all inline-flex items-center gap-1.5 shrink-0 shadow-xs cursor-pointer whitespace-nowrap"
+            className="min-h-[40px] sm:min-h-[44px] px-3 sm:px-4 py-2 rounded-xl sm:rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-[11px] sm:text-xs font-extrabold border-b-4 border-sky-700 active:translate-y-0.5 transition-all inline-flex items-center gap-1.5 shrink-0 shadow-xs cursor-pointer whitespace-nowrap"
           >
-            <Download className="w-4 h-4 shrink-0" />
+            <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             <span>Install Aplikasi</span>
           </button>
         </section>

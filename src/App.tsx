@@ -1366,10 +1366,10 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <div className="min-h-screen bg-[#F8FBFF] text-slate-900 pb-20 lg:pb-6 flex flex-col">
+      <div className="min-h-dvh w-full max-w-full overflow-x-clip bg-[#F8FBFF] text-slate-900 pb-24 lg:pb-8 flex flex-col">
         {/* Top Status Bar */}
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
-          <div className="max-w-7xl mx-auto h-14 sm:h-16 px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-4">
+        <header className="sticky top-0 z-30 w-full max-w-full overflow-x-clip bg-white/95 backdrop-blur-md border-b border-slate-200">
+          <div className="w-full max-w-6xl xl:max-w-7xl mx-auto h-14 sm:h-16 px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-4 min-w-0">
             <div className="flex items-center shrink-0">
               <button
                 type="button"
@@ -1378,7 +1378,7 @@ export default function App() {
                 className="group flex items-center justify-center shrink-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 cursor-pointer"
               >
                 {!logoFailed ? (
-                  <span className="w-12 h-12 sm:w-14 sm:h-14 overflow-hidden flex items-center justify-center rounded-xl shrink-0">
+                  <span className="w-10 h-10 sm:w-12 sm:h-12 overflow-hidden flex items-center justify-center rounded-xl shrink-0">
                     <img
                       src="/assets/aistudio/1796017701864_ec9fc373.jpg"
                       alt="Superlingo — AI Language Tutor"
@@ -1395,31 +1395,31 @@ export default function App() {
             </div>
 
             {/* Active Language + Streak + XP + Trial/Pass + Account + Add to Home Screen */}
-            <div className="flex items-center gap-1 sm:gap-3 shrink-0">
+            <div className="flex items-center justify-end gap-1 sm:gap-2.5 md:gap-3 min-w-0 max-w-full">
               <button
                 type="button"
                 onClick={() => setLanguageModalOpen(true)}
-                className="h-9 sm:h-10 px-2 sm:px-3 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 flex items-center gap-1 text-sm font-bold text-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                className="h-8 sm:h-10 px-1.5 sm:px-3 rounded-xl sm:rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 flex items-center gap-0.5 sm:gap-1.5 text-xs sm:text-sm font-bold text-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
                 aria-label="Change active language"
               >
-                <span className="text-base sm:text-lg leading-none">{activeLanguage.flag}</span>
+                <span className="text-sm sm:text-lg leading-none">{activeLanguage.flag}</span>
                 <span className="hidden sm:inline">{activeLanguage.name}</span>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                <ChevronDown className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-slate-400 shrink-0" />
               </button>
 
               <div
-                className="h-9 sm:h-10 px-1.5 sm:px-2 flex items-center gap-1 text-xs sm:text-sm font-extrabold text-amber-600 tabular-nums whitespace-nowrap shrink-0"
+                className="h-8 sm:h-10 px-1 sm:px-2 flex items-center gap-0.5 sm:gap-1 text-[11px] sm:text-sm font-extrabold text-amber-600 tabular-nums whitespace-nowrap shrink-0"
                 title="Daily Streak"
               >
-                <Flame className="w-4 h-4 fill-amber-500 text-amber-500" />
+                <Flame className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-amber-500 text-amber-500 shrink-0" />
                 <span>{streak}</span>
               </div>
 
               <div
-                className="h-9 sm:h-10 px-1.5 sm:px-2 flex items-center gap-1 text-xs sm:text-sm font-extrabold text-sky-600 tabular-nums whitespace-nowrap shrink-0"
+                className="h-8 sm:h-10 px-1 sm:px-2 flex items-center gap-0.5 sm:gap-1 text-[11px] sm:text-sm font-extrabold text-sky-600 tabular-nums whitespace-nowrap shrink-0"
                 title="Total XP"
               >
-                <Zap className="w-4 h-4 fill-sky-500 text-sky-500" />
+                <Zap className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-sky-500 text-sky-500 shrink-0" />
                 <span>{xp} XP</span>
               </div>
 
@@ -1428,7 +1428,7 @@ export default function App() {
                 onClick={() =>
                   requiresRegistration ? setActiveTab("dashboard") : setCheckoutOpen(true)
                 }
-                className={`h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-2xl text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                className={`h-8 sm:h-10 px-2 sm:px-3.5 rounded-xl sm:rounded-2xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center gap-1 sm:gap-1.5 transition-all cursor-pointer ${
                   hasActivePass
                     ? "bg-emerald-600 text-white border border-emerald-700 hover:bg-emerald-700"
                     : requiresRegistration
@@ -1440,25 +1440,24 @@ export default function App() {
               >
                 {hasActivePass ? (
                   <>
-                    <Crown className="w-3.5 h-3.5 text-amber-300 fill-amber-300 shrink-0" />
-                    <span className="hidden md:inline">PREMIUM</span>
-                    <span className="md:hidden">PREMIUM</span>
+                    <Crown className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-300 fill-amber-300 shrink-0" />
+                    <span>PREMIUM</span>
                   </>
                 ) : requiresRegistration ? (
                   <>
-                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <Lock className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
                     <span className="hidden sm:inline">Daftar · Free Trial</span>
                     <span className="sm:hidden">Daftar</span>
                   </>
                 ) : effectiveIsTrialAvailable ? (
                   <>
-                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <Clock className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
                     <span className="hidden sm:inline">1 Free Trial</span>
                     <span className="sm:hidden">Trial</span>
                   </>
                 ) : (
                   <>
-                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <Lock className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
                     <span>Upgrade</span>
                   </>
                 )}
@@ -1468,7 +1467,7 @@ export default function App() {
                 type="button"
                 onClick={() => setActiveTab("dashboard")}
                 aria-label={isVerifiedAuthenticated ? "Buka Dashboard Personal" : "Masuk atau Daftar Akun"}
-                className={`h-9 sm:h-10 px-2.5 sm:px-3 rounded-2xl border text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                className={`h-8 w-8 sm:w-auto sm:h-10 sm:px-3 rounded-xl sm:rounded-2xl border text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   activeTab === "dashboard"
                     ? "bg-slate-900 text-white border-slate-900"
                     : isVerifiedAuthenticated
@@ -1488,10 +1487,10 @@ export default function App() {
           <HeaderInstallPopup />
         </header>
 
-        {/* Main 3-Column Desktop / Responsive Layout */}
-        <div className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 pt-3 sm:pt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Main Responsive Layout (Mobile Full, Tablet Centered max-w-4xl, Desktop App Shell) */}
+        <div className="flex-1 w-full max-w-full md:max-w-4xl lg:max-w-6xl xl:max-w-7xl mx-auto px-4 md:px-6 pt-3 sm:pt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start min-w-0">
           {/* Left Navigation Rail (Desktop) */}
-          <aside className="hidden lg:flex lg:col-span-3 flex-col gap-2 sticky top-22">
+          <aside className="hidden lg:flex lg:col-span-3 flex-col gap-3 sticky top-20 min-w-0 max-w-full">
             <nav className="bg-white rounded-3xl border border-slate-200 p-3 space-y-1">
               {navItems.map((item) => {
                 const Icon = item.icon;
@@ -1622,7 +1621,7 @@ export default function App() {
           </aside>
 
           {/* Center Interactive Stage */}
-          <main className="lg:col-span-6 space-y-4 sm:space-y-6 min-w-0">
+          <main className="w-full min-w-0 max-w-full lg:col-span-9 xl:col-span-6 space-y-4 sm:space-y-6">
             <PWAInstallButton variant="banner" />
             {activeReminderTime && (
               <StudyReminderBanner
@@ -1820,8 +1819,8 @@ export default function App() {
             )}
           </main>
 
-          {/* Right Rail: Daily Streak & Leaderboard (Desktop) */}
-          <aside className="hidden lg:block lg:col-span-3 sticky top-22">
+          {/* Right Rail: Daily Streak & Leaderboard (Wide Desktop) */}
+          <aside className="hidden xl:block xl:col-span-3 sticky top-20 min-w-0 max-w-full">
             <StreakAndLeaderboard
               streak={streak}
               xp={xp}
@@ -1836,7 +1835,7 @@ export default function App() {
 
         {/* Mobile Bottom Tab Bar (Thumb Zone) */}
         <nav
-          className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 h-16 grid grid-cols-5 items-center"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-30 w-full max-w-full bg-white/95 backdrop-blur-md border-t border-slate-200 h-16 grid grid-cols-5 items-center"
           aria-label="Primary mobile navigation"
         >
           {navItems.map((item) => {

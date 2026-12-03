@@ -18,12 +18,12 @@ export function DemoControls({
   const [expanded, setExpanded] = useState(false);
 
   return (
-    <div className="fixed bottom-[70px] right-3 lg:bottom-4 lg:right-4 z-40">
+    <div className="fixed bottom-[72px] right-3 lg:bottom-4 lg:right-4 z-40 max-w-[calc(100%-24px)]">
       <div className="bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl shadow-lg overflow-hidden">
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors w-full cursor-pointer whitespace-nowrap"
+          className="flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors w-full cursor-pointer whitespace-nowrap"
         >
           <SlidersHorizontal className="w-3.5 h-3.5 text-sky-600 shrink-0" />
           <span>Demo Controls</span>
