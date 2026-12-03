@@ -1,5 +1,5 @@
 import {
-  blockOrDeleteUserByAdmin,
+  blockUserByAdmin,
   verifyAdminSessionToken,
   type AdminEnv,
 } from "../../../shared/admin";
@@ -65,16 +65,17 @@ export async function onRequest(context: AdminBlockUserContext): Promise<Respons
       return jsonRes(400, { ok: false, error: "Format email pengguna tidak valid." }, request);
     }
 
-    const blocked = await blockOrDeleteUserByAdmin({ env, email });
+    const blocked = await blockUserByAdmin({ env, email });
 
     return jsonRes(
       200,
       {
         ok: true,
         email: blocked.email,
+        user: blocked.user,
         storageMode: blocked.storageMode,
         warning: blocked.error,
-        message: `Pengguna ${blocked.email} berhasil diblokir dan dihapus. Akun tersebut tidak dapat masuk dan harus mendaftar ulang dengan status Free Trial baru.`,
+        message: `Pengguna ${blocked.email} berhasil diblokir. Pengguna tersebut tidak dapat masuk atau mendaftar ulang hingga Anda klik "Buka Blokir".`,
       },
       request
     );
@@ -83,7 +84,7 @@ export async function onRequest(context: AdminBlockUserContext): Promise<Respons
       400,
       {
         ok: false,
-        error: err instanceof Error ? err.message : "Gagal memblokir atau menghapus pengguna.",
+        error: err instanceof Error ? err.message : "Gagal memblokir pengguna.",
       },
       request
     );

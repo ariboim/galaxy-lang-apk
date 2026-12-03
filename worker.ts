@@ -7,6 +7,8 @@ import { onRequest as onAdminLoginRequest } from "./functions/api/admin/login";
 import { onRequest as onAdminUsersRequest } from "./functions/api/admin/users";
 import { onRequest as onAdminActivateRequest } from "./functions/api/admin/activate";
 import { onRequest as onAdminBlockUserRequest } from "./functions/api/admin/block-user";
+import { onRequest as onAdminUnblockUserRequest } from "./functions/api/admin/unblock-user";
+import { onRequest as onAdminDeleteUserRequest } from "./functions/api/admin/delete-user";
 import { onRequest as onAdminChangePasswordRequest } from "./functions/api/admin/change-password";
 import { onRequest as onTutorScenarioStartRequest } from "./functions/api/tutor/scenario-start";
 import { onRequest as onTutorChatRequest } from "./functions/api/tutor/chat";
@@ -108,6 +110,14 @@ export default {
 
       if (pathname === "/api/admin/block-user") {
         return await onAdminBlockUserRequest({ request, env });
+      }
+
+      if (pathname === "/api/admin/unblock-user") {
+        return await onAdminUnblockUserRequest({ request, env });
+      }
+
+      if (pathname === "/api/admin/delete-user") {
+        return await onAdminDeleteUserRequest({ request, env });
       }
 
       if (pathname === "/api/admin/change-password") {

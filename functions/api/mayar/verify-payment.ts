@@ -1,6 +1,10 @@
 import firebaseConfig from "../../../firebase-applet-config.json";
 import { buildCorsHeaders, verifyFirebaseIdTokenEdge } from "../../../shared/edgeAuthEmail";
 import {
+  isUserBlockedInStore,
+  type AdminEnv,
+} from "../../../shared/admin";
+import {
   activateVerifiedPaymentInSupabase,
   getMayarPlan,
   resolveSupabaseApiKey,
@@ -231,6 +235,19 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
           needsEmail: true,
           message:
             "Masukkan email yang Anda gunakan saat membayar di Mayar atau ID transaksi untuk mengecek aktivasi paket.",
+        },
+        request
+      );
+    }
+
+    if (targetEmail && (await isUserBlockedInStore(targetEmail, env as AdminEnv))) {
+      return jsonResponse(
+        403,
+        {
+          ok: false,
+          status: "error",
+          blocked: true,
+          error: "Akun Anda telah diblokir oleh Administrator",
         },
         request
       );

@@ -134,6 +134,28 @@ export interface VerifiedMayarPayment {
 
 const verifiedPaymentsByEmail = new Map<string, VerifiedMayarPayment[]>();
 const verifiedPaymentsByTxId = new Map<string, VerifiedMayarPayment>();
+const accountResetCutoffByEmail = new Map<string, number>();
+
+export const ACCOUNT_RESET_MARKER_PREFIX = "__superlingo_reset__:";
+
+export function toAccountResetMarkerEmail(email: string): string {
+  return `${ACCOUNT_RESET_MARKER_PREFIX}${email.trim().toLowerCase()}@internal.local`;
+}
+
+export function setAccountResetCutoffMs(email: string, resetAtMs: number): void {
+  const clean = email.trim().toLowerCase();
+  if (!clean || !Number.isFinite(resetAtMs) || resetAtMs <= 0) return;
+  const prev = accountResetCutoffByEmail.get(clean) || 0;
+  if (resetAtMs > prev) {
+    accountResetCutoffByEmail.set(clean, resetAtMs);
+  }
+}
+
+export function getAccountResetCutoffMsFromMemory(email: string): number {
+  const clean = email.trim().toLowerCase();
+  if (!clean) return 0;
+  return accountResetCutoffByEmail.get(clean) || 0;
+}
 
 export function recordAdminActivatedPayment(params: {
   email: string;
@@ -145,6 +167,8 @@ export function recordAdminActivatedPayment(params: {
 }): VerifiedMayarPayment {
   const email = params.email.trim().toLowerCase();
   const plan = getMayarPlan(params.planId);
+  const cutoff = getAccountResetCutoffMsFromMemory(email);
+  const safePaidAt = Math.max(params.activatedAt, cutoff > 0 ? cutoff + 1 : 0);
   const record: VerifiedMayarPayment = {
     transactionId: `ADM-${Date.now()}`,
     customerId: "",
@@ -152,7 +176,7 @@ export function recordAdminActivatedPayment(params: {
     customerName: (params.name || "").trim().slice(0, 100),
     amount: plan.priceIdr,
     planId: plan.id,
-    paidAt: params.activatedAt,
+    paidAt: safePaidAt,
     expiresAt: params.expiresAt,
     durationDays: params.durationDays,
     source: "admin_manual",
@@ -164,13 +188,18 @@ export function recordAdminActivatedPayment(params: {
 
 export function getLatestVerifiedPaymentForEmail(
   email: string,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  resetCutoffMs?: number
 ): VerifiedMayarPayment | null {
   const clean = email.trim().toLowerCase();
   if (!clean) return null;
+  const effectiveCutoff = Math.max(resetCutoffMs ?? 0, getAccountResetCutoffMsFromMemory(clean));
   const list = verifiedPaymentsByEmail.get(clean);
   if (!list || list.length === 0) return null;
   for (const item of list) {
+    if (effectiveCutoff > 0 && item.paidAt <= effectiveCutoff) {
+      continue;
+    }
     if (!item.expiresAt || item.expiresAt > nowMs) {
       return item;
     }
@@ -388,13 +417,21 @@ export function findRecordedWebhookPayment(params: {
   planId?: MayarPlanId;
   startedAt?: number;
   transactionId?: string;
+  resetCutoffMs?: number;
 }): VerifiedMayarPayment | null {
   const email = (params.email || "").trim().toLowerCase();
   const txId = (params.transactionId || "").trim();
   const requestedPlan = params.planId ? getMayarPlan(params.planId) : null;
   const now = Date.now();
+  const effectiveCutoff = Math.max(
+    params.resetCutoffMs ?? 0,
+    email ? getAccountResetCutoffMsFromMemory(email) : 0
+  );
 
   const isWithinActiveWindow = (p: VerifiedMayarPayment): boolean => {
+    if (effectiveCutoff > 0 && p.paidAt <= effectiveCutoff) {
+      return false;
+    }
     const plan = getMayarPlan(p.planId);
     const expiresAt = p.expiresAt ?? p.paidAt + plan.durationDays * 24 * 60 * 60 * 1000;
     return expiresAt > now;
@@ -402,8 +439,17 @@ export function findRecordedWebhookPayment(params: {
 
   if (txId) {
     const byTx = verifiedPaymentsByTxId.get(txId);
-    if (byTx && (!requestedPlan || byTx.amount >= requestedPlan.priceIdr)) {
-      return byTx;
+    if (byTx) {
+      const txCutoff = Math.max(
+        effectiveCutoff,
+        byTx.customerEmail ? getAccountResetCutoffMsFromMemory(byTx.customerEmail) : 0
+      );
+      if (
+        (!txCutoff || byTx.paidAt > txCutoff) &&
+        (!requestedPlan || byTx.amount >= requestedPlan.priceIdr)
+      ) {
+        return byTx;
+      }
     }
   }
 
@@ -412,6 +458,9 @@ export function findRecordedWebhookPayment(params: {
   const list = verifiedPaymentsByEmail.get(email) || [];
   return (
     list.find((p) => {
+      if (effectiveCutoff > 0 && p.paidAt <= effectiveCutoff) {
+        return false;
+      }
       if (txId && p.transactionId === txId) {
         return !requestedPlan || p.amount >= requestedPlan.priceIdr;
       }
@@ -426,6 +475,7 @@ export async function queryMayarApiForPaidTransaction(params: {
   planId?: MayarPlanId;
   startedAt?: number;
   transactionId?: string;
+  resetCutoffMs?: number;
 }): Promise<VerifiedMayarPayment | null> {
   const cleanKey = params.apiKey.trim();
   const targetEmail = (params.email || "").trim().toLowerCase();
@@ -433,10 +483,14 @@ export async function queryMayarApiForPaidTransaction(params: {
   if (!cleanKey || (!targetEmail && !targetTxId)) return null;
 
   const requestedPlan = params.planId ? getMayarPlan(params.planId) : null;
+  const effectiveCutoff = Math.max(
+    params.resetCutoffMs ?? 0,
+    targetEmail ? getAccountResetCutoffMsFromMemory(targetEmail) : 0
+  );
   const minTime =
     typeof params.startedAt === "number" && Number.isFinite(params.startedAt) && params.startedAt > 0
-      ? params.startedAt - 15 * 60 * 1000
-      : Date.now() - 24 * 60 * 60 * 1000;
+      ? Math.max(params.startedAt - 15 * 60 * 1000, effectiveCutoff)
+      : Math.max(Date.now() - 24 * 60 * 60 * 1000, effectiveCutoff);
 
   const endpoints = [
     ...(targetTxId
@@ -506,6 +560,13 @@ export async function queryMayarApiForPaidTransaction(params: {
           requestedPlan?.id || resolvePlanFromAmountAndHint(txAmount, hint);
         const resolvedPlan = getMayarPlan(resolvedPlanId);
         const txPaidAt = normalizeTimestampMs(item.paidAt ?? item.updatedAt ?? item.createdAt);
+        const itemCutoff = Math.max(
+          effectiveCutoff,
+          txEmail ? getAccountResetCutoffMsFromMemory(txEmail) : 0
+        );
+        if (itemCutoff > 0 && txPaidAt <= itemCutoff) {
+          continue;
+        }
         const txExpiresAt = txPaidAt + resolvedPlan.durationDays * 24 * 60 * 60 * 1000;
 
         if (
@@ -1044,12 +1105,183 @@ export async function activateVerifiedPaymentInSupabase(params: {
   });
 }
 
+export async function getAccountResetCutoffMs(
+  email: string,
+  env: SupabaseActivationEnv
+): Promise<number> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return 0;
+
+  let cutoff = getAccountResetCutoffMsFromMemory(cleanEmail);
+  const safeSupabaseUrl = isSafeOutboundWebhookUrl(env.SUPABASE_URL);
+  const serviceKey = resolveSupabaseApiKey(env);
+  if (!safeSupabaseUrl || !serviceKey) {
+    return cutoff;
+  }
+
+  const baseUrl = safeSupabaseUrl.replace(/\/+$/, "");
+  const tableName = sanitizeSqlIdentifier(env.SUPABASE_USERS_TABLE, "users");
+  const emailCol = sanitizeSqlIdentifier(env.SUPABASE_EMAIL_COLUMN, "email");
+  const markerEmail = toAccountResetMarkerEmail(cleanEmail);
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 2200);
+  try {
+    const res = await fetch(
+      `${baseUrl}/rest/v1/${tableName}?${emailCol}=eq.${encodeURIComponent(markerEmail)}&limit=1`,
+      {
+        method: "GET",
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          Accept: "application/json",
+        },
+        signal: controller.signal,
+      }
+    );
+    if (res.ok) {
+      const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
+      if (Array.isArray(rows) && rows[0]) {
+        const candidates = [rows[0].plan_name, rows[0].name, rows[0].updated_at];
+        for (const c of candidates) {
+          const parsed = typeof c === "number" || typeof c === "string" ? Number(c) : NaN;
+          if (Number.isFinite(parsed) && parsed > cutoff) {
+            cutoff = parsed;
+          } else if (typeof c === "string" && c.includes("T")) {
+            const isoMs = Date.parse(c);
+            if (Number.isFinite(isoMs) && isoMs > cutoff) {
+              cutoff = isoMs;
+            }
+          }
+        }
+        if (cutoff > 0) {
+          setAccountResetCutoffMs(cleanEmail, cutoff);
+        }
+      }
+    }
+  } catch {
+    // ignore transient lookup failure and use in-memory cutoff
+  } finally {
+    clearTimeout(timeoutId);
+  }
+  return cutoff;
+}
+
+export async function recordAccountResetCutoffInStore(
+  email: string,
+  resetAtMs: number,
+  env: SupabaseActivationEnv
+): Promise<void> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return;
+  setAccountResetCutoffMs(cleanEmail, resetAtMs);
+
+  const safeSupabaseUrl = isSafeOutboundWebhookUrl(env.SUPABASE_URL);
+  const serviceKey = resolveSupabaseApiKey(env);
+  if (!safeSupabaseUrl || !serviceKey) return;
+
+  const baseUrl = safeSupabaseUrl.replace(/\/+$/, "");
+  const tableName = sanitizeSqlIdentifier(env.SUPABASE_USERS_TABLE, "users");
+  const emailCol = sanitizeSqlIdentifier(env.SUPABASE_EMAIL_COLUMN, "email");
+  const markerEmail = toAccountResetMarkerEmail(cleanEmail);
+  const nowIso = new Date(resetAtMs).toISOString();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+    Accept: "application/json",
+    Prefer: "return=representation",
+  };
+
+  const variants: Array<Record<string, unknown>> = [
+    {
+      [emailCol]: markerEmail,
+      name: String(resetAtMs),
+      status: "system_internal",
+      subscription_status: "system_internal",
+      is_premium: false,
+      plan_name: String(resetAtMs),
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      [emailCol]: markerEmail,
+      name: String(resetAtMs),
+      status: "free",
+      is_premium: false,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      [emailCol]: markerEmail,
+      name: String(resetAtMs),
+    },
+  ];
+
+  const fetchWithTimeout = async (url: string, init: RequestInit): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  for (const variant of variants) {
+    try {
+      const patchRes = await fetchWithTimeout(
+        `${baseUrl}/rest/v1/${tableName}?${emailCol}=eq.${encodeURIComponent(markerEmail)}`,
+        {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify(variant),
+        }
+      );
+      if (patchRes.ok) {
+        const updated = (await patchRes.json().catch(() => [])) as unknown[];
+        if (Array.isArray(updated) && updated.length > 0) {
+          return;
+        }
+      }
+
+      let upsertRes = await fetchWithTimeout(
+        `${baseUrl}/rest/v1/${tableName}?on_conflict=${emailCol}`,
+        {
+          method: "POST",
+          headers: {
+            ...headers,
+            Prefer: "resolution=merge-duplicates,return=representation",
+          },
+          body: JSON.stringify(variant),
+        }
+      );
+      if (!upsertRes.ok && upsertRes.status === 400) {
+        const errText = await upsertRes.clone().text().catch(() => "");
+        if (errText.includes("42P10") || errText.toLowerCase().includes("no unique")) {
+          upsertRes = await fetchWithTimeout(`${baseUrl}/rest/v1/${tableName}`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(variant),
+          });
+        }
+      }
+      if (upsertRes.ok) {
+        return;
+      }
+    } catch {
+      // try next schema variant
+    }
+  }
+}
+
 export async function querySupabaseForActiveSubscription(params: {
   env: SupabaseActivationEnv;
   email?: string;
   planId?: MayarPlanId;
   startedAt?: number;
   transactionId?: string;
+  resetCutoffMs?: number;
 }): Promise<VerifiedMayarPayment | null> {
   const safeSupabaseUrl = isSafeOutboundWebhookUrl(params.env.SUPABASE_URL);
   const serviceKey = resolveSupabaseApiKey(params.env);
@@ -1095,14 +1327,19 @@ export async function querySupabaseForActiveSubscription(params: {
         ? row.subscription_status.trim().toLowerCase()
         : "";
     if (
+      row.is_blocked === true ||
+      row.isBlocked === true ||
+      row.blocked === true ||
       rowStatus === "blocked" ||
       rowStatus === "deleted" ||
       rowStatus === "diblokir" ||
       rowStatus === "banned" ||
+      rowStatus === "suspended" ||
       rowSubStatus === "blocked" ||
       rowSubStatus === "deleted" ||
       rowSubStatus === "diblokir" ||
-      rowSubStatus === "banned"
+      rowSubStatus === "banned" ||
+      rowSubStatus === "suspended"
     ) {
       return null;
     }
@@ -1132,6 +1369,15 @@ export async function querySupabaseForActiveSubscription(params: {
     const rowTxId =
       typeof row.mayar_transaction_id === "string" ? row.mayar_transaction_id.trim() : "";
     const rowActivatedAt = normalizeTimestampMs(row.activated_at ?? row.updated_at);
+    const rowEmail =
+      typeof row[emailCol] === "string" ? (row[emailCol] as string).trim().toLowerCase() : "";
+    const effectiveCutoff = Math.max(
+      params.resetCutoffMs ?? 0,
+      getAccountResetCutoffMsFromMemory(rowEmail || targetEmail)
+    );
+    if (effectiveCutoff > 0 && rowActivatedAt <= effectiveCutoff) {
+      return null;
+    }
 
     if (targetTxId && rowTxId && rowTxId !== targetTxId) {
       return null;
@@ -1148,8 +1394,6 @@ export async function querySupabaseForActiveSubscription(params: {
       return null;
     }
 
-    const rowEmail =
-      typeof row[emailCol] === "string" ? (row[emailCol] as string).trim().toLowerCase() : "";
     const computedDurationDays =
       explicitExpiryMs && explicitExpiryMs > rowActivatedAt
         ? Math.max(1, Math.round((explicitExpiryMs - rowActivatedAt) / (24 * 60 * 60 * 1000)))
@@ -1184,12 +1428,20 @@ export async function verifyMayarPaymentFast(params: {
   startedAt?: number;
   transactionId?: string;
   timeoutMs?: number;
+  resetCutoffMs?: number;
 }): Promise<VerifiedMayarPayment | null> {
+  const targetEmail = (params.email || "").trim().toLowerCase();
+  const persistedCutoff = targetEmail
+    ? await getAccountResetCutoffMs(targetEmail, params.env)
+    : 0;
+  const effectiveResetCutoffMs = Math.max(params.resetCutoffMs ?? 0, persistedCutoff);
+
   const webhookMatch = findRecordedWebhookPayment({
-    email: params.email,
+    email: targetEmail || undefined,
     planId: params.planId,
     startedAt: params.startedAt,
     transactionId: params.transactionId,
+    resetCutoffMs: effectiveResetCutoffMs,
   });
   if (webhookMatch) {
     return webhookMatch;
@@ -1210,19 +1462,21 @@ export async function verifyMayarPaymentFast(params: {
       cleanApiKey
         ? queryMayarApiForPaidTransaction({
             apiKey: cleanApiKey,
-            email: params.email,
+            email: targetEmail || undefined,
             planId: params.planId,
             startedAt: params.startedAt,
             transactionId: params.transactionId,
+            resetCutoffMs: effectiveResetCutoffMs,
           })
         : Promise.resolve(null),
       hasSupabase
         ? querySupabaseForActiveSubscription({
             env: params.env,
-            email: params.email,
+            email: targetEmail || undefined,
             planId: params.planId,
             startedAt: params.startedAt,
             transactionId: params.transactionId,
+            resetCutoffMs: effectiveResetCutoffMs,
           })
         : Promise.resolve(null),
     ]);

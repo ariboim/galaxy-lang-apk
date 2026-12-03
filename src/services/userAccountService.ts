@@ -188,8 +188,7 @@ export function consumePendingGoogleRedirectIntent(): "login" | "register" | nul
 
 function createBlockedAccountError(customMessage?: string): Error {
   return new Error(
-    customMessage ||
-      "Akun Anda telah diblokir atau dihapus oleh Admin. Anda tidak dapat masuk dan harus mendaftar ulang melalui tab Daftar Akun untuk status Free Trial baru."
+    customMessage || "Akun Anda telah diblokir oleh Administrator."
   );
 }
 
@@ -294,6 +293,11 @@ export async function registerWithEmailPassword(params: {
       const syncRes = await syncRegisteredUserToBackend(credential.user, cleanName, {
         intent: "register",
       });
+      if (syncRes.blocked) {
+        await credential.user.delete().catch(() => null);
+        await signOut(auth).catch(() => null);
+        throw createBlockedAccountError(syncRes.error);
+      }
       if (syncRes.action === "re_registered") {
         await resetUserProfileForFreshTrialInFirestore({
           user: credential.user,
@@ -311,7 +315,7 @@ export async function registerWithEmailPassword(params: {
       }
 
       // Firebase Auth user still exists (e.g. Cloudflare Workers cannot delete Firebase Auth user).
-      // Verify ownership via signInWithEmailAndPassword, then confirm backend blocked status.
+      // Verify ownership via signInWithEmailAndPassword, then confirm backend blocked/deleted status.
       let existingCred;
       try {
         existingCred = await signInWithEmailAndPassword(auth, cleanEmail, params.password);
@@ -322,7 +326,7 @@ export async function registerWithEmailPassword(params: {
           signInDetails.code === "auth/wrong-password"
         ) {
           throw new Error(
-            "Email ini sudah pernah terdaftar di sistem. Masuk lewat tab Login, atau jika akun Anda diblokir/dihapus admin, daftar ulang menggunakan password sebelumnya atau tombol 'Lanjutkan dengan Google' di bawah."
+            "Email ini sudah pernah terdaftar di sistem. Masuk lewat tab Login, atau jika akun Anda pernah dihapus admin, daftar ulang menggunakan password sebelumnya atau tombol 'Lanjutkan dengan Google' di bawah."
           );
         }
         throw signInErr;
@@ -331,7 +335,11 @@ export async function registerWithEmailPassword(params: {
       const checkRes = await syncRegisteredUserToBackend(existingCred.user, cleanName, {
         intent: "check",
       });
-      if (!checkRes.blocked) {
+      if (checkRes.blocked) {
+        await signOut(auth).catch(() => null);
+        throw createBlockedAccountError(checkRes.error);
+      }
+      if (!checkRes.canReRegister) {
         await signOut(auth).catch(() => null);
         const alreadyInUseErr = new Error(
           "Email ini sudah terdaftar. Silakan masuk menggunakan tab Login."
@@ -341,9 +349,13 @@ export async function registerWithEmailPassword(params: {
       }
 
       await updateProfile(existingCred.user, { displayName: cleanName });
-      await syncRegisteredUserToBackend(existingCred.user, cleanName, {
+      const reSyncRes = await syncRegisteredUserToBackend(existingCred.user, cleanName, {
         intent: "register",
       });
+      if (reSyncRes.blocked) {
+        await signOut(auth).catch(() => null);
+        throw createBlockedAccountError(reSyncRes.error);
+      }
       await resetUserProfileForFreshTrialInFirestore({
         user: existingCred.user,
         fullName: cleanName,
@@ -1098,6 +1110,8 @@ export async function syncRegisteredUserToBackend(
 ): Promise<{
   ok: boolean;
   blocked?: boolean;
+  deleted?: boolean;
+  canReRegister?: boolean;
   error?: string;
   action?: string;
   user?: AdminManagedUser;
@@ -1123,6 +1137,8 @@ export async function syncRegisteredUserToBackend(
     const data = JSON.parse(raw) as {
       ok?: boolean;
       blocked?: boolean;
+      deleted?: boolean;
+      canReRegister?: boolean;
       error?: string;
       action?: string;
       user?: AdminManagedUser;
@@ -1131,7 +1147,8 @@ export async function syncRegisteredUserToBackend(
       return {
         ok: false,
         blocked: true,
-        action: "blocked",
+        deleted: Boolean(data.deleted),
+        action: data.action || "blocked",
         error: data.error,
       };
     }
@@ -1141,6 +1158,8 @@ export async function syncRegisteredUserToBackend(
     return {
       ok: Boolean(data.ok),
       blocked: false,
+      deleted: false,
+      canReRegister: Boolean(data.canReRegister),
       action: data.action,
       user: data.user,
     };
@@ -1243,11 +1262,12 @@ export async function activateUserPremiumViaAdmin(
   }>(res);
 }
 
-export async function blockOrDeleteUserViaAdmin(
+export async function blockUserViaAdmin(
   token: string,
   email: string
 ): Promise<{
   email: string;
+  user?: AdminManagedUser;
   storageMode: "supabase" | "memory";
   warning?: string;
   message: string;
@@ -1265,6 +1285,69 @@ export async function blockOrDeleteUserViaAdmin(
   });
   return parseSafeAdminJson<{
     email: string;
+    user?: AdminManagedUser;
+    storageMode: "supabase" | "memory";
+    warning?: string;
+    message: string;
+  }>(res);
+}
+
+export const blockOrDeleteUserViaAdmin = blockUserViaAdmin;
+
+export async function unblockUserViaAdmin(
+  token: string,
+  email: string
+): Promise<{
+  email: string;
+  user?: AdminManagedUser;
+  storageMode: "supabase" | "memory";
+  warning?: string;
+  message: string;
+}> {
+  const res = await fetch(buildApiUrl("/api/admin/unblock-user"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      email: email.trim().toLowerCase(),
+    }),
+  });
+  return parseSafeAdminJson<{
+    email: string;
+    user?: AdminManagedUser;
+    storageMode: "supabase" | "memory";
+    warning?: string;
+    message: string;
+  }>(res);
+}
+
+export async function deleteUserViaAdmin(
+  token: string,
+  email: string
+): Promise<{
+  email: string;
+  authDeletedCount?: number;
+  storageMode: "supabase" | "memory";
+  warning?: string;
+  message: string;
+}> {
+  const res = await fetch(buildApiUrl("/api/admin/delete-user"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      email: email.trim().toLowerCase(),
+    }),
+  });
+  return parseSafeAdminJson<{
+    email: string;
+    authDeletedCount?: number;
     storageMode: "supabase" | "memory";
     warning?: string;
     message: string;

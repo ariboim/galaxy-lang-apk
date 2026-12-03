@@ -84,10 +84,11 @@ export async function onRequest(context: RegisterSyncContext): Promise<Response>
         {
           ok: false,
           blocked: true,
-          action: "blocked",
+          deleted: Boolean(synced.deleted),
+          action: synced.action || "blocked",
           error:
             synced.error ||
-            "Akun Anda telah diblokir atau dihapus oleh Admin. Silakan daftar ulang di tab Daftar Akun untuk status Free Trial baru.",
+            "Akun Anda telah diblokir oleh Administrator.",
         },
         request
       );
@@ -98,6 +99,7 @@ export async function onRequest(context: RegisterSyncContext): Promise<Response>
       {
         ok: true,
         action: synced.action,
+        canReRegister: Boolean(synced.canReRegister),
         storageMode: synced.storageMode,
         user: synced.user,
       },

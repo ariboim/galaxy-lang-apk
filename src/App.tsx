@@ -346,8 +346,7 @@ export default function App() {
               setUserProfile(null);
               setLanguageProgressList([]);
               setAuthRedirectError(
-                synced.error ||
-                  "Akun Anda telah diblokir atau dihapus oleh Admin. Anda tidak dapat masuk dan harus mendaftar ulang melalui tab Daftar Akun untuk status Free Trial baru."
+                synced.error || "Akun Anda telah diblokir oleh Administrator."
               );
               setActiveTab("dashboard");
               await logoutUserAccount().catch(() => null);
@@ -356,6 +355,18 @@ export default function App() {
             if (synced.action === "re_registered") {
               wasReRegistered = true;
               resetForFreshTrial();
+              clearPendingMayarCheckout();
+              setMayarActivationNotice(null);
+              latestStateRef.current = {
+                ...latestStateRef.current,
+                galaxyPass: null,
+                xp: 120,
+                streak: 4,
+                completedForLanguage: [],
+                totalPracticeMinutes: 0,
+                activeLangPracticeMinutes: 0,
+                lastScore: 0,
+              };
               await resetUserProfileForFreshTrialInFirestore({
                 user,
                 fullName: user.displayName || undefined,
@@ -471,7 +482,10 @@ export default function App() {
             if (profile) {
               const currentPass = latestStateRef.current.galaxyPass;
               const hasValidLocalPass = Boolean(
-                currentPass && currentPass.active && currentPass.expiresAt > Date.now()
+                !wasReRegistered &&
+                  currentPass &&
+                  currentPass.active &&
+                  currentPass.expiresAt > Date.now()
               );
               const mergedProfile: UserProfileDoc =
                 hasValidLocalPass &&
@@ -508,6 +522,7 @@ export default function App() {
                 streak: typeof mergedProfile.streak === "number" ? mergedProfile.streak : undefined,
               });
               if (
+                !wasReRegistered &&
                 profile.paymentStatus === "paid" &&
                 typeof profile.subscriptionExpiresAt === "number" &&
                 profile.subscriptionExpiresAt > Date.now()
@@ -529,6 +544,9 @@ export default function App() {
                     planLabel: profile.subscriptionPlanLabel || "Superlingo PREMIUM",
                   });
                 }
+              }
+              if (wasReRegistered && profile.paymentStatus !== "paid") {
+                wasReRegistered = false;
               }
             } else {
               setUserProfile(null);
@@ -1215,11 +1233,20 @@ export default function App() {
             setUserProfile(null);
             setLanguageProgressList([]);
             setAuthRedirectError(
-              synced.error ||
-                "Akun Anda telah diblokir atau dihapus oleh Admin. Anda tidak dapat masuk dan harus mendaftar ulang melalui tab Daftar Akun untuk status Free Trial baru."
+              synced.error || "Akun Anda telah diblokir oleh Administrator."
             );
             setActiveTab("dashboard");
             void logoutUserAccount().catch(() => null);
+            return;
+          }
+          if (synced.action === "re_registered") {
+            resetForFreshTrial();
+            clearPendingMayarCheckout();
+            setMayarActivationNotice(null);
+            void resetUserProfileForFreshTrialInFirestore({
+              user: authUser,
+              fullName: authUser.displayName || undefined,
+            }).catch(() => null);
             return;
           }
           const backendUser = synced.user;

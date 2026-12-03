@@ -1,11 +1,16 @@
 import {
+  ACCOUNT_RESET_MARKER_PREFIX,
   clearVerifiedPaymentForEmail,
   constantTimeEqual,
+  getAccountResetCutoffMs,
+  getAccountResetCutoffMsFromMemory,
   getLatestVerifiedPaymentForEmail,
   getMayarPlan,
   isSafeOutboundWebhookUrl,
+  recordAccountResetCutoffInStore,
   recordAdminActivatedPayment,
   resolveSupabaseApiKey,
+  setAccountResetCutoffMs,
   type MayarPlanId,
   type SupabaseActivationEnv,
 } from "./mayar.ts";
@@ -16,9 +21,10 @@ export interface AdminManagedUser {
   id: string;
   email: string;
   name: string;
-  status: "Premium Active" | "Free / Trial" | "Expired";
+  status: "Premium Active" | "Free / Trial" | "Expired" | "Diblokir";
   rawStatus: string;
   isPremiumActive: boolean;
+  isBlocked: boolean;
   planLabel: string;
   activatedAt: string | null;
   expiresAt: string | null;
@@ -49,7 +55,12 @@ const fallbackBlockedEmails = new Set<string>();
 
 function isReservedInternalEmail(email: string): boolean {
   const clean = email.trim().toLowerCase();
-  return clean === ADMIN_CREDENTIAL_RECORD_EMAIL || clean.endsWith("@internal.local");
+  return (
+    clean === ADMIN_CREDENTIAL_RECORD_EMAIL ||
+    clean.startsWith(BLOCKED_TOMBSTONE_PREFIX) ||
+    clean.startsWith(ACCOUNT_RESET_MARKER_PREFIX) ||
+    clean.endsWith("@internal.local")
+  );
 }
 
 function toBlockedTombstoneEmail(email: string): string {
@@ -65,6 +76,38 @@ function extractBlockedEmailFromTombstone(rawEmail: unknown): string | null {
   ) {
     const inner = clean.slice(BLOCKED_TOMBSTONE_PREFIX.length, -"@internal.local".length).trim();
     return inner || null;
+  }
+  return null;
+}
+
+function extractResetMarkerFromRow(
+  rawEmail: unknown,
+  row: Record<string, unknown>
+): { email: string; resetAtMs: number } | null {
+  if (typeof rawEmail !== "string") return null;
+  const clean = rawEmail.trim().toLowerCase();
+  if (
+    clean.startsWith(ACCOUNT_RESET_MARKER_PREFIX) &&
+    clean.endsWith("@internal.local")
+  ) {
+    const email = clean
+      .slice(ACCOUNT_RESET_MARKER_PREFIX.length, -"@internal.local".length)
+      .trim();
+    if (!email) return null;
+    const candidates = [row.plan_name, row.name, row.updated_at];
+    let resetAtMs = 0;
+    for (const c of candidates) {
+      const parsed = typeof c === "number" || typeof c === "string" ? Number(c) : NaN;
+      if (Number.isFinite(parsed) && parsed > resetAtMs) {
+        resetAtMs = parsed;
+      } else if (typeof c === "string" && c.includes("T")) {
+        const isoMs = Date.parse(c);
+        if (Number.isFinite(isoMs) && isoMs > resetAtMs) {
+          resetAtMs = isoMs;
+        }
+      }
+    }
+    return { email, resetAtMs };
   }
   return null;
 }
@@ -182,19 +225,23 @@ function normalizeSupabaseRow(
       : "Free / Trial");
 
   const lowerValues = statusCandidates.map((s) => s.toLowerCase());
-  if (
-    lowerValues.some(
-      (s) =>
-        s === "blocked" ||
-        s === "diblokir" ||
-        s === "deleted" ||
-        s === "banned" ||
-        s === "suspended"
-    )
-  ) {
-    fallbackBlockedEmails.add(email);
+  if (lowerValues.some((s) => s === "deleted")) {
     fallbackAdminUsersMap.delete(email);
     return null;
+  }
+
+  const boolBlocked =
+    row.is_blocked === true || row.isBlocked === true || row.blocked === true;
+  const statusBlocked = lowerValues.some(
+    (s) =>
+      s === "blocked" ||
+      s === "diblokir" ||
+      s === "banned" ||
+      s === "suspended"
+  );
+  const isBlocked = boolBlocked || statusBlocked;
+  if (isBlocked) {
+    fallbackBlockedEmails.add(email);
   }
 
   const rawExpiry =
@@ -236,13 +283,15 @@ function normalizeSupabaseRow(
   const isExpired = Boolean(
     explicitlyRevokedOrExpired || (expiresAtMs && expiresAtMs <= nowMs)
   );
-  const isPremiumActive = hasPremiumFlag && !isExpired;
+  const isPremiumActive = !isBlocked && hasPremiumFlag && !isExpired;
 
-  const status: AdminManagedUser["status"] = isPremiumActive
-    ? "Premium Active"
-    : hasPremiumFlag && isExpired
-      ? "Expired"
-      : "Free / Trial";
+  const status: AdminManagedUser["status"] = isBlocked
+    ? "Diblokir"
+    : isPremiumActive
+      ? "Premium Active"
+      : hasPremiumFlag && isExpired
+        ? "Expired"
+        : "Free / Trial";
 
   const remainingDays =
     isPremiumActive && expiresAtMs
@@ -256,8 +305,9 @@ function normalizeSupabaseRow(
         ? row.full_name.trim()
         : email.split("@")[0] || "Pengguna Superlingo";
 
-  const planLabel =
-    typeof row.plan_name === "string" && row.plan_name.trim()
+  const planLabel = isBlocked
+    ? "Diblokir"
+    : typeof row.plan_name === "string" && row.plan_name.trim()
       ? row.plan_name.trim()
       : typeof row.planName === "string" && row.planName.trim()
         ? row.planName.trim()
@@ -275,6 +325,7 @@ function normalizeSupabaseRow(
     status,
     rawStatus,
     isPremiumActive,
+    isBlocked,
     planLabel,
     activatedAt: toIsoOrNull(activatedAtMs),
     expiresAt: toIsoOrNull(expiresAtMs),
@@ -865,6 +916,7 @@ export async function readOwnFirestoreSubscriptionStatus(params: {
   isPremiumActive: boolean;
   planLabel: string;
   expiresAtMs: number | null;
+  updatedAtMs: number | null;
 } | null> {
   const cleanProject = params.projectId.trim();
   const cleanDb = (params.databaseId || "(default)").trim() || "(default)";
@@ -888,10 +940,17 @@ export async function readOwnFirestoreSubscriptionStatus(params: {
     );
     if (!res.ok) return null;
     const docData = (await res.json().catch(() => null)) as {
+      updateTime?: string;
       fields?: Record<string, unknown>;
     } | null;
     const fields = docData?.fields;
     if (!fields) return null;
+
+    const updatedAtEntry = fields.updatedAt as { timestampValue?: string } | undefined;
+    const updatedAtMs =
+      parseTimestampMs(updatedAtEntry?.timestampValue) ??
+      parseTimestampMs(docData?.updateTime) ??
+      null;
 
     const tier = readFirestoreFieldString(fields, "subscriptionTier").toLowerCase();
     const accountStatus = readFirestoreFieldString(fields, "accountStatus").toLowerCase();
@@ -921,6 +980,7 @@ export async function readOwnFirestoreSubscriptionStatus(params: {
       isPremiumActive: true,
       planLabel,
       expiresAtMs,
+      updatedAtMs,
     };
   } catch {
     return null;
@@ -960,6 +1020,7 @@ async function writeSupabasePremiumWithFallback(params: {
       status: "Premium Active",
       subscription_status: "Premium Active",
       is_premium: true,
+      is_blocked: false,
       plan_id: planId,
       plan_name: planLabel,
       activated_at: activatedAtIso,
@@ -971,6 +1032,7 @@ async function writeSupabasePremiumWithFallback(params: {
       status: activeStatusEnv || "active",
       subscription_status: "premium",
       is_premium: true,
+      is_blocked: false,
       plan_id: planId,
       plan_name: planLabel,
       activated_at: activatedAtIso,
@@ -1089,11 +1151,14 @@ async function writeSupabasePremiumWithFallback(params: {
 export type UserSyncIntent = "login" | "register" | "session" | "check";
 
 function isRowMarkedBlocked(row: Record<string, unknown>): boolean {
+  if (row.is_blocked === true || row.isBlocked === true || row.blocked === true) {
+    return true;
+  }
   const candidates = [row.status, row.subscription_status, row.account_status]
     .filter((v): v is string => typeof v === "string")
     .map((v) => v.trim().toLowerCase());
   return candidates.some(
-    (s) => s === "blocked" || s === "diblokir" || s === "deleted" || s === "banned"
+    (s) => s === "blocked" || s === "diblokir" || s === "banned" || s === "suspended"
   );
 }
 
@@ -1152,11 +1217,8 @@ export async function isUserBlockedInStore(
   return fallbackBlockedEmails.has(cleanEmail);
 }
 
-async function clearUserBlockedInStore(cleanEmail: string, env: AdminEnv): Promise<void> {
+async function clearBlockedTombstoneInStore(cleanEmail: string, env: AdminEnv): Promise<void> {
   fallbackBlockedEmails.delete(cleanEmail);
-  fallbackAdminUsersMap.delete(cleanEmail);
-  clearVerifiedPaymentForEmail(cleanEmail);
-
   const sb = getSupabaseConfig(env);
   if (!sb.configured) return;
 
@@ -1173,37 +1235,11 @@ async function clearUserBlockedInStore(cleanEmail: string, env: AdminEnv): Promi
   ).catch(() => null);
 }
 
-export async function blockOrDeleteUserByAdmin(params: {
-  env: AdminEnv;
-  email: string;
-}): Promise<{
-  ok: boolean;
-  email: string;
-  storageMode: "supabase" | "memory";
-  error?: string;
-}> {
-  const cleanEmail = params.email.trim().toLowerCase();
-  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-    throw new Error("Format email pengguna tidak valid.");
-  }
-  if (isReservedInternalEmail(cleanEmail)) {
-    throw new Error("Email internal sistem tidak dapat diblokir atau dihapus.");
-  }
-
-  fallbackBlockedEmails.add(cleanEmail);
-  fallbackAdminUsersMap.delete(cleanEmail);
-  clearVerifiedPaymentForEmail(cleanEmail);
-
-  const sb = getSupabaseConfig(params.env);
-  if (!sb.configured) {
-    return {
-      ok: true,
-      email: cleanEmail,
-      storageMode: "memory",
-    };
-  }
-
-  const nowIso = new Date().toISOString();
+async function upsertSupabaseBlockedTombstone(
+  sb: ReturnType<typeof getSupabaseConfig>,
+  cleanEmail: string,
+  nowIso: string
+): Promise<boolean> {
   const tombstoneEmail = toBlockedTombstoneEmail(cleanEmail);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -1213,119 +1249,241 @@ export async function blockOrDeleteUserByAdmin(params: {
     Prefer: "return=representation",
   };
 
-  let rowRemovedOrNeutralized = false;
+  const tombstoneVariants: Array<Record<string, unknown>> = [
+    {
+      [sb.emailCol]: tombstoneEmail,
+      name: cleanEmail,
+      status: "system_internal",
+      subscription_status: "system_internal",
+      is_premium: false,
+      is_blocked: false,
+      plan_name: "blocked",
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      [sb.emailCol]: tombstoneEmail,
+      name: cleanEmail,
+      status: "free",
+      is_premium: false,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      [sb.emailCol]: tombstoneEmail,
+      name: cleanEmail,
+    },
+  ];
+
+  for (const variant of tombstoneVariants) {
+    let upsertRes = await resilientSupabaseWrite({
+      url: `${sb.baseUrl}/rest/v1/${sb.tableName}?on_conflict=${sb.emailCol}`,
+      method: "POST",
+      headers: {
+        ...headers,
+        Prefer: "resolution=merge-duplicates,return=representation",
+      },
+      body: variant,
+      requiredKeys: [sb.emailCol],
+    });
+
+    if (!upsertRes.ok && upsertRes.status === 400) {
+      const errText = await upsertRes.clone().text().catch(() => "");
+      if (errText.includes("42P10") || errText.toLowerCase().includes("no unique")) {
+        upsertRes = await resilientSupabaseWrite({
+          url: `${sb.baseUrl}/rest/v1/${sb.tableName}`,
+          method: "POST",
+          headers,
+          body: variant,
+          requiredKeys: [sb.emailCol],
+        });
+      }
+    }
+
+    if (upsertRes.ok) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function blockUserByAdmin(params: {
+  env: AdminEnv;
+  email: string;
+}): Promise<{
+  ok: boolean;
+  email: string;
+  user: AdminManagedUser;
+  storageMode: "supabase" | "memory";
+  error?: string;
+}> {
+  const cleanEmail = params.email.trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error("Format email pengguna tidak valid.");
+  }
+  if (isReservedInternalEmail(cleanEmail)) {
+    throw new Error("Email internal sistem tidak dapat diblokir.");
+  }
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  fallbackBlockedEmails.add(cleanEmail);
+  clearVerifiedPaymentForEmail(cleanEmail);
+
+  const prevMem = fallbackAdminUsersMap.get(cleanEmail);
+  const blockedMemUser: AdminManagedUser = {
+    id: prevMem?.id || `usr-${cleanEmail}`,
+    email: cleanEmail,
+    name: prevMem?.name || cleanEmail.split("@")[0] || "Pengguna Superlingo",
+    status: "Diblokir",
+    rawStatus: "blocked",
+    isPremiumActive: false,
+    isBlocked: true,
+    planLabel: "Diblokir",
+    activatedAt: prevMem?.activatedAt || null,
+    expiresAt: prevMem?.expiresAt || null,
+    expiresAtMs: prevMem?.expiresAtMs ?? null,
+    remainingDays: 0,
+    createdAt: prevMem?.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+  fallbackAdminUsersMap.set(cleanEmail, blockedMemUser);
+
+  const sb = getSupabaseConfig(params.env);
+  if (!sb.configured) {
+    return {
+      ok: true,
+      email: cleanEmail,
+      user: blockedMemUser,
+      storageMode: "memory",
+    };
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: sb.serviceKey,
+    Authorization: `Bearer ${sb.serviceKey}`,
+    Accept: "application/json",
+    Prefer: "return=representation",
+  };
+
+  let rowUpdated = false;
+  let returnedUser: AdminManagedUser | null = null;
   let lastError = "";
 
   try {
-    const deleteUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
+    const userFilterUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
       escapePostgrestIlikeExact(cleanEmail)
     )}`;
-    const deleteRes = await fetchWithTimeout(deleteUrl, { method: "DELETE", headers });
-    if (deleteRes.ok) {
-      rowRemovedOrNeutralized = true;
-    } else {
-      const neutralVariants: Array<Record<string, unknown>> = [
-        {
-          status: "blocked",
-          subscription_status: "blocked",
-          is_premium: false,
-          plan_id: null,
-          plan_name: "Diblokir",
-          activated_at: null,
-          expires_at: null,
-          premium_until: null,
-          updated_at: nowIso,
-        },
-        {
-          status: "free",
-          is_premium: false,
-          expires_at: null,
-          updated_at: nowIso,
-        },
-        {
-          is_premium: false,
-          updated_at: nowIso,
-        },
-      ];
-      for (const variant of neutralVariants) {
-        const patchRes = await resilientSupabaseWrite({
-          url: deleteUrl,
-          method: "PATCH",
-          headers,
-          body: variant,
-        });
-        if (patchRes.ok) {
-          rowRemovedOrNeutralized = true;
-          break;
-        }
-      }
-      if (!rowRemovedOrNeutralized) {
-        lastError = await deleteRes.text().catch(() => `HTTP ${deleteRes.status}`);
-      }
-    }
 
-    const tombstoneVariants: Array<Record<string, unknown>> = [
+    const blockPatchVariants: Array<Record<string, unknown>> = [
       {
-        [sb.emailCol]: tombstoneEmail,
-        name: cleanEmail,
-        status: "system_internal",
-        subscription_status: "system_internal",
-        is_premium: false,
-        plan_name: "blocked",
-        created_at: nowIso,
+        is_blocked: true,
+        status: "blocked",
+        subscription_status: "blocked",
         updated_at: nowIso,
       },
       {
-        [sb.emailCol]: tombstoneEmail,
-        name: cleanEmail,
-        status: "free",
-        is_premium: false,
-        created_at: nowIso,
+        is_blocked: true,
+        status: "blocked",
         updated_at: nowIso,
       },
       {
-        [sb.emailCol]: tombstoneEmail,
-        name: cleanEmail,
+        is_blocked: true,
+        updated_at: nowIso,
+      },
+      {
+        status: "blocked",
+        subscription_status: "blocked",
+        updated_at: nowIso,
+      },
+      {
+        status: "blocked",
+        updated_at: nowIso,
       },
     ];
 
-    let tombstoneSaved = false;
-    for (const variant of tombstoneVariants) {
-      let upsertRes = await resilientSupabaseWrite({
-        url: `${sb.baseUrl}/rest/v1/${sb.tableName}?on_conflict=${sb.emailCol}`,
-        method: "POST",
-        headers: {
-          ...headers,
-          Prefer: "resolution=merge-duplicates,return=representation",
-        },
+    for (const variant of blockPatchVariants) {
+      const patchRes = await resilientSupabaseWrite({
+        url: userFilterUrl,
+        method: "PATCH",
+        headers,
         body: variant,
-        requiredKeys: [sb.emailCol],
       });
-
-      if (!upsertRes.ok && upsertRes.status === 400) {
-        const errText = await upsertRes.clone().text().catch(() => "");
-        if (errText.includes("42P10") || errText.toLowerCase().includes("no unique")) {
-          upsertRes = await resilientSupabaseWrite({
-            url: `${sb.baseUrl}/rest/v1/${sb.tableName}`,
-            method: "POST",
-            headers,
-            body: variant,
-            requiredKeys: [sb.emailCol],
-          });
+      if (patchRes.ok) {
+        const rows = (await patchRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+        if (Array.isArray(rows) && rows.length > 0) {
+          rowUpdated = true;
+          returnedUser = normalizeSupabaseRow(rows[0], sb.emailCol, nowMs) || blockedMemUser;
+          break;
         }
-      }
-
-      if (upsertRes.ok) {
-        tombstoneSaved = true;
+        // Row doesn't exist yet in users table
         break;
       }
-      lastError = await upsertRes.text().catch(() => `HTTP ${upsertRes.status}`);
+      lastError = await patchRes.text().catch(() => `HTTP ${patchRes.status}`);
     }
 
-    if (tombstoneSaved) {
+    if (!rowUpdated) {
+      const insertVariants: Array<Record<string, unknown>> = [
+        {
+          [sb.emailCol]: cleanEmail,
+          name: blockedMemUser.name,
+          is_blocked: true,
+          is_premium: false,
+          status: "blocked",
+          subscription_status: "blocked",
+          created_at: nowIso,
+          updated_at: nowIso,
+        },
+        {
+          [sb.emailCol]: cleanEmail,
+          name: blockedMemUser.name,
+          status: "blocked",
+          is_premium: false,
+          created_at: nowIso,
+          updated_at: nowIso,
+        },
+      ];
+      for (const variant of insertVariants) {
+        const insRes = await resilientSupabaseWrite({
+          url: `${sb.baseUrl}/rest/v1/${sb.tableName}`,
+          method: "POST",
+          headers,
+          body: variant,
+          requiredKeys: [sb.emailCol],
+        });
+        if (insRes.ok) {
+          const rows = (await insRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+          rowUpdated = true;
+          returnedUser =
+            Array.isArray(rows) && rows[0]
+              ? normalizeSupabaseRow(rows[0], sb.emailCol, nowMs) || blockedMemUser
+              : blockedMemUser;
+          break;
+        }
+      }
+    }
+
+    // Also maintain tombstone as resilient fallback when schema lacks is_blocked
+    const tombstoneSaved = await upsertSupabaseBlockedTombstone(sb, cleanEmail, nowIso).catch(
+      () => false
+    );
+
+    const finalUser: AdminManagedUser = {
+      ...(returnedUser || blockedMemUser),
+      status: "Diblokir",
+      isBlocked: true,
+      isPremiumActive: false,
+      remainingDays: 0,
+      planLabel: "Diblokir",
+    };
+    fallbackAdminUsersMap.set(cleanEmail, finalUser);
+
+    if (rowUpdated || tombstoneSaved) {
       return {
         ok: true,
         email: cleanEmail,
+        user: finalUser,
         storageMode: "supabase",
       };
     }
@@ -1333,19 +1491,528 @@ export async function blockOrDeleteUserByAdmin(params: {
     return {
       ok: true,
       email: cleanEmail,
+      user: finalUser,
       storageMode: "memory",
       error: lastError
-        ? `Status blokir aktif di sesi server, namun penyimpanan tombstone Supabase gagal: ${lastError.slice(0, 140)}`
-        : "Status blokir aktif di sesi server, namun Supabase gagal menulis catatan blokir.",
+        ? `Status blokir aktif di sesi server, namun update Supabase gagal: ${lastError.slice(0, 140)}`
+        : "Status blokir aktif di sesi server, namun Supabase gagal memperbarui data blokir.",
     };
   } catch (err) {
     return {
       ok: true,
       email: cleanEmail,
+      user: blockedMemUser,
       storageMode: "memory",
       error: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+export async function unblockUserByAdmin(params: {
+  env: AdminEnv;
+  email: string;
+}): Promise<{
+  ok: boolean;
+  email: string;
+  user: AdminManagedUser;
+  storageMode: "supabase" | "memory";
+  error?: string;
+}> {
+  const cleanEmail = params.email.trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error("Format email pengguna tidak valid.");
+  }
+  if (isReservedInternalEmail(cleanEmail)) {
+    throw new Error("Email internal sistem tidak dapat dibuka blokirnya.");
+  }
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  await clearBlockedTombstoneInStore(cleanEmail, params.env);
+
+  const prevMem = fallbackAdminUsersMap.get(cleanEmail);
+  const sb = getSupabaseConfig(params.env);
+
+  if (!sb.configured) {
+    const hasValidExpiry = Boolean(prevMem?.expiresAtMs && prevMem.expiresAtMs > nowMs);
+    const hasExpiredExpiry = Boolean(prevMem?.expiresAtMs && prevMem.expiresAtMs <= nowMs);
+    const restored: AdminManagedUser = {
+      id: prevMem?.id || `usr-${cleanEmail}`,
+      email: cleanEmail,
+      name: prevMem?.name || cleanEmail.split("@")[0] || "Pengguna Superlingo",
+      status: hasValidExpiry ? "Premium Active" : hasExpiredExpiry ? "Expired" : "Free / Trial",
+      rawStatus: hasValidExpiry ? "Premium Active" : hasExpiredExpiry ? "Expired" : "Free / Trial",
+      isPremiumActive: hasValidExpiry,
+      isBlocked: false,
+      planLabel: hasValidExpiry ? prevMem?.planLabel || "Superlingo Premium" : "Free / Trial",
+      activatedAt: prevMem?.activatedAt || null,
+      expiresAt: prevMem?.expiresAt || null,
+      expiresAtMs: prevMem?.expiresAtMs ?? null,
+      remainingDays:
+        hasValidExpiry && prevMem?.expiresAtMs
+          ? Math.max(1, Math.ceil((prevMem.expiresAtMs - nowMs) / DAY_MS))
+          : 0,
+      createdAt: prevMem?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+    fallbackAdminUsersMap.set(cleanEmail, restored);
+    return {
+      ok: true,
+      email: cleanEmail,
+      user: restored,
+      storageMode: "memory",
+    };
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: sb.serviceKey,
+    Authorization: `Bearer ${sb.serviceKey}`,
+    Accept: "application/json",
+    Prefer: "return=representation",
+  };
+
+  try {
+    const userFilterUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
+      escapePostgrestIlikeExact(cleanEmail)
+    )}`;
+    const lookupRes = await fetchWithTimeout(`${userFilterUrl}&limit=1`, {
+      method: "GET",
+      headers,
+    });
+
+    let existingRow: Record<string, unknown> | null = null;
+    if (lookupRes.ok) {
+      const rows = (await lookupRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+      if (Array.isArray(rows) && rows[0]) {
+        existingRow = rows[0];
+      }
+    }
+
+    const rawExpiry = existingRow
+      ? existingRow.premium_until ?? existingRow.expires_at ?? existingRow.subscriptionExpiresAt
+      : prevMem?.expiresAtMs;
+    const expiresAtMs = parseTimestampMs(rawExpiry);
+    const hasFutureExpiry = Boolean(expiresAtMs && expiresAtMs > nowMs);
+    const hasPastExpiry = Boolean(expiresAtMs && expiresAtMs <= nowMs);
+    const wasPremium = Boolean(
+      existingRow?.is_premium === true ||
+        existingRow?.isPremium === true ||
+        hasFutureExpiry ||
+        (typeof existingRow?.plan_id === "string" && existingRow.plan_id.trim().length > 0)
+    );
+    const shouldRestorePremium = wasPremium && hasFutureExpiry;
+    const shouldRestoreExpired = wasPremium && hasPastExpiry;
+
+    const restoredStatus = shouldRestorePremium
+      ? "Premium Active"
+      : shouldRestoreExpired
+        ? "Expired"
+        : "Free / Trial";
+    const restoredSubStatus = shouldRestorePremium
+      ? "active"
+      : shouldRestoreExpired
+        ? "expired"
+        : "free_trial";
+
+    const unblockVariants: Array<Record<string, unknown>> = [
+      {
+        is_blocked: false,
+        status: restoredStatus,
+        subscription_status: restoredSubStatus,
+        is_premium: shouldRestorePremium,
+        updated_at: nowIso,
+      },
+      {
+        is_blocked: false,
+        status: shouldRestorePremium ? "active" : shouldRestoreExpired ? "expired" : "free",
+        is_premium: shouldRestorePremium,
+        updated_at: nowIso,
+      },
+      {
+        is_blocked: false,
+        updated_at: nowIso,
+      },
+      {
+        status: shouldRestorePremium ? "active" : "free",
+        updated_at: nowIso,
+      },
+    ];
+
+    let restoredUser: AdminManagedUser | null = null;
+    for (const variant of unblockVariants) {
+      const patchRes = await resilientSupabaseWrite({
+        url: userFilterUrl,
+        method: "PATCH",
+        headers,
+        body: variant,
+      });
+      if (patchRes.ok) {
+        const rows = (await patchRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+        if (Array.isArray(rows) && rows[0]) {
+          restoredUser = normalizeSupabaseRow(rows[0], sb.emailCol, nowMs);
+          break;
+        }
+      }
+    }
+
+    const fallbackRestored: AdminManagedUser = restoredUser
+      ? { ...restoredUser, isBlocked: false }
+      : {
+          id:
+            existingRow && (typeof existingRow.id === "string" || typeof existingRow.id === "number")
+              ? String(existingRow.id)
+              : prevMem?.id || `usr-${cleanEmail}`,
+          email: cleanEmail,
+          name:
+            (existingRow && typeof existingRow.name === "string" && existingRow.name.trim()) ||
+            prevMem?.name ||
+            cleanEmail.split("@")[0] ||
+            "Pengguna Superlingo",
+          status: restoredStatus,
+          rawStatus: restoredStatus,
+          isPremiumActive: shouldRestorePremium,
+          isBlocked: false,
+          planLabel: shouldRestorePremium ? "Superlingo Premium" : "Free / Trial",
+          activatedAt: parseTimestampMs(existingRow?.activated_at)
+            ? new Date(parseTimestampMs(existingRow?.activated_at) as number).toISOString()
+            : null,
+          expiresAt: toIsoOrNull(expiresAtMs),
+          expiresAtMs,
+          remainingDays:
+            shouldRestorePremium && expiresAtMs
+              ? Math.max(1, Math.ceil((expiresAtMs - nowMs) / DAY_MS))
+              : 0,
+          createdAt: prevMem?.createdAt || nowIso,
+          updatedAt: nowIso,
+        };
+
+    fallbackAdminUsersMap.set(cleanEmail, fallbackRestored);
+    return {
+      ok: true,
+      email: cleanEmail,
+      user: fallbackRestored,
+      storageMode: "supabase",
+    };
+  } catch (err) {
+    const fallbackRestored: AdminManagedUser = {
+      id: prevMem?.id || `usr-${cleanEmail}`,
+      email: cleanEmail,
+      name: prevMem?.name || cleanEmail.split("@")[0] || "Pengguna Superlingo",
+      status: "Free / Trial",
+      rawStatus: "Free / Trial",
+      isPremiumActive: false,
+      isBlocked: false,
+      planLabel: "Free / Trial",
+      activatedAt: null,
+      expiresAt: null,
+      expiresAtMs: null,
+      remainingDays: 0,
+      createdAt: prevMem?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+    fallbackAdminUsersMap.set(cleanEmail, fallbackRestored);
+    return {
+      ok: true,
+      email: cleanEmail,
+      user: fallbackRestored,
+      storageMode: "memory",
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function deleteSupabaseAuthUsersByEmail(
+  sb: ReturnType<typeof getSupabaseConfig>,
+  cleanEmail: string
+): Promise<{ deletedCount: number; matchedUserIds: string[] }> {
+  const matchedUserIds: string[] = [];
+  let deletedCount = 0;
+  const authHeaders: Record<string, string> = {
+    apikey: sb.serviceKey,
+    Authorization: `Bearer ${sb.serviceKey}`,
+    Accept: "application/json",
+  };
+
+  try {
+    const listUrl = `${sb.baseUrl}/auth/v1/admin/users?filter=${encodeURIComponent(
+      cleanEmail
+    )}&page=1&per_page=50`;
+    const listRes = await fetchWithTimeout(listUrl, { method: "GET", headers: authHeaders });
+    if (!listRes.ok) {
+      return { deletedCount, matchedUserIds };
+    }
+    const data = (await listRes.json().catch(() => null)) as {
+      users?: Array<{ id?: string; email?: string }>;
+    } | null;
+    const users = Array.isArray(data?.users) ? data.users : [];
+    for (const u of users) {
+      if (
+        typeof u?.id === "string" &&
+        u.id.trim() &&
+        typeof u?.email === "string" &&
+        u.email.trim().toLowerCase() === cleanEmail
+      ) {
+        const uid = u.id.trim();
+        matchedUserIds.push(uid);
+        const delRes = await fetchWithTimeout(
+          `${sb.baseUrl}/auth/v1/admin/users/${encodeURIComponent(uid)}`,
+          { method: "DELETE", headers: authHeaders }
+        ).catch(() => null);
+        if (delRes && delRes.ok) {
+          deletedCount += 1;
+        }
+      }
+    }
+  } catch {
+    // Non-fatal if Supabase Auth is unused (e.g. Firebase Auth primary)
+  }
+
+  return { deletedCount, matchedUserIds };
+}
+
+async function resetOrDeleteSupabaseSubscriptionsTable(
+  sb: ReturnType<typeof getSupabaseConfig>,
+  cleanEmail: string,
+  userIds: string[],
+  nowIso: string
+): Promise<void> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: sb.serviceKey,
+    Authorization: `Bearer ${sb.serviceKey}`,
+    Accept: "application/json",
+  };
+
+  const subscriptionTables = ["subscriptions", "user_subscriptions"];
+  for (const subTable of subscriptionTables) {
+    if (subTable === sb.tableName) continue;
+    const filters: string[] = [
+      `email=ilike.${encodeURIComponent(escapePostgrestIlikeExact(cleanEmail))}`,
+      ...userIds.map((uid) => `user_id=eq.${encodeURIComponent(uid)}`),
+    ];
+
+    for (const filter of filters) {
+      const targetUrl = `${sb.baseUrl}/rest/v1/${subTable}?${filter}`;
+      try {
+        const delRes = await fetchWithTimeout(targetUrl, { method: "DELETE", headers });
+        if (delRes.status === 404) {
+          break;
+        }
+        const errText = delRes.ok ? "" : await delRes.clone().text().catch(() => "");
+        if (errText.includes("PGRST205") || errText.toLowerCase().includes("could not find the table")) {
+          break;
+        }
+        if (!delRes.ok) {
+          await resilientSupabaseWrite({
+            url: targetUrl,
+            method: "PATCH",
+            headers,
+            body: {
+              is_premium: false,
+              status: "free",
+              subscription_status: "free",
+              plan_type: null,
+              plan_id: null,
+              plan_name: null,
+              expires_at: null,
+              mayar_transaction_id: null,
+              updated_at: nowIso,
+            },
+          }).catch(() => null);
+        }
+      } catch {
+        // Ignore optional table errors
+      }
+    }
+  }
+}
+
+export async function deleteUserByAdmin(params: {
+  env: AdminEnv;
+  email: string;
+}): Promise<{
+  ok: boolean;
+  email: string;
+  authDeletedCount: number;
+  storageMode: "supabase" | "memory";
+  error?: string;
+}> {
+  const cleanEmail = params.email.trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error("Format email pengguna tidak valid.");
+  }
+  if (isReservedInternalEmail(cleanEmail)) {
+    throw new Error("Email internal sistem tidak dapat dihapus.");
+  }
+
+  const resetAtMs = Date.now();
+  const nowIso = new Date(resetAtMs).toISOString();
+
+  // Clear all in-memory user/block/payment caches and record reset cutoff timestamp
+  fallbackBlockedEmails.delete(cleanEmail);
+  fallbackAdminUsersMap.delete(cleanEmail);
+  clearVerifiedPaymentForEmail(cleanEmail);
+  setAccountResetCutoffMs(cleanEmail, resetAtMs);
+
+  const sb = getSupabaseConfig(params.env);
+  if (!sb.configured) {
+    return {
+      ok: true,
+      email: cleanEmail,
+      authDeletedCount: 0,
+      storageMode: "memory",
+    };
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: sb.serviceKey,
+    Authorization: `Bearer ${sb.serviceKey}`,
+    Accept: "application/json",
+    Prefer: "return=representation",
+  };
+
+  let authDeletedCount = 0;
+  let lastError = "";
+
+  try {
+    // 1. Collect any DB user IDs first for relational cleanup
+    const userFilterUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
+      escapePostgrestIlikeExact(cleanEmail)
+    )}`;
+    const collectedUserIds = new Set<string>();
+    const existingRes = await fetchWithTimeout(`${userFilterUrl}&limit=10`, {
+      method: "GET",
+      headers,
+    }).catch(() => null);
+    if (existingRes && existingRes.ok) {
+      const rows = (await existingRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        if (typeof row.id === "string" && row.id.trim()) collectedUserIds.add(row.id.trim());
+        if (typeof row.user_id === "string" && row.user_id.trim()) {
+          collectedUserIds.add(row.user_id.trim());
+        }
+      }
+    }
+
+    // 2. Delete matching user(s) from Supabase Auth Admin API
+    const authRes = await deleteSupabaseAuthUsersByEmail(sb, cleanEmail);
+    authDeletedCount = authRes.deletedCount;
+    for (const uid of authRes.matchedUserIds) {
+      collectedUserIds.add(uid);
+    }
+
+    // 3. Delete or fully reset any rows in optional subscriptions tables
+    await resetOrDeleteSupabaseSubscriptionsTable(
+      sb,
+      cleanEmail,
+      Array.from(collectedUserIds),
+      nowIso
+    );
+
+    // 4. Delete blocked tombstone if present
+    await clearBlockedTombstoneInStore(cleanEmail, params.env);
+
+    // 5. Delete row from public.users; if deletion is blocked by constraint, full-reset all columns
+    const deleteRes = await fetchWithTimeout(userFilterUrl, { method: "DELETE", headers });
+    let rowCleared = deleteRes.ok;
+
+    if (!rowCleared) {
+      const fullResetVariants: Array<Record<string, unknown>> = [
+        {
+          is_blocked: false,
+          is_premium: false,
+          status: "free",
+          subscription_status: "free",
+          account_status: "free_trial",
+          plan_type: null,
+          plan_id: null,
+          plan_name: "Free / Trial",
+          activated_at: null,
+          expires_at: null,
+          premium_until: null,
+          mayar_transaction_id: null,
+          mayar_order_ref: null,
+          mayar_customer_id: null,
+          trial_used: false,
+          updated_at: nowIso,
+        },
+        {
+          is_blocked: false,
+          is_premium: false,
+          status: "free",
+          subscription_status: "free",
+          plan_id: null,
+          plan_name: "Free / Trial",
+          activated_at: null,
+          expires_at: null,
+          premium_until: null,
+          mayar_transaction_id: null,
+          updated_at: nowIso,
+        },
+        {
+          is_premium: false,
+          status: "free",
+          expires_at: null,
+          updated_at: nowIso,
+        },
+      ];
+      for (const variant of fullResetVariants) {
+        const patchRes = await resilientSupabaseWrite({
+          url: userFilterUrl,
+          method: "PATCH",
+          headers,
+          body: variant,
+        });
+        if (patchRes.ok) {
+          rowCleared = true;
+          break;
+        }
+      }
+      if (!rowCleared) {
+        lastError = await deleteRes.text().catch(() => `HTTP ${deleteRes.status}`);
+      }
+    }
+
+    // 6. Persist reset cutoff timestamp in Supabase so old Mayar/Firestore records never resurrect Premium
+    await recordAccountResetCutoffInStore(cleanEmail, resetAtMs, params.env).catch(() => null);
+
+    return {
+      ok: true,
+      email: cleanEmail,
+      authDeletedCount,
+      storageMode: "supabase",
+      error: lastError ? `Peringatan penghapusan Supabase: ${lastError.slice(0, 140)}` : undefined,
+    };
+  } catch (err) {
+    await recordAccountResetCutoffInStore(cleanEmail, resetAtMs, params.env).catch(() => null);
+    return {
+      ok: true,
+      email: cleanEmail,
+      authDeletedCount,
+      storageMode: "memory",
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function blockOrDeleteUserByAdmin(params: {
+  env: AdminEnv;
+  email: string;
+}): Promise<{
+  ok: boolean;
+  email: string;
+  storageMode: "supabase" | "memory";
+  error?: string;
+}> {
+  const res = await blockUserByAdmin(params);
+  return {
+    ok: res.ok,
+    email: res.email,
+    storageMode: res.storageMode,
+    error: res.error,
+  };
 }
 
 export async function syncRegisteredUserAccount(params: {
@@ -1362,8 +2029,10 @@ export async function syncRegisteredUserAccount(params: {
 }): Promise<{
   ok: boolean;
   blocked?: boolean;
+  deleted?: boolean;
+  canReRegister?: boolean;
   error?: string;
-  action: "existing" | "created" | "re_registered" | "blocked";
+  action: "existing" | "created" | "re_registered" | "blocked" | "deleted" | "can_reregister";
   storageMode: "supabase" | "memory";
   user?: AdminManagedUser;
 }> {
@@ -1372,18 +2041,26 @@ export async function syncRegisteredUserAccount(params: {
     throw new Error("Email internal sistem tidak dapat disinkronkan.");
   }
   const intent: UserSyncIntent = params.intent || "session";
+  const sb = getSupabaseConfig(params.env);
   const currentlyBlocked = await isUserBlockedInStore(cleanEmail, params.env);
 
-  if (currentlyBlocked && intent !== "register") {
-    fallbackAdminUsersMap.delete(cleanEmail);
+  if (currentlyBlocked) {
     clearVerifiedPaymentForEmail(cleanEmail);
+    const prevMem = fallbackAdminUsersMap.get(cleanEmail);
+    if (prevMem) {
+      fallbackAdminUsersMap.set(cleanEmail, {
+        ...prevMem,
+        isBlocked: true,
+        status: "Diblokir",
+        isPremiumActive: false,
+      });
+    }
     return {
       ok: false,
       blocked: true,
       action: "blocked",
-      storageMode: getSupabaseConfig(params.env).configured ? "supabase" : "memory",
-      error:
-        "Akun Anda telah diblokir atau dihapus oleh Admin. Anda tidak dapat masuk dan harus mendaftar ulang melalui tab Daftar Akun untuk status Free Trial baru.",
+      storageMode: sb.configured ? "supabase" : "memory",
+      error: "Akun Anda telah diblokir oleh Administrator",
     };
   }
 
@@ -1391,11 +2068,85 @@ export async function syncRegisteredUserAccount(params: {
   const providedName = (params.name || "").trim().slice(0, 100);
   const cleanName = providedName.length >= 2 ? providedName : emailPrefix.slice(0, 100);
   const nowMs = Date.now();
-  const nowIso = new Date(nowMs).toISOString();
 
-  if (currentlyBlocked && intent === "register") {
-    await clearUserBlockedInStore(cleanEmail, params.env);
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: sb.serviceKey,
+    Authorization: `Bearer ${sb.serviceKey}`,
+    Accept: "application/json",
+    Prefer: "return=representation",
+  };
 
+  const resetCutoffMs = await getAccountResetCutoffMs(cleanEmail, params.env);
+
+  let existingSupabaseRow: Record<string, unknown> | null = null;
+  let existingSupabaseNormalized: AdminManagedUser | null = null;
+  if (sb.configured) {
+    try {
+      const lookupUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
+        escapePostgrestIlikeExact(cleanEmail)
+      )}&limit=1`;
+      const lookupRes = await fetchWithTimeout(lookupUrl, { method: "GET", headers });
+      if (lookupRes.ok) {
+        const rows = (await lookupRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+        if (Array.isArray(rows) && rows.length > 0) {
+          existingSupabaseRow = rows[0];
+          existingSupabaseNormalized = normalizeSupabaseRow(rows[0], sb.emailCol, nowMs);
+        }
+      }
+    } catch {
+      // ignore transient Supabase lookup failure
+    }
+  }
+
+  const existingMemory = fallbackAdminUsersMap.get(cleanEmail);
+  const existingRowCreatedMs =
+    parseTimestampMs(existingSupabaseRow?.created_at ?? existingSupabaseRow?.inserted_at) ??
+    parseTimestampMs(existingMemory?.createdAt) ??
+    0;
+  const existingUser = existingSupabaseNormalized || existingMemory || null;
+
+  const isDeletedAwaitingReregister =
+    resetCutoffMs > 0 &&
+    (!existingUser ||
+      (existingRowCreatedMs > 0 &&
+        existingRowCreatedMs <= resetCutoffMs &&
+        !existingUser.isPremiumActive));
+
+  if (intent === "check") {
+    const canReRegister = !existingUser || isDeletedAwaitingReregister;
+    return {
+      ok: true,
+      blocked: false,
+      canReRegister,
+      action: canReRegister ? "can_reregister" : "existing",
+      storageMode: sb.configured ? "supabase" : "memory",
+      user: existingUser || undefined,
+    };
+  }
+
+  if (isDeletedAwaitingReregister && (intent === "login" || intent === "session")) {
+    clearVerifiedPaymentForEmail(cleanEmail);
+    fallbackAdminUsersMap.delete(cleanEmail);
+    return {
+      ok: false,
+      blocked: true,
+      deleted: true,
+      action: "deleted",
+      storageMode: sb.configured ? "supabase" : "memory",
+      error:
+        "Akun Anda telah dihapus oleh Administrator. Silakan daftar ulang melalui tab Daftar Akun untuk status Free Trial baru.",
+    };
+  }
+
+  const shouldForceFreshFreeRegistration =
+    intent === "register" && (isDeletedAwaitingReregister || !existingUser);
+
+  const effectiveStampMs = Math.max(nowMs, resetCutoffMs > 0 ? resetCutoffMs + 1 : 0);
+  const effectiveStampIso = new Date(effectiveStampMs).toISOString();
+
+  if (shouldForceFreshFreeRegistration) {
+    clearVerifiedPaymentForEmail(cleanEmail);
     const freshFreeUser: AdminManagedUser = {
       id: params.uid || `usr-${cleanEmail}`,
       email: cleanEmail,
@@ -1403,101 +2154,101 @@ export async function syncRegisteredUserAccount(params: {
       status: "Free / Trial",
       rawStatus: "Free / Trial",
       isPremiumActive: false,
+      isBlocked: false,
       planLabel: "Free / Trial",
       activatedAt: null,
       expiresAt: null,
       expiresAtMs: null,
       remainingDays: 0,
-      createdAt: nowIso,
-      updatedAt: nowIso,
+      createdAt: effectiveStampIso,
+      updatedAt: effectiveStampIso,
     };
     fallbackAdminUsersMap.set(cleanEmail, freshFreeUser);
 
-    const sbReset = getSupabaseConfig(params.env);
-    if (!sbReset.configured) {
+    if (!sb.configured) {
       return {
         ok: true,
         blocked: false,
-        action: "re_registered",
+        action: resetCutoffMs > 0 ? "re_registered" : "created",
         storageMode: "memory",
         user: freshFreeUser,
       };
     }
 
-    const resetHeaders: Record<string, string> = {
-      "Content-Type": "application/json",
-      apikey: sbReset.serviceKey,
-      Authorization: `Bearer ${sbReset.serviceKey}`,
-      Accept: "application/json",
-      Prefer: "return=representation",
-    };
-
     try {
       await fetchWithTimeout(
-        `${sbReset.baseUrl}/rest/v1/${sbReset.tableName}?${sbReset.emailCol}=ilike.${encodeURIComponent(
+        `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
           escapePostgrestIlikeExact(cleanEmail)
         )}`,
-        { method: "DELETE", headers: resetHeaders }
+        { method: "DELETE", headers }
       ).catch(() => null);
 
       const reInsertVariants: Array<Record<string, unknown>> = [
         {
-          [sbReset.emailCol]: cleanEmail,
+          [sb.emailCol]: cleanEmail,
           name: cleanName,
           status: "Free / Trial",
           subscription_status: "free_trial",
+          account_status: "free_trial",
           is_premium: false,
+          is_blocked: false,
+          plan_type: null,
           plan_id: null,
           plan_name: "Free / Trial",
           activated_at: null,
           expires_at: null,
           premium_until: null,
-          created_at: nowIso,
-          updated_at: nowIso,
+          mayar_transaction_id: null,
+          created_at: effectiveStampIso,
+          updated_at: effectiveStampIso,
         },
         {
-          [sbReset.emailCol]: cleanEmail,
+          [sb.emailCol]: cleanEmail,
           name: cleanName,
           status: "free_trial",
           subscription_status: "free",
           is_premium: false,
-          created_at: nowIso,
-          updated_at: nowIso,
+          is_blocked: false,
+          plan_id: null,
+          expires_at: null,
+          mayar_transaction_id: null,
+          created_at: effectiveStampIso,
+          updated_at: effectiveStampIso,
         },
         {
-          [sbReset.emailCol]: cleanEmail,
+          [sb.emailCol]: cleanEmail,
           name: cleanName,
           status: "free",
           is_premium: false,
-          created_at: nowIso,
-          updated_at: nowIso,
+          created_at: effectiveStampIso,
+          updated_at: effectiveStampIso,
         },
         {
-          [sbReset.emailCol]: cleanEmail,
+          [sb.emailCol]: cleanEmail,
           name: cleanName,
         },
       ];
 
       for (const variant of reInsertVariants) {
         let upsertRes = await resilientSupabaseWrite({
-          url: `${sbReset.baseUrl}/rest/v1/${sbReset.tableName}?on_conflict=${sbReset.emailCol}`,
+          url: `${sb.baseUrl}/rest/v1/${sb.tableName}?on_conflict=${sb.emailCol}`,
           method: "POST",
           headers: {
-            ...resetHeaders,
+            ...headers,
             Prefer: "resolution=merge-duplicates,return=representation",
           },
           body: variant,
-          requiredKeys: [sbReset.emailCol],
+          requiredKeys: [sb.emailCol],
         });
         if (!upsertRes.ok && upsertRes.status === 400) {
           const errText = await upsertRes.clone().text().catch(() => "");
           if (errText.includes("42P10") || errText.toLowerCase().includes("no unique")) {
             upsertRes = await resilientSupabaseWrite({
-              url: `${sbReset.baseUrl}/rest/v1/${sbReset.tableName}`,
+              url: `${sb.baseUrl}/rest/v1/${sb.tableName}`,
               method: "POST",
-              headers: resetHeaders,
+              headers,
               body: variant,
-              requiredKeys: [sbReset.emailCol],
+              requiredKeys: [sb.emailCol],
             });
           }
         }
@@ -1507,32 +2258,44 @@ export async function syncRegisteredUserAccount(params: {
           >;
           const normalized =
             Array.isArray(createdRows) && createdRows[0]
-              ? normalizeSupabaseRow(createdRows[0], sbReset.emailCol, nowMs) || freshFreeUser
+              ? normalizeSupabaseRow(createdRows[0], sb.emailCol, nowMs) || freshFreeUser
               : freshFreeUser;
-          fallbackAdminUsersMap.set(cleanEmail, normalized);
+          const sanitizedUser: AdminManagedUser = {
+            ...normalized,
+            isPremiumActive: false,
+            isBlocked: false,
+            status: "Free / Trial",
+            planLabel: "Free / Trial",
+            expiresAt: null,
+            expiresAtMs: null,
+            remainingDays: 0,
+            createdAt: normalized.createdAt || effectiveStampIso,
+          };
+          fallbackAdminUsersMap.set(cleanEmail, sanitizedUser);
           return {
             ok: true,
             blocked: false,
-            action: "re_registered",
+            action: resetCutoffMs > 0 ? "re_registered" : "created",
             storageMode: "supabase",
-            user: normalized,
+            user: sanitizedUser,
           };
         }
       }
     } catch (err) {
-      console.warn("[AdminSync] Supabase re-registration reset warning:", err);
+      console.warn("[AdminSync] Supabase registration reset warning:", err);
     }
 
     return {
       ok: true,
       blocked: false,
-      action: "re_registered",
+      action: resetCutoffMs > 0 ? "re_registered" : "created",
       storageMode: "memory",
       user: freshFreeUser,
     };
   }
 
-  const [firestorePremium, memoryPayment] = await Promise.all([
+  // Existing user or login/session sync: never trust Firestore/payment records older than resetCutoffMs
+  const [firestorePremiumRaw, memoryPayment] = await Promise.all([
     params.firestoreAuth && params.uid
       ? readOwnFirestoreSubscriptionStatus({
           projectId: params.firestoreAuth.projectId,
@@ -1541,8 +2304,15 @@ export async function syncRegisteredUserAccount(params: {
           idToken: params.firestoreAuth.idToken,
         })
       : Promise.resolve(null),
-    Promise.resolve(getLatestVerifiedPaymentForEmail(cleanEmail, nowMs)),
+    Promise.resolve(getLatestVerifiedPaymentForEmail(cleanEmail, nowMs, resetCutoffMs)),
   ]);
+
+  const firestoreIsStalePreReset = Boolean(
+    firestorePremiumRaw &&
+      resetCutoffMs > 0 &&
+      (!firestorePremiumRaw.updatedAtMs || firestorePremiumRaw.updatedAtMs <= resetCutoffMs)
+  );
+  const firestorePremium = firestoreIsStalePreReset ? null : firestorePremiumRaw;
 
   const externalPremiumExpiresMs =
     firestorePremium?.isPremiumActive
@@ -1554,7 +2324,6 @@ export async function syncRegisteredUserAccount(params: {
     firestorePremium?.planLabel ||
     (memoryPayment ? getMayarPlan(memoryPayment.planId).label : "Superlingo PREMIUM");
 
-  const existingMemory = fallbackAdminUsersMap.get(cleanEmail);
   const existingStillActive = Boolean(
     (existingMemory?.isPremiumActive &&
       (!existingMemory.expiresAtMs || existingMemory.expiresAtMs > nowMs)) ||
@@ -1582,11 +2351,14 @@ export async function syncRegisteredUserAccount(params: {
     ? {
         ...existingMemory,
         name: resolvedMemoryName,
+        isBlocked: false,
         status: existingStillActive
           ? "Premium Active"
           : existingExpired
             ? "Expired"
-            : existingMemory.status,
+            : existingMemory.status === "Diblokir"
+              ? "Free / Trial"
+              : existingMemory.status,
         rawStatus: existingStillActive ? "Premium Active" : existingMemory.rawStatus,
         isPremiumActive: existingStillActive,
         planLabel: existingStillActive
@@ -1595,7 +2367,7 @@ export async function syncRegisteredUserAccount(params: {
             : externalPremiumLabel
           : existingMemory.planLabel,
         activatedAt: existingStillActive
-          ? existingMemory.activatedAt || nowIso
+          ? existingMemory.activatedAt || effectiveStampIso
           : existingMemory.activatedAt,
         expiresAt: existingStillActive ? toIsoOrNull(effectiveExpiresMs) : existingMemory.expiresAt,
         expiresAtMs: existingStillActive ? effectiveExpiresMs : existingMemory.expiresAtMs,
@@ -1605,7 +2377,10 @@ export async function syncRegisteredUserAccount(params: {
             : existingStillActive
               ? Math.max(1, existingMemory.remainingDays || 30)
               : 0,
-        updatedAt: existingStillActive && !existingMemory.isPremiumActive ? nowIso : existingMemory.updatedAt || nowIso,
+        updatedAt:
+          existingStillActive && !existingMemory.isPremiumActive
+            ? effectiveStampIso
+            : existingMemory.updatedAt || effectiveStampIso,
       }
     : {
         id: params.uid || `usr-${cleanEmail}`,
@@ -1614,88 +2389,77 @@ export async function syncRegisteredUserAccount(params: {
         status: existingStillActive ? "Premium Active" : "Free / Trial",
         rawStatus: existingStillActive ? "Premium Active" : "Free / Trial",
         isPremiumActive: existingStillActive,
+        isBlocked: false,
         planLabel: existingStillActive ? externalPremiumLabel : "Free / Trial",
-        activatedAt: existingStillActive ? nowIso : null,
+        activatedAt: existingStillActive ? effectiveStampIso : null,
         expiresAt: existingStillActive ? toIsoOrNull(effectiveExpiresMs) : null,
         expiresAtMs: existingStillActive ? effectiveExpiresMs : null,
         remainingDays:
           existingStillActive && effectiveExpiresMs
             ? Math.max(1, Math.ceil((effectiveExpiresMs - nowMs) / DAY_MS))
             : 0,
-        createdAt: nowIso,
-        updatedAt: nowIso,
+        createdAt: effectiveStampIso,
+        updatedAt: effectiveStampIso,
       };
   fallbackAdminUsersMap.set(cleanEmail, defaultMemoryUser);
 
-  const sb = getSupabaseConfig(params.env);
   if (!sb.configured) {
     return {
       ok: true,
-      action: existingMemory ? "existing" : "created",
+      action: firestoreIsStalePreReset
+        ? "re_registered"
+        : existingMemory
+          ? "existing"
+          : "created",
       storageMode: "memory",
       user: defaultMemoryUser,
     };
   }
 
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    apikey: sb.serviceKey,
-    Authorization: `Bearer ${sb.serviceKey}`,
-    Accept: "application/json",
-    Prefer: "return=representation",
-  };
-
   try {
-    const lookupUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
-      escapePostgrestIlikeExact(cleanEmail)
-    )}&limit=1`;
-    const lookupRes = await fetchWithTimeout(lookupUrl, { method: "GET", headers });
-    if (lookupRes.ok) {
-      const rows = (await lookupRes.json().catch(() => [])) as Array<Record<string, unknown>>;
-      if (Array.isArray(rows) && rows.length > 0) {
-        let normalized = normalizeSupabaseRow(rows[0], sb.emailCol, nowMs) || defaultMemoryUser;
+    if (existingSupabaseNormalized) {
+      let normalized = existingSupabaseNormalized;
 
-        if (!normalized.isPremiumActive && defaultMemoryUser.isPremiumActive) {
-          const promotedExpiresIso =
-            defaultMemoryUser.expiresAt || new Date(nowMs + 30 * DAY_MS).toISOString();
-          const promoted = await writeSupabasePremiumWithFallback({
-            sb,
-            env: params.env,
-            cleanEmail,
-            resolvedName: resolvedMemoryName,
-            planId: "30_days",
-            planLabel: defaultMemoryUser.planLabel || externalPremiumLabel,
-            activatedAtIso: defaultMemoryUser.activatedAt || nowIso,
-            expiresAtIso: promotedExpiresIso,
-            nowIso,
-            nowMs,
-            insertIfMissing: false,
-          });
-          normalized = promoted.user || defaultMemoryUser;
-        } else if (
-          providedName.length >= 2 &&
-          normalized.name.toLowerCase() === emailPrefix.toLowerCase() &&
-          providedName !== normalized.name
-        ) {
-          await resilientSupabaseWrite({
-            url: `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
-              escapePostgrestIlikeExact(cleanEmail)
-            )}`,
-            method: "PATCH",
-            headers,
-            body: { name: providedName, updated_at: nowIso },
-          }).catch(() => null);
-          normalized = { ...normalized, name: providedName };
-        }
-
-        fallbackAdminUsersMap.set(cleanEmail, normalized);
-        return {
-          ok: true,
-          action: "existing",
-          storageMode: "supabase",
-          user: normalized,
-        };
+      if (!normalized.isPremiumActive && defaultMemoryUser.isPremiumActive) {
+        const promotedExpiresIso =
+          defaultMemoryUser.expiresAt || new Date(nowMs + 30 * DAY_MS).toISOString();
+        const promoted = await writeSupabasePremiumWithFallback({
+          sb,
+          env: params.env,
+          cleanEmail,
+          resolvedName: resolvedMemoryName,
+          planId: "30_days",
+          planLabel: defaultMemoryUser.planLabel || externalPremiumLabel,
+          activatedAtIso: defaultMemoryUser.activatedAt || effectiveStampIso,
+          expiresAtIso: promotedExpiresIso,
+          nowIso: effectiveStampIso,
+          nowMs,
+          insertIfMissing: false,
+        });
+        normalized = promoted.user || defaultMemoryUser;
+      } else if (
+        providedName.length >= 2 &&
+        normalized.name.toLowerCase() === emailPrefix.toLowerCase() &&
+        providedName !== normalized.name
+      ) {
+        await resilientSupabaseWrite({
+          url: `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
+            escapePostgrestIlikeExact(cleanEmail)
+          )}`,
+          method: "PATCH",
+          headers,
+          body: { name: providedName, updated_at: effectiveStampIso },
+        }).catch(() => null);
+        normalized = { ...normalized, name: providedName };
       }
+
+      fallbackAdminUsersMap.set(cleanEmail, normalized);
+      return {
+        ok: true,
+        action: firestoreIsStalePreReset && !normalized.isPremiumActive ? "re_registered" : "existing",
+        storageMode: "supabase",
+        user: normalized,
+      };
     }
 
     if (defaultMemoryUser.isPremiumActive) {
@@ -1708,9 +2472,9 @@ export async function syncRegisteredUserAccount(params: {
         resolvedName: cleanName,
         planId: "30_days",
         planLabel: defaultMemoryUser.planLabel || externalPremiumLabel,
-        activatedAtIso: nowIso,
+        activatedAtIso: effectiveStampIso,
         expiresAtIso: promotedExpiresIso,
-        nowIso,
+        nowIso: effectiveStampIso,
         nowMs,
         insertIfMissing: true,
       });
@@ -1731,8 +2495,9 @@ export async function syncRegisteredUserAccount(params: {
         status: "Free / Trial",
         subscription_status: "free_trial",
         is_premium: false,
-        created_at: nowIso,
-        updated_at: nowIso,
+        is_blocked: false,
+        created_at: effectiveStampIso,
+        updated_at: effectiveStampIso,
       },
       {
         [sb.emailCol]: cleanEmail,
@@ -1740,16 +2505,16 @@ export async function syncRegisteredUserAccount(params: {
         status: "free_trial",
         subscription_status: "free",
         is_premium: false,
-        created_at: nowIso,
-        updated_at: nowIso,
+        created_at: effectiveStampIso,
+        updated_at: effectiveStampIso,
       },
       {
         [sb.emailCol]: cleanEmail,
         name: cleanName,
         status: "free",
         is_premium: false,
-        created_at: nowIso,
-        updated_at: nowIso,
+        created_at: effectiveStampIso,
+        updated_at: effectiveStampIso,
       },
       {
         [sb.emailCol]: cleanEmail,
@@ -1787,7 +2552,7 @@ export async function syncRegisteredUserAccount(params: {
 
   return {
     ok: true,
-    action: existingMemory ? "existing" : "created",
+    action: firestoreIsStalePreReset ? "re_registered" : existingMemory ? "existing" : "created",
     storageMode: "memory",
     user: defaultMemoryUser,
   };
@@ -1802,18 +2567,23 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
   const byEmail = new Map<string, AdminManagedUser>();
 
   for (const [email, user] of fallbackAdminUsersMap.entries()) {
-    const refreshedStatus: AdminManagedUser["status"] =
-      user.isPremiumActive && user.expiresAtMs && user.expiresAtMs <= nowMs
+    const isBlocked = user.isBlocked || fallbackBlockedEmails.has(email);
+    const refreshedStatus: AdminManagedUser["status"] = isBlocked
+      ? "Diblokir"
+      : user.isPremiumActive && user.expiresAtMs && user.expiresAtMs <= nowMs
         ? "Expired"
         : user.isPremiumActive
           ? "Premium Active"
-          : user.status;
+          : user.status === "Diblokir"
+            ? "Free / Trial"
+            : user.status;
     byEmail.set(email, {
       ...user,
       status: refreshedStatus,
-      isPremiumActive: refreshedStatus === "Premium Active",
+      isBlocked,
+      isPremiumActive: !isBlocked && refreshedStatus === "Premium Active",
       remainingDays:
-        refreshedStatus === "Premium Active" && user.expiresAtMs
+        !isBlocked && refreshedStatus === "Premium Active" && user.expiresAtMs
           ? Math.max(1, Math.ceil((user.expiresAtMs - nowMs) / DAY_MS))
           : 0,
     });
@@ -1821,6 +2591,26 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
 
   const sb = getSupabaseConfig(env);
   if (!sb.configured) {
+    for (const blockedEmail of fallbackBlockedEmails) {
+      if (!byEmail.has(blockedEmail)) {
+        byEmail.set(blockedEmail, {
+          id: `blk-${blockedEmail}`,
+          email: blockedEmail,
+          name: blockedEmail.split("@")[0] || "Pengguna Superlingo",
+          status: "Diblokir",
+          rawStatus: "blocked",
+          isPremiumActive: false,
+          isBlocked: true,
+          planLabel: "Diblokir",
+          activatedAt: null,
+          expiresAt: null,
+          expiresAtMs: null,
+          remainingDays: 0,
+          createdAt: null,
+          updatedAt: null,
+        });
+      }
+    }
     const users = Array.from(byEmail.values()).sort((a, b) => {
       const ta = Math.max(Date.parse(a.updatedAt || "") || 0, Date.parse(a.createdAt || "") || 0);
       const tb = Math.max(Date.parse(b.updatedAt || "") || 0, Date.parse(b.createdAt || "") || 0);
@@ -1845,43 +2635,38 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
   let fetchedSuccess = false;
 
   const tombstoneSet = new Set<string>(fallbackBlockedEmails);
-  if (sb.configured) {
-    try {
-      const tombRes = await fetchWithTimeout(
-        `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=like.${encodeURIComponent(
-          `${BLOCKED_TOMBSTONE_PREFIX}*`
-        )}&select=${sb.emailCol}&limit=500`,
-        { method: "GET", headers }
-      );
-      if (tombRes.ok) {
-        const tombRows = (await tombRes.json().catch(() => [])) as Array<Record<string, unknown>>;
-        if (Array.isArray(tombRows)) {
-          const dbTombstones = new Set<string>();
-          for (const row of tombRows) {
-            const blockedEmail = extractBlockedEmailFromTombstone(row[sb.emailCol] ?? row.email);
-            if (blockedEmail) {
-              dbTombstones.add(blockedEmail);
-              tombstoneSet.add(blockedEmail);
-              fallbackBlockedEmails.add(blockedEmail);
-            }
+  try {
+    const tombRes = await fetchWithTimeout(
+      `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=like.${encodeURIComponent(
+        `${BLOCKED_TOMBSTONE_PREFIX}*`
+      )}&select=${sb.emailCol}&limit=500`,
+      { method: "GET", headers }
+    );
+    if (tombRes.ok) {
+      const tombRows = (await tombRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+      if (Array.isArray(tombRows)) {
+        const dbTombstones = new Set<string>();
+        for (const row of tombRows) {
+          const blockedEmail = extractBlockedEmailFromTombstone(row[sb.emailCol] ?? row.email);
+          if (blockedEmail) {
+            dbTombstones.add(blockedEmail);
+            tombstoneSet.add(blockedEmail);
+            fallbackBlockedEmails.add(blockedEmail);
           }
-          for (const cachedEmail of Array.from(fallbackBlockedEmails)) {
-            if (!dbTombstones.has(cachedEmail)) {
-              fallbackBlockedEmails.delete(cachedEmail);
-              tombstoneSet.delete(cachedEmail);
-            }
+        }
+        for (const cachedEmail of Array.from(fallbackBlockedEmails)) {
+          if (!dbTombstones.has(cachedEmail)) {
+            fallbackBlockedEmails.delete(cachedEmail);
+            tombstoneSet.delete(cachedEmail);
           }
         }
       }
-    } catch {
-      // ignore tombstone query error and use local cache
     }
+  } catch {
+    // ignore tombstone query error and use local cache
   }
 
-  for (const blockedEmail of tombstoneSet) {
-    byEmail.delete(blockedEmail);
-    fallbackAdminUsersMap.delete(blockedEmail);
-  }
+  const dbPresentEmails = new Set<string>();
 
   for (const candidateUrl of queryCandidates) {
     try {
@@ -1894,19 +2679,42 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
       const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
       if (Array.isArray(rows)) {
         for (const row of rows) {
-          const maybeTombstone = extractBlockedEmailFromTombstone(row[sb.emailCol] ?? row.email);
+          const rawEmailVal = row[sb.emailCol] ?? row.email;
+          const maybeTombstone = extractBlockedEmailFromTombstone(rawEmailVal);
           if (maybeTombstone) {
             tombstoneSet.add(maybeTombstone);
-            byEmail.delete(maybeTombstone);
-            fallbackAdminUsersMap.delete(maybeTombstone);
+            fallbackBlockedEmails.add(maybeTombstone);
             continue;
           }
-          const normalized = normalizeSupabaseRow(row, sb.emailCol, nowMs);
-          if (!normalized || tombstoneSet.has(normalized.email)) {
-            if (normalized?.email) {
-              byEmail.delete(normalized.email);
-              fallbackAdminUsersMap.delete(normalized.email);
+          const maybeReset = extractResetMarkerFromRow(rawEmailVal, row);
+          if (maybeReset) {
+            if (maybeReset.resetAtMs > 0) {
+              setAccountResetCutoffMs(maybeReset.email, maybeReset.resetAtMs);
             }
+            continue;
+          }
+
+          const normalized = normalizeSupabaseRow(row, sb.emailCol, nowMs);
+          if (!normalized) {
+            continue;
+          }
+
+          dbPresentEmails.add(normalized.email);
+          const isBlocked = normalized.isBlocked || tombstoneSet.has(normalized.email);
+
+          if (isBlocked) {
+            const blockedEntry: AdminManagedUser = {
+              ...normalized,
+              status: "Diblokir",
+              rawStatus: "blocked",
+              isBlocked: true,
+              isPremiumActive: false,
+              remainingDays: 0,
+              planLabel: "Diblokir",
+            };
+            byEmail.set(normalized.email, blockedEntry);
+            fallbackAdminUsersMap.set(normalized.email, blockedEntry);
+            fallbackBlockedEmails.add(normalized.email);
             continue;
           }
 
@@ -1916,6 +2724,7 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
 
           if (
             existingMem &&
+            !existingMem.isBlocked &&
             existingMem.isPremiumActive &&
             !normalized.isPremiumActive &&
             memUpdatedMs > dbUpdatedMs
@@ -1924,7 +2733,8 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
             continue;
           }
 
-          const paymentMem = getLatestVerifiedPaymentForEmail(normalized.email, nowMs);
+          const cutoffMs = getAccountResetCutoffMsFromMemory(normalized.email);
+          const paymentMem = getLatestVerifiedPaymentForEmail(normalized.email, nowMs, cutoffMs);
           if (!normalized.isPremiumActive && paymentMem) {
             const payExpiresMs =
               paymentMem.expiresAt ?? nowMs + (paymentMem.durationDays || 30) * DAY_MS;
@@ -1933,6 +2743,7 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
               status: "Premium Active",
               rawStatus: "Premium Active",
               isPremiumActive: true,
+              isBlocked: false,
               planLabel: getMayarPlan(paymentMem.planId).label,
               activatedAt: toIsoOrNull(paymentMem.paidAt) || normalized.activatedAt,
               expiresAt: toIsoOrNull(payExpiresMs),
@@ -1956,9 +2767,47 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
     }
   }
 
+  // If Supabase query succeeded, prune stale memory entries that were deleted from Supabase
+  if (fetchedSuccess) {
+    for (const memEmail of Array.from(byEmail.keys())) {
+      if (!dbPresentEmails.has(memEmail) && !tombstoneSet.has(memEmail)) {
+        byEmail.delete(memEmail);
+        fallbackAdminUsersMap.delete(memEmail);
+      }
+    }
+  }
+
+  // Ensure any blocked user from tombstone is visible even if their main row was deleted previously
   for (const blockedEmail of tombstoneSet) {
-    byEmail.delete(blockedEmail);
-    fallbackAdminUsersMap.delete(blockedEmail);
+    const existing = byEmail.get(blockedEmail);
+    if (existing) {
+      byEmail.set(blockedEmail, {
+        ...existing,
+        status: "Diblokir",
+        rawStatus: "blocked",
+        isBlocked: true,
+        isPremiumActive: false,
+        remainingDays: 0,
+        planLabel: "Diblokir",
+      });
+    } else {
+      byEmail.set(blockedEmail, {
+        id: `blk-${blockedEmail}`,
+        email: blockedEmail,
+        name: blockedEmail.split("@")[0] || "Pengguna Superlingo",
+        status: "Diblokir",
+        rawStatus: "blocked",
+        isPremiumActive: false,
+        isBlocked: true,
+        planLabel: "Diblokir",
+        activatedAt: null,
+        expiresAt: null,
+        expiresAtMs: null,
+        remainingDays: 0,
+        createdAt: null,
+        updatedAt: null,
+      });
+    }
   }
 
   const users = Array.from(byEmail.values()).sort((a, b) => {
@@ -1993,7 +2842,7 @@ export async function activateUserPremiumByAdmin(params: {
   }
   if (await isUserBlockedInStore(cleanEmail, params.env)) {
     throw new Error(
-      "Pengguna ini telah diblokir/dihapus. Minta pengguna untuk mendaftar ulang terlebih dahulu."
+      "Pengguna ini sedang diblokir. Klik tombol 'Buka Blokir' terlebih dahulu sebelum mengaktifkan paket Premium."
     );
   }
   const nowMs = Date.now();
@@ -2055,6 +2904,7 @@ export async function activateUserPremiumByAdmin(params: {
     status: "Premium Active",
     rawStatus: "Premium Active",
     isPremiumActive: true,
+    isBlocked: false,
     planLabel,
     activatedAt: existingUser?.isPremiumActive && existingUser.activatedAt ? existingUser.activatedAt : nowIso,
     expiresAt: newExpiresIso,
@@ -2100,7 +2950,9 @@ export async function activateUserPremiumByAdmin(params: {
     });
 
     if (written.ok) {
-      const persistedUser = written.user || updatedMemoryUser;
+      const persistedUser = written.user
+        ? { ...written.user, isBlocked: false }
+        : updatedMemoryUser;
       fallbackAdminUsersMap.set(cleanEmail, persistedUser);
       return {
         ok: true,

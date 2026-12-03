@@ -21,12 +21,15 @@ import {
 } from "./shared/mayar.ts";
 import {
   activateUserPremiumByAdmin,
-  blockOrDeleteUserByAdmin,
+  blockUserByAdmin,
   changeAdminPassword,
+  deleteUserByAdmin,
+  isUserBlockedInStore,
   isValidAdminDuration,
   issueAdminSessionToken,
   listAdminManagedUsers,
   syncRegisteredUserAccount,
+  unblockUserByAdmin,
   verifyAdminCredentials,
   verifyAdminSessionToken,
   type AdminEnv,
@@ -1263,6 +1266,15 @@ Include:
         SUPABASE_EMAIL_COLUMN: process.env.SUPABASE_EMAIL_COLUMN,
         SUPABASE_ACTIVE_STATUS: process.env.SUPABASE_ACTIVE_STATUS,
       };
+      if (targetEmail && (await isUserBlockedInStore(targetEmail, supabaseEnv as AdminEnv))) {
+        res.status(403).json({
+          ok: false,
+          status: "error",
+          blocked: true,
+          error: "Akun Anda telah diblokir oleh Administrator",
+        });
+        return;
+      }
       const apiKey = (process.env.MAYAR_API_KEY || process.env.MAYAR_KEY || "").trim();
       const hasSupabaseKey = Boolean(
         process.env.SUPABASE_URL && resolveSupabaseApiKey(supabaseEnv)
@@ -1406,10 +1418,11 @@ Include:
         res.status(403).json({
           ok: false,
           blocked: true,
-          action: "blocked",
+          deleted: Boolean(synced.deleted),
+          action: synced.action || "blocked",
           error:
             synced.error ||
-            "Akun Anda telah diblokir atau dihapus oleh Admin. Silakan daftar ulang di tab Daftar Akun untuk status Free Trial baru.",
+            "Akun Anda telah diblokir oleh Administrator.",
         });
         return;
       }
@@ -1417,6 +1430,7 @@ Include:
       res.json({
         ok: true,
         action: synced.action,
+        canReRegister: Boolean(synced.canReRegister),
         storageMode: synced.storageMode,
         user: synced.user,
       });
@@ -1645,28 +1659,118 @@ Include:
     }
 
     try {
-      const blocked = await blockOrDeleteUserByAdmin({ env, email });
+      const blocked = await blockUserByAdmin({ env, email });
 
-      // Best-effort Firebase Auth deletion/revocation when server IAM allows it
+      // Best-effort Firebase token revocation without deleting user so "Buka Blokir" can restore access cleanly
       try {
         const fbUser = await firebaseAdminAuth.getUserByEmail(email);
         await firebaseAdminAuth.revokeRefreshTokens(fbUser.uid).catch(() => null);
-        await firebaseAdminAuth.deleteUser(fbUser.uid);
       } catch {
-        // Non-fatal: Cloudflare Workers and Starter Tier Firebase rely on backend block tombstone + client guard
+        // Non-fatal on Cloudflare Workers / Starter Tier Firebase
       }
 
       res.json({
         ok: true,
         email: blocked.email,
+        user: blocked.user,
         storageMode: blocked.storageMode,
         warning: blocked.error,
-        message: `Pengguna ${blocked.email} berhasil diblokir dan dihapus. Akun tersebut tidak dapat masuk dan harus mendaftar ulang dengan status Free Trial baru.`,
+        message: `Pengguna ${blocked.email} berhasil diblokir. Pengguna tersebut tidak dapat masuk atau mendaftar ulang hingga Anda klik "Buka Blokir".`,
       });
     } catch (err) {
       res.status(400).json({
         ok: false,
-        error: err instanceof Error ? err.message : "Gagal memblokir atau menghapus pengguna.",
+        error: err instanceof Error ? err.message : "Gagal memblokir pengguna.",
+      });
+    }
+  });
+
+  app.post("/api/admin/unblock-user", async (req, res) => {
+    const authHeader =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const token = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const env = getServerAdminEnv();
+    const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+    if (!adminSession) {
+      res.status(401).json({
+        ok: false,
+        error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang.",
+      });
+      return;
+    }
+
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ ok: false, error: "Format email pengguna tidak valid." });
+      return;
+    }
+
+    try {
+      const unblocked = await unblockUserByAdmin({ env, email });
+      res.json({
+        ok: true,
+        email: unblocked.email,
+        user: unblocked.user,
+        storageMode: unblocked.storageMode,
+        warning: unblocked.error,
+        message: `Blokir untuk ${unblocked.email} berhasil dibuka. Pengguna kini dapat login kembali dan menggunakan aplikasi seperti biasa.`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal membuka blokir pengguna.",
+      });
+    }
+  });
+
+  app.post("/api/admin/delete-user", async (req, res) => {
+    const authHeader =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const token = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const env = getServerAdminEnv();
+    const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+    if (!adminSession) {
+      res.status(401).json({
+        ok: false,
+        error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang.",
+      });
+      return;
+    }
+
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ ok: false, error: "Format email pengguna tidak valid." });
+      return;
+    }
+
+    try {
+      const deleted = await deleteUserByAdmin({ env, email });
+
+      // Best-effort Firebase Auth deletion when server IAM allows it
+      try {
+        const fbUser = await firebaseAdminAuth.getUserByEmail(email);
+        await firebaseAdminAuth.revokeRefreshTokens(fbUser.uid).catch(() => null);
+        await firebaseAdminAuth.deleteUser(fbUser.uid);
+      } catch {
+        // Non-fatal: resetCutoffMs handles clean re-registration if Firebase Auth record persists
+      }
+
+      res.json({
+        ok: true,
+        email: deleted.email,
+        authDeletedCount: deleted.authDeletedCount,
+        storageMode: deleted.storageMode,
+        warning: deleted.error,
+        message: `Akun ${deleted.email} serta data langganan lamanya berhasil dihapus penuh. Jika mendaftar ulang, akun akan dimulai sebagai Free / Trial baru.`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal menghapus akun pengguna.",
       });
     }
   });

@@ -257,9 +257,10 @@ export interface AdminManagedUser {
   id: string;
   email: string;
   name: string;
-  status: "Premium Active" | "Free / Trial" | "Expired";
+  status: "Premium Active" | "Free / Trial" | "Expired" | "Diblokir";
   rawStatus: string;
   isPremiumActive: boolean;
+  isBlocked: boolean;
   planLabel: string;
   activatedAt: string | null;
   expiresAt: string | null;
