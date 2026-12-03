@@ -1,21 +1,37 @@
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
-import { buildCorsHeaders } from "./edgeAuthEmail.ts";
+import firebaseConfig from "../firebase-applet-config.json";
+import type { AdminEnv } from "./admin.ts";
 import {
-  advanceLocalRoleplay,
-  getLocalRoleplayIdeas,
-  startLocalRoleplay,
-} from "./roleplay/index.ts";
+  buildCorsHeaders,
+  verifyFirebaseIdTokenEdge,
+} from "./edgeAuthEmail.ts";
+import {
+  generateGroqTutorGreeting,
+  generateGroqTutorIdeas,
+  generateGroqTutorReply,
+  GroqTutorError,
+  resolveGroqApiKey,
+  type GroqTutorEnv,
+} from "./groqTutor.ts";
+import {
+  getTutorQuotaStatus,
+  recordTutorQuotaUsage,
+} from "./tutorQuota.ts";
 
 export interface SecretsStoreBinding {
   get?: () => Promise<string>;
 }
 
-export interface EdgeTutorEnv {
+export interface EdgeTutorEnv extends AdminEnv, GroqTutorEnv {
   GEMINI_API_KEY?: string | SecretsStoreBinding;
   GOOGLE_API_KEY?: string | SecretsStoreBinding;
   GOOGLE_GEMINI_API_KEY?: string | SecretsStoreBinding;
   GEMINI_KEY?: string | SecretsStoreBinding;
   VITE_GEMINI_API_KEY?: string | SecretsStoreBinding;
+  GROQ_API_KEY?: string | SecretsStoreBinding;
+  GROQ_KEY?: string | SecretsStoreBinding;
+  GROQ_MODEL?: string;
+  FIREBASE_PROJECT_ID?: string;
   [key: string]: unknown;
 }
 
@@ -169,6 +185,9 @@ function isTransientOverload(error: unknown): boolean {
 }
 
 function parseFriendlyApiError(error: unknown): { status: number; message: string } {
+  if (error instanceof GroqTutorError) {
+    return { status: error.status, message: error.message };
+  }
   const raw = error instanceof Error ? error.message : "Failed to reach AI tutor.";
   if (isTimeoutError(error)) {
     return {
@@ -310,10 +329,147 @@ function handlePreflightOrMethod(
   return null;
 }
 
+async function resolveTutorIdentity(
+  request: Request,
+  env: EdgeTutorEnv
+): Promise<{
+  authenticated: boolean;
+  email?: string;
+  uid?: string;
+  name?: string;
+  idToken?: string;
+  projectId: string;
+  databaseId: string;
+  fallbackKey: string;
+}> {
+  const projectId = (env.FIREBASE_PROJECT_ID || firebaseConfig.projectId || "").trim();
+  const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
+  const cfIp =
+    request.headers.get("cf-connecting-ip") ||
+    request.headers.get("x-forwarded-for")?.split(",")[0] ||
+    "guest";
+  const fallbackKey = cfIp.trim().slice(0, 64) || "guest";
+
+  const authHeader = request.headers.get("authorization") || "";
+  if (!authHeader.toLowerCase().startsWith("bearer ")) {
+    return { authenticated: false, projectId, databaseId, fallbackKey };
+  }
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken || !projectId) {
+    return { authenticated: false, projectId, databaseId, fallbackKey };
+  }
+
+  try {
+    const decoded = await verifyFirebaseIdTokenEdge(idToken, projectId);
+    return {
+      authenticated: true,
+      email: decoded.email,
+      uid: decoded.uid,
+      name: decoded.name,
+      idToken,
+      projectId,
+      databaseId,
+      fallbackKey,
+    };
+  } catch {
+    return { authenticated: false, projectId, databaseId, fallbackKey };
+  }
+}
+
+export async function handleTutorQuota(
+  context: EdgeTutorContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["GET", "POST"]);
+  if (rejected) return rejected;
+
+  try {
+    const identity = await resolveTutorIdentity(request, env);
+    if (request.method.toUpperCase() === "GET") {
+      const url = new URL(request.url);
+      const clientUsedRaw = Number(url.searchParams.get("clientUsedSeconds"));
+      const clientUpdatedRaw = Number(url.searchParams.get("clientUpdatedAtMs"));
+      const quota = await getTutorQuotaStatus({
+        env,
+        email: identity.email,
+        uid: identity.uid,
+        idToken: identity.idToken,
+        projectId: identity.projectId,
+        databaseId: identity.databaseId,
+        clientUsedSeconds: Number.isFinite(clientUsedRaw)
+          ? clientUsedRaw
+          : undefined,
+        clientUpdatedAtMs: Number.isFinite(clientUpdatedRaw)
+          ? clientUpdatedRaw
+          : undefined,
+        fallbackKey: identity.fallbackKey,
+      });
+
+      if (quota.blocked) {
+        return jsonResponse(
+          403,
+          {
+            ok: false,
+            blocked: true,
+            error: "Akun Anda telah diblokir oleh Administrator.",
+            quota,
+          },
+          request
+        );
+      }
+
+      return jsonResponse(200, { ok: true, quota }, request);
+    }
+
+    const body = await parseJsonBody(request);
+    const deltaSeconds =
+      typeof body.deltaSeconds === "number" ? body.deltaSeconds : 0;
+    const clientUsedSeconds =
+      typeof body.clientUsedSeconds === "number"
+        ? body.clientUsedSeconds
+        : undefined;
+    const clientUpdatedAtMs =
+      typeof body.clientUpdatedAtMs === "number"
+        ? body.clientUpdatedAtMs
+        : undefined;
+
+    const quota = await recordTutorQuotaUsage({
+      env,
+      email: identity.email,
+      uid: identity.uid,
+      idToken: identity.idToken,
+      projectId: identity.projectId,
+      databaseId: identity.databaseId,
+      deltaSeconds,
+      clientUsedSeconds,
+      clientUpdatedAtMs,
+      fallbackKey: identity.fallbackKey,
+    });
+
+    if (quota.blocked) {
+      return jsonResponse(
+        403,
+        {
+          ok: false,
+          blocked: true,
+          error: "Akun Anda telah diblokir oleh Administrator.",
+          quota,
+        },
+        request
+      );
+    }
+
+    return jsonResponse(200, { ok: true, quota }, request);
+  } catch (error) {
+    const { status, message } = parseFriendlyApiError(error);
+    return jsonResponse(status, { ok: false, error: message }, request);
+  }
+}
+
 export async function handleTutorScenarioStart(
   context: EdgeTutorContext
 ): Promise<Response> {
-  const { request } = context;
+  const { request, env } = context;
   const rejected = handlePreflightOrMethod(request, ["POST"]);
   if (rejected) return rejected;
 
@@ -322,9 +478,14 @@ export async function handleTutorScenarioStart(
     const {
       languageCode,
       languageName,
+      nativeName,
+      level,
+      userName,
       scenarioTitle,
       scenarioContext,
       includeSuggestions,
+      clientUsedSeconds,
+      clientUpdatedAtMs,
     } = body;
 
     if (!languageName && !languageCode) {
@@ -335,11 +496,63 @@ export async function handleTutorScenarioStart(
       );
     }
 
-    const result = startLocalRoleplay({
+    const identity = await resolveTutorIdentity(request, env);
+    const quota = await getTutorQuotaStatus({
+      env,
+      email: identity.email,
+      uid: identity.uid,
+      idToken: identity.idToken,
+      projectId: identity.projectId,
+      databaseId: identity.databaseId,
+      clientUsedSeconds:
+        typeof clientUsedSeconds === "number" ? clientUsedSeconds : undefined,
+      clientUpdatedAtMs:
+        typeof clientUpdatedAtMs === "number" ? clientUpdatedAtMs : undefined,
+      fallbackKey: identity.fallbackKey,
+    });
+
+    if (quota.blocked) {
+      return jsonResponse(
+        403,
+        {
+          ok: false,
+          blocked: true,
+          error: "Akun Anda telah diblokir oleh Administrator.",
+          quota,
+        },
+        request
+      );
+    }
+
+    if (quota.isExpired && !quota.isPremium) {
+      return jsonResponse(
+        403,
+        {
+          ok: false,
+          code: "TRIAL_EXPIRED",
+          error:
+            "Waktu Free Trial AI Tutor 10 menit Anda telah habis. Upgrade ke Superlingo PREMIUM untuk chat tanpa batas.",
+          quota,
+        },
+        request
+      );
+    }
+
+    const resolvedName =
+      typeof userName === "string" && userName.trim()
+        ? userName.trim()
+        : identity.name;
+
+    const result = await generateGroqTutorGreeting({
+      env,
       languageCode: typeof languageCode === "string" ? languageCode : undefined,
       languageName: typeof languageName === "string" ? languageName : undefined,
-      scenarioTitle: typeof scenarioTitle === "string" ? scenarioTitle : undefined,
-      scenarioContext:
+      nativeName: typeof nativeName === "string" ? nativeName : undefined,
+      level: typeof level === "string" ? level : undefined,
+      userName: resolvedName,
+      topicTitle:
+        typeof scenarioTitle === "string" ? scenarioTitle : undefined,
+      topicContext:
         typeof scenarioContext === "string" ? scenarioContext : undefined,
     });
 
@@ -350,8 +563,10 @@ export async function handleTutorScenarioStart(
         tutorName: result.tutorName,
         reply: result.reply,
         translationId: result.translationId,
-        stepIndex: result.stepIndex,
-        isComplete: result.isComplete,
+        stepIndex: 0,
+        isComplete: false,
+        model: result.model,
+        quota,
         ...(withSuggestions ? { suggestions: result.suggestions } : {}),
       },
       request
@@ -365,7 +580,7 @@ export async function handleTutorScenarioStart(
 export async function handleTutorChat(
   context: EdgeTutorContext
 ): Promise<Response> {
-  const { request } = context;
+  const { request, env } = context;
   const rejected = handlePreflightOrMethod(request, ["POST"]);
   if (rejected) return rejected;
 
@@ -374,14 +589,17 @@ export async function handleTutorChat(
     const {
       languageCode,
       languageName,
+      nativeName,
       level,
+      userName,
       scenarioTitle,
       scenarioContext,
       history,
       userMessage,
-      stepIndex,
-      selectedOptionIndex,
       includeSuggestions,
+      deltaSeconds,
+      clientUsedSeconds,
+      clientUpdatedAtMs,
     } = body;
 
     if ((!languageName && !languageCode) || !userMessage) {
@@ -392,17 +610,66 @@ export async function handleTutorChat(
       );
     }
 
-    const result = advanceLocalRoleplay({
+    const identity = await resolveTutorIdentity(request, env);
+    const quota = await recordTutorQuotaUsage({
+      env,
+      email: identity.email,
+      uid: identity.uid,
+      idToken: identity.idToken,
+      projectId: identity.projectId,
+      databaseId: identity.databaseId,
+      deltaSeconds: typeof deltaSeconds === "number" ? deltaSeconds : 0,
+      clientUsedSeconds:
+        typeof clientUsedSeconds === "number" ? clientUsedSeconds : undefined,
+      clientUpdatedAtMs:
+        typeof clientUpdatedAtMs === "number" ? clientUpdatedAtMs : undefined,
+      fallbackKey: identity.fallbackKey,
+    });
+
+    if (quota.blocked) {
+      return jsonResponse(
+        403,
+        {
+          ok: false,
+          blocked: true,
+          error: "Akun Anda telah diblokir oleh Administrator.",
+          quota,
+        },
+        request
+      );
+    }
+
+    if (quota.isExpired && !quota.isPremium) {
+      return jsonResponse(
+        403,
+        {
+          ok: false,
+          code: "TRIAL_EXPIRED",
+          error:
+            "Waktu Free Trial AI Tutor 10 menit Anda telah habis. Upgrade ke Superlingo PREMIUM untuk chat tanpa batas.",
+          quota,
+        },
+        request
+      );
+    }
+
+    const resolvedName =
+      typeof userName === "string" && userName.trim()
+        ? userName.trim()
+        : identity.name;
+
+    const result = await generateGroqTutorReply({
+      env,
       languageCode: typeof languageCode === "string" ? languageCode : undefined,
       languageName: typeof languageName === "string" ? languageName : undefined,
+      nativeName: typeof nativeName === "string" ? nativeName : undefined,
       level: typeof level === "string" ? level : undefined,
-      scenarioTitle: typeof scenarioTitle === "string" ? scenarioTitle : undefined,
-      scenarioContext:
+      userName: resolvedName,
+      topicTitle:
+        typeof scenarioTitle === "string" ? scenarioTitle : undefined,
+      topicContext:
         typeof scenarioContext === "string" ? scenarioContext : undefined,
       userMessage: String(userMessage),
-      stepIndex: typeof stepIndex === "number" ? stepIndex : undefined,
-      selectedOptionIndex:
-        typeof selectedOptionIndex === "number" ? selectedOptionIndex : undefined,
       history: Array.isArray(history)
         ? (history as Array<{ role?: string; text?: string }>)
         : undefined,
@@ -419,8 +686,10 @@ export async function handleTutorChat(
         mistakeExplanation: result.mistakeExplanation,
         nativeSuggestion: result.nativeSuggestion,
         xpEarned: result.xpEarned,
-        stepIndex: result.stepIndex,
-        isComplete: result.isComplete,
+        stepIndex: 0,
+        isComplete: false,
+        model: result.model,
+        quota,
         ...(withSuggestions ? { suggestions: result.suggestions } : {}),
       },
       request
@@ -434,20 +703,13 @@ export async function handleTutorChat(
 export async function handleTutorIdeas(
   context: EdgeTutorContext
 ): Promise<Response> {
-  const { request } = context;
+  const { request, env } = context;
   const rejected = handlePreflightOrMethod(request, ["POST"]);
   if (rejected) return rejected;
 
   try {
     const body = await parseJsonBody(request);
-    const {
-      languageCode,
-      languageName,
-      scenarioTitle,
-      scenarioContext,
-      stepIndex,
-      history,
-    } = body;
+    const { languageCode, languageName, nativeName, history } = body;
 
     if (!languageName && !languageCode) {
       return jsonResponse(
@@ -457,13 +719,11 @@ export async function handleTutorIdeas(
       );
     }
 
-    const result = getLocalRoleplayIdeas({
+    const result = await generateGroqTutorIdeas({
+      env,
       languageCode: typeof languageCode === "string" ? languageCode : undefined,
       languageName: typeof languageName === "string" ? languageName : undefined,
-      scenarioTitle: typeof scenarioTitle === "string" ? scenarioTitle : undefined,
-      scenarioContext:
-        typeof scenarioContext === "string" ? scenarioContext : undefined,
-      stepIndex: typeof stepIndex === "number" ? stepIndex : undefined,
+      nativeName: typeof nativeName === "string" ? nativeName : undefined,
       history: Array.isArray(history)
         ? (history as Array<{ role?: string; text?: string }>)
         : undefined,
@@ -1176,10 +1436,18 @@ export async function handleHealthCheck(
   request: Request,
   env?: EdgeTutorEnv
 ): Promise<Response> {
-  const hasGeminiKey = Boolean(await resolveGeminiApiKey(env));
+  const [hasGeminiKey, hasGroqKey] = await Promise.all([
+    resolveGeminiApiKey(env),
+    resolveGroqApiKey(env),
+  ]);
   return jsonResponse(
     200,
-    { ok: true, service: "superlingo-tutor", geminiConfigured: hasGeminiKey },
+    {
+      ok: true,
+      service: "superlingo-tutor",
+      geminiConfigured: Boolean(hasGeminiKey),
+      groqConfigured: Boolean(hasGroqKey),
+    },
     request
   );
 }

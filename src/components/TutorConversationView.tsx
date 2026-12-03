@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  Clock,
+  Crown,
   Eye,
   EyeOff,
   HelpCircle,
@@ -10,13 +12,14 @@ import {
   MicOff,
   RefreshCw,
   Send,
+  Sparkles,
   Volume2,
 } from "lucide-react";
-import {
-  advanceLocalRoleplay,
-  startLocalRoleplay,
-} from "../../shared/roleplay";
+import { getVirtualKeyboardConfig } from "../data/virtualKeyboards";
+import { buildApiUrl } from "../lib/api";
+import { auth } from "../lib/firebase";
 import type {
+  ChatSuggestion,
   DifficultyLevel,
   LanguageItem,
   TutorMessage,
@@ -29,22 +32,47 @@ import {
   unlockSpeechAudio,
   type SpeechRecognitionInstance,
 } from "../utils/speech";
+import {
+  applyVirtualBackspace,
+  applyVirtualKeyInsertion,
+  TutorVirtualKeyboard,
+} from "./TutorVirtualKeyboard";
+
+const TUTOR_TRIAL_LIMIT_SECONDS = 600; // 10 minutes cumulative free trial
+
+interface QuotaSnapshot {
+  usedSeconds: number;
+  remainingSeconds: number;
+  limitSeconds: number;
+  isPremium: boolean;
+  isExpired: boolean;
+  blocked?: boolean;
+}
 
 interface TutorConversationViewProps {
   language: LanguageItem;
   level: DifficultyLevel;
   initialScenario?: { title: string; context: string } | null;
-  isTrialAvailable: boolean;
-  isPaywalled: boolean;
+  userName?: string;
+  userEmail?: string;
+  userId?: string;
+  isTrialAvailable?: boolean;
+  isPaywalled?: boolean;
   requiresRegistration: boolean;
   hasActivePass: boolean;
-  onConsumeTrial: () => void;
+  onConsumeTrial?: () => void;
   onAwardXp: (xp: number) => void;
   onOpenPaywall: () => void;
   onRequireRegistration: () => void;
 }
 
 const SCENARIOS = [
+  {
+    id: "free",
+    title: "Obrolan Bebas",
+    context:
+      "Free-flowing casual chat (ngobrol ngalor-ngidul, curhat, cerita harian) in warm native style.",
+  },
   {
     id: "cafe",
     title: "Neighborhood Café",
@@ -53,7 +81,8 @@ const SCENARIOS = [
   {
     id: "friends",
     title: "Making Local Friends",
-    context: "Meeting a friendly local at a weekend hangout and talking about hobbies.",
+    context:
+      "Meeting a friendly local at a weekend hangout and talking about hobbies.",
   },
   {
     id: "market",
@@ -67,15 +96,83 @@ const SCENARIOS = [
   },
 ];
 
+function formatMmSs(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.round(totalSeconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function readLocalQuotaCache(storageKey: string): {
+  usedSeconds: number;
+  updatedAtMs: number;
+} {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return { usedSeconds: 0, updatedAtMs: 0 };
+    const parsed = JSON.parse(raw) as {
+      usedSeconds?: unknown;
+      updatedAtMs?: unknown;
+    };
+    const used =
+      typeof parsed.usedSeconds === "number" && Number.isFinite(parsed.usedSeconds)
+        ? Math.max(0, Math.min(TUTOR_TRIAL_LIMIT_SECONDS, Math.round(parsed.usedSeconds)))
+        : 0;
+    const updatedAt =
+      typeof parsed.updatedAtMs === "number" && Number.isFinite(parsed.updatedAtMs)
+        ? parsed.updatedAtMs
+        : 0;
+    return { usedSeconds: used, updatedAtMs: updatedAt };
+  } catch {
+    return { usedSeconds: 0, updatedAtMs: 0 };
+  }
+}
+
+function writeLocalQuotaCache(
+  storageKey: string,
+  usedSeconds: number,
+  updatedAtMs = Date.now()
+): void {
+  try {
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        usedSeconds: Math.max(
+          0,
+          Math.min(TUTOR_TRIAL_LIMIT_SECONDS, Math.round(usedSeconds))
+        ),
+        updatedAtMs,
+      })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function getOptionalAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  try {
+    const token = await auth.currentUser?.getIdToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // continue without token
+  }
+  return headers;
+}
+
 export function TutorConversationView({
   language,
   level,
   initialScenario,
-  isTrialAvailable,
-  isPaywalled,
+  userName,
+  userEmail,
+  userId,
   requiresRegistration,
   hasActivePass,
-  onConsumeTrial,
   onAwardXp,
   onOpenPaywall,
   onRequireRegistration,
@@ -93,18 +190,59 @@ export function TutorConversationView({
   const [inputText, setInputText] = useState("");
   const [showHints, setShowHints] = useState(true);
   const [expandedMistakes, setExpandedMistakes] = useState<Record<string, boolean>>({});
-  const [trialTurnsUsed, setTrialTurnsUsed] = useState(0);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+
+  const quotaStorageKey = useMemo(() => {
+    const cleanEmail = (userEmail || "").trim().toLowerCase();
+    if (cleanEmail) return `superlingo_tutor_quota_v1:${cleanEmail}`;
+    if (userId) return `superlingo_tutor_quota_v1:${userId}`;
+    return "superlingo_tutor_quota_v1:guest";
+  }, [userEmail, userId]);
+
+  const [quotaUsedSeconds, setQuotaUsedSeconds] = useState<number>(
+    () => readLocalQuotaCache(quotaStorageKey).usedSeconds
+  );
+  const [quotaHydrated, setQuotaHydrated] = useState<boolean>(hasActivePass);
+  const [serverIsPremium, setServerIsPremium] = useState<boolean>(false);
+
+  const unsyncedDeltaRef = useRef<number>(0);
+  const latestQuotaUsedRef = useRef<number>(quotaUsedSeconds);
+  latestQuotaUsedRef.current = quotaUsedSeconds;
+  const cachedAuthTokenRef = useRef<string>("");
+
+  const effectiveIsPremium = hasActivePass || serverIsPremium;
+  const remainingTrialSeconds = Math.max(
+    0,
+    TUTOR_TRIAL_LIMIT_SECONDS - quotaUsedSeconds
+  );
+  const isTrialExpired =
+    !effectiveIsPremium && !requiresRegistration && remainingTrialSeconds <= 0;
 
   const [isListening, setIsListening] = useState(false);
   const [speechError, setSpeechError] = useState<string | null>(null);
   const [audioKey, setAudioKey] = useState<string | null>(null);
   const [audioStatus, setAudioStatus] = useState<"idle" | "loading" | "playing">("idle");
-  const [stepIndex, setStepIndex] = useState(0);
-  const [isScenarioComplete, setIsScenarioComplete] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const chatFeedRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const startRequestSeqRef = useRef(0);
 
   const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
+  const virtualKeyboard = useMemo(
+    () => getVirtualKeyboardConfig(language.code),
+    [language.code]
+  );
+
+  const resolvedUserName = useMemo(() => {
+    const clean = (userName || "").trim();
+    if (clean) return clean;
+    const emailPrefix = (userEmail || "").split("@")[0]?.trim();
+    return emailPrefix || "Sobat";
+  }, [userName, userEmail]);
+
+  useEffect(() => {
+    setKeyboardOpen(false);
+  }, [language.code]);
 
   useEffect(() => {
     if (initialScenario) {
@@ -112,64 +250,349 @@ export function TutorConversationView({
     }
   }, [initialScenario]);
 
-  const startConversation = useCallback(() => {
-    if (isPaywalled || requiresRegistration) return;
+  const applyServerQuota = useCallback(
+    (quota?: Partial<QuotaSnapshot> | null) => {
+      if (!quota) return;
+      if (quota.isPremium) {
+        setServerIsPremium(true);
+        setQuotaHydrated(true);
+        return;
+      }
+      if (typeof quota.usedSeconds === "number" && Number.isFinite(quota.usedSeconds)) {
+        const clamped = Math.max(
+          0,
+          Math.min(TUTOR_TRIAL_LIMIT_SECONDS, Math.round(quota.usedSeconds))
+        );
+        setQuotaUsedSeconds((prev) => {
+          const merged = Math.max(prev, clamped);
+          writeLocalQuotaCache(quotaStorageKey, merged, Date.now());
+          return merged;
+        });
+      }
+      setQuotaHydrated(true);
+    },
+    [quotaStorageKey]
+  );
+
+  // Hydrate persistent cumulative quota on mount / user switch
+  useEffect(() => {
+    let active = true;
+    const localCached = readLocalQuotaCache(quotaStorageKey);
+    setQuotaUsedSeconds(localCached.usedSeconds);
+    unsyncedDeltaRef.current = 0;
+
+    if (requiresRegistration) {
+      setQuotaHydrated(true);
+      return;
+    }
+
+    if (hasActivePass) {
+      setServerIsPremium(true);
+      setQuotaHydrated(true);
+      return;
+    }
+
+    const hydrateQuota = async () => {
+      try {
+        const headers = await getOptionalAuthHeaders();
+        if (headers.Authorization) {
+          cachedAuthTokenRef.current = headers.Authorization;
+        }
+        const res = await fetch(
+          buildApiUrl(
+            `/api/tutor/quota?clientUsedSeconds=${encodeURIComponent(
+              localCached.usedSeconds
+            )}&clientUpdatedAtMs=${encodeURIComponent(localCached.updatedAtMs)}`
+          ),
+          {
+            method: "GET",
+            headers,
+          }
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          quota?: QuotaSnapshot;
+        };
+        if (!active) return;
+        if (data?.quota) {
+          if (data.quota.isPremium) {
+            setServerIsPremium(true);
+          } else {
+            const serverUsed = Math.max(
+              0,
+              Math.min(TUTOR_TRIAL_LIMIT_SECONDS, Math.round(data.quota.usedSeconds || 0))
+            );
+            setQuotaUsedSeconds(serverUsed);
+            writeLocalQuotaCache(quotaStorageKey, serverUsed, Date.now());
+          }
+        }
+      } catch {
+        // Keep local cache when offline
+      } finally {
+        if (active) {
+          setQuotaHydrated(true);
+        }
+      }
+    };
+
+    void hydrateQuota();
+    return () => {
+      active = false;
+    };
+  }, [hasActivePass, quotaStorageKey, requiresRegistration]);
+
+  const flushQuotaDelta = useCallback(
+    async (keepalive = false) => {
+      const delta = unsyncedDeltaRef.current;
+      if (delta <= 0 || effectiveIsPremium || requiresRegistration) {
+        return;
+      }
+      unsyncedDeltaRef.current = 0;
+
+      const payload = JSON.stringify({
+        deltaSeconds: delta,
+        clientUsedSeconds: latestQuotaUsedRef.current,
+        clientUpdatedAtMs: Date.now(),
+      });
+
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (cachedAuthTokenRef.current) {
+        headers.Authorization = cachedAuthTokenRef.current;
+      } else if (!keepalive) {
+        try {
+          const fresh = await auth.currentUser?.getIdToken();
+          if (fresh) {
+            cachedAuthTokenRef.current = `Bearer ${fresh}`;
+            headers.Authorization = cachedAuthTokenRef.current;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      try {
+        const res = await fetch(buildApiUrl("/api/tutor/quota"), {
+          method: "POST",
+          headers,
+          body: payload,
+          keepalive,
+        });
+        if (!keepalive) {
+          const data = (await res.json().catch(() => ({}))) as {
+            quota?: QuotaSnapshot;
+          };
+          if (data?.quota) {
+            applyServerQuota(data.quota);
+          }
+        }
+      } catch {
+        unsyncedDeltaRef.current += delta;
+      }
+    },
+    [applyServerQuota, effectiveIsPremium, requiresRegistration]
+  );
+
+  // Active cumulative 1-second timer (only ticks while visible, active, and Free trial not expired)
+  useEffect(() => {
+    if (
+      !quotaHydrated ||
+      requiresRegistration ||
+      effectiveIsPremium ||
+      isTrialExpired ||
+      loadingStart
+    ) {
+      return;
+    }
+
+    const tick = () => {
+      if (document.visibilityState !== "visible") return;
+      if (latestQuotaUsedRef.current >= TUTOR_TRIAL_LIMIT_SECONDS) return;
+
+      const nextUsed = Math.min(
+        TUTOR_TRIAL_LIMIT_SECONDS,
+        latestQuotaUsedRef.current + 1
+      );
+      latestQuotaUsedRef.current = nextUsed;
+      setQuotaUsedSeconds(nextUsed);
+      writeLocalQuotaCache(quotaStorageKey, nextUsed, Date.now());
+      unsyncedDeltaRef.current += 1;
+
+      if (
+        unsyncedDeltaRef.current >= 10 ||
+        nextUsed >= TUTOR_TRIAL_LIMIT_SECONDS
+      ) {
+        void flushQuotaDelta(false);
+      }
+    };
+
+    const intervalId = window.setInterval(tick, 1000);
+    const handleVisibilityOrHide = () => {
+      if (document.visibilityState === "hidden") {
+        void flushQuotaDelta(true);
+      }
+    };
+    const handlePageHide = () => {
+      void flushQuotaDelta(true);
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityOrHide);
+    window.addEventListener("pagehide", handlePageHide);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibilityOrHide);
+      window.removeEventListener("pagehide", handlePageHide);
+      void flushQuotaDelta(true);
+    };
+  }, [
+    effectiveIsPremium,
+    flushQuotaDelta,
+    isTrialExpired,
+    loadingStart,
+    quotaHydrated,
+    quotaStorageKey,
+    requiresRegistration,
+  ]);
+
+  const startConversation = useCallback(async () => {
+    if (requiresRegistration || !quotaHydrated) return;
+    if (
+      !effectiveIsPremium &&
+      latestQuotaUsedRef.current >= TUTOR_TRIAL_LIMIT_SECONDS
+    ) {
+      return;
+    }
+
+    const reqSeq = startRequestSeqRef.current + 1;
+    startRequestSeqRef.current = reqSeq;
 
     stopSpeaking();
     setAudioStatus("idle");
     setAudioKey(null);
-    setLoadingStart(false);
     setSending(false);
     setError(null);
     setInputText("");
     setExpandedMistakes({});
+    setMessages([]);
+    setLoadingStart(true);
 
-    const started = startLocalRoleplay({
-      languageCode: language.code,
-      languageName: language.name,
-      scenarioTitle: selectedScenario.title,
-      scenarioContext: selectedScenario.context,
-    });
+    try {
+      const headers = await getOptionalAuthHeaders();
+      if (headers.Authorization) {
+        cachedAuthTokenRef.current = headers.Authorization;
+      }
+      const localCached = readLocalQuotaCache(quotaStorageKey);
+      const res = await fetch(buildApiUrl("/api/tutor/scenario-start"), {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          languageCode: language.code,
+          languageName: language.name,
+          nativeName: language.nativeName,
+          level,
+          userName: resolvedUserName,
+          scenarioTitle: selectedScenario.title,
+          scenarioContext: selectedScenario.context,
+          includeSuggestions: true,
+          clientUsedSeconds: Math.max(
+            latestQuotaUsedRef.current,
+            localCached.usedSeconds
+          ),
+          clientUpdatedAtMs: localCached.updatedAtMs || Date.now(),
+        }),
+      });
 
-    setTutorName(started.tutorName || "Elena");
-    setStepIndex(started.stepIndex);
-    setIsScenarioComplete(started.isComplete);
+      const data = (await res.json().catch(() => ({}))) as {
+        tutorName?: string;
+        reply?: string;
+        translationId?: string;
+        suggestions?: ChatSuggestion[];
+        quota?: QuotaSnapshot;
+        code?: string;
+        error?: string;
+      };
 
-    const openerId = `tutor-${Date.now()}`;
-    const openerText = started.reply || language.greeting;
-    const opener: TutorMessage = {
-      id: openerId,
-      role: "tutor",
-      text: openerText,
-      translationId: started.translationId || language.greetingId,
-      suggestions: started.suggestions,
-      timestamp: Date.now(),
-    };
-    setMessages([opener]);
+      if (reqSeq !== startRequestSeqRef.current) return;
 
-    prefetchNativeAudio(
-      [
-        { text: opener.text, speechLang: language.speechLang },
-        ...started.suggestions.map((s) => ({
-          text: s.target,
-          speechLang: language.speechLang,
-        })),
-      ],
-      4
-    );
+      if (data.quota) {
+        applyServerQuota(data.quota);
+      }
+
+      if (!res.ok) {
+        if (data.code === "TRIAL_EXPIRED") {
+          setQuotaUsedSeconds(TUTOR_TRIAL_LIMIT_SECONDS);
+          writeLocalQuotaCache(
+            quotaStorageKey,
+            TUTOR_TRIAL_LIMIT_SECONDS,
+            Date.now()
+          );
+          return;
+        }
+        throw new Error(data.error || `Gagal memulai sesi AI Tutor (HTTP ${res.status}).`);
+      }
+
+      const nextTutorName = data.tutorName || "Elena";
+      const openerText = data.reply || language.greeting;
+      const openerTranslation = data.translationId || language.greetingId;
+      const openerSuggestions = Array.isArray(data.suggestions)
+        ? data.suggestions
+        : [];
+
+      setTutorName(nextTutorName);
+      const opener: TutorMessage = {
+        id: `tutor-${Date.now()}`,
+        role: "tutor",
+        text: openerText,
+        translationId: openerTranslation,
+        suggestions: openerSuggestions,
+        timestamp: Date.now(),
+      };
+      setMessages([opener]);
+
+      prefetchNativeAudio(
+        [
+          { text: opener.text, speechLang: language.speechLang },
+          ...openerSuggestions.map((s) => ({
+            text: s.target,
+            speechLang: language.speechLang,
+          })),
+        ],
+        4
+      );
+    } catch (err) {
+      if (reqSeq !== startRequestSeqRef.current) return;
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Gagal terhubung ke AI Tutor. Silakan tap Retry."
+      );
+    } finally {
+      if (reqSeq === startRequestSeqRef.current) {
+        setLoadingStart(false);
+      }
+    }
   }, [
-    isPaywalled,
-    requiresRegistration,
+    applyServerQuota,
+    effectiveIsPremium,
     language.code,
     language.greeting,
     language.greetingId,
     language.name,
+    language.nativeName,
     language.speechLang,
-    selectedScenario,
+    level,
+    quotaHydrated,
+    quotaStorageKey,
+    requiresRegistration,
+    resolvedUserName,
+    selectedScenario.context,
+    selectedScenario.title,
   ]);
 
   useEffect(() => {
-    startConversation();
+    void startConversation();
     return () => {
       recognitionRef.current?.abort();
       stopSpeaking();
@@ -228,9 +651,9 @@ export function TutorConversationView({
     [audioKey, audioStatus, language.speechLang]
   );
 
-  const sendMessage = (textOverride?: string, selectedOptionIndex?: number) => {
+  const sendMessage = async (textOverride?: string) => {
     const text = (textOverride ?? inputText).trim();
-    if (!text || sending) return;
+    if (!text || sending || loadingStart) return;
 
     unlockSpeechAudio();
 
@@ -239,7 +662,7 @@ export function TutorConversationView({
       return;
     }
 
-    if (isPaywalled) {
+    if (isTrialExpired) {
       onOpenPaywall();
       return;
     }
@@ -254,70 +677,142 @@ export function TutorConversationView({
 
     const nextHistory = [...messages, userMsg];
     const recentHistoryPayload = nextHistory
-      .slice(-6)
+      .slice(-10)
       .map((m) => ({ role: m.role, text: m.text }));
 
-    const result = advanceLocalRoleplay({
-      languageCode: language.code,
-      languageName: language.name,
-      level,
-      scenarioTitle: selectedScenario.title,
-      scenarioContext: selectedScenario.context,
-      userMessage: text,
-      stepIndex,
-      selectedOptionIndex,
-      history: recentHistoryPayload,
-    });
-
-    const replyId = `tutor-${now + 1}`;
-    const tutorReply: TutorMessage = {
-      id: replyId,
-      role: "tutor",
-      text: result.reply,
-      translationId: result.translationId,
-      hasMistake: Boolean(result.hasMistake),
-      mistakeExplanation: result.mistakeExplanation || "",
-      nativeSuggestion: result.nativeSuggestion || "",
-      suggestions: result.suggestions,
-      timestamp: now + 1,
-    };
-
-    setMessages([...nextHistory, tutorReply]);
+    setMessages(nextHistory);
     setInputText("");
     setError(null);
-    setStepIndex(result.stepIndex);
-    setIsScenarioComplete(result.isComplete);
-    if (result.hasMistake) {
-      setExpandedMistakes((prev) => ({ ...prev, [tutorReply.id]: true }));
-    }
+    setSending(true);
 
-    onAwardXp(result.xpEarned);
+    const deltaToSync = unsyncedDeltaRef.current;
+    unsyncedDeltaRef.current = 0;
 
-    // Speak tutor reply aloud immediately; prefetch suggestion & tip audio
-    handleListen(tutorReply.id, result.reply, false);
-    const audioQueue = [
-      ...(tutorReply.nativeSuggestion
-        ? [{ text: tutorReply.nativeSuggestion, speechLang: language.speechLang }]
-        : []),
-      ...result.suggestions.map((s) => ({
-        text: s.target,
-        speechLang: language.speechLang,
-      })),
-    ];
-    if (audioQueue.length > 0) {
-      prefetchNativeAudio(audioQueue, 4);
-    }
-
-    if (isTrialAvailable && !hasActivePass) {
-      const nextTurns = trialTurnsUsed + 1;
-      setTrialTurnsUsed(nextTurns);
-      if (nextTurns >= 3) {
-        onConsumeTrial();
+    try {
+      const headers = await getOptionalAuthHeaders();
+      if (headers.Authorization) {
+        cachedAuthTokenRef.current = headers.Authorization;
       }
+      const localCached = readLocalQuotaCache(quotaStorageKey);
+      const res = await fetch(buildApiUrl("/api/tutor/chat"), {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          languageCode: language.code,
+          languageName: language.name,
+          nativeName: language.nativeName,
+          level,
+          userName: resolvedUserName,
+          scenarioTitle: selectedScenario.title,
+          scenarioContext: selectedScenario.context,
+          history: recentHistoryPayload,
+          userMessage: text,
+          includeSuggestions: true,
+          deltaSeconds: deltaToSync,
+          clientUsedSeconds: Math.max(
+            latestQuotaUsedRef.current,
+            localCached.usedSeconds
+          ),
+          clientUpdatedAtMs: localCached.updatedAtMs || Date.now(),
+        }),
+      });
+
+      const result = (await res.json().catch(() => ({}))) as {
+        tutorName?: string;
+        reply?: string;
+        translationId?: string;
+        hasMistake?: boolean;
+        mistakeExplanation?: string;
+        nativeSuggestion?: string;
+        xpEarned?: number;
+        suggestions?: ChatSuggestion[];
+        quota?: QuotaSnapshot;
+        code?: string;
+        error?: string;
+      };
+
+      if (result.quota) {
+        applyServerQuota(result.quota);
+      }
+
+      if (!res.ok) {
+        if (result.code === "TRIAL_EXPIRED") {
+          setQuotaUsedSeconds(TUTOR_TRIAL_LIMIT_SECONDS);
+          writeLocalQuotaCache(
+            quotaStorageKey,
+            TUTOR_TRIAL_LIMIT_SECONDS,
+            Date.now()
+          );
+          setSending(false);
+          return;
+        }
+        throw new Error(
+          result.error || `Gagal mendapatkan balasan AI Tutor (HTTP ${res.status}).`
+        );
+      }
+
+      const replyId = `tutor-${Date.now()}`;
+      const replyText = result.reply || "...";
+      const suggestions = Array.isArray(result.suggestions)
+        ? result.suggestions
+        : [];
+      const tutorReply: TutorMessage = {
+        id: replyId,
+        role: "tutor",
+        text: replyText,
+        translationId: result.translationId || "",
+        hasMistake: Boolean(result.hasMistake),
+        mistakeExplanation: result.mistakeExplanation || "",
+        nativeSuggestion: result.nativeSuggestion || "",
+        suggestions,
+        timestamp: Date.now(),
+      };
+
+      if (result.tutorName) {
+        setTutorName(result.tutorName);
+      }
+
+      setMessages((prev) => [...prev, tutorReply]);
+      if (tutorReply.hasMistake) {
+        setExpandedMistakes((prev) => ({ ...prev, [tutorReply.id]: true }));
+      }
+
+      onAwardXp(
+        typeof result.xpEarned === "number" && result.xpEarned > 0
+          ? result.xpEarned
+          : 15
+      );
+
+      handleListen(tutorReply.id, replyText, false);
+      const audioQueue = [
+        ...(tutorReply.nativeSuggestion
+          ? [{ text: tutorReply.nativeSuggestion, speechLang: language.speechLang }]
+          : []),
+        ...suggestions.map((s) => ({
+          text: s.target,
+          speechLang: language.speechLang,
+        })),
+      ];
+      if (audioQueue.length > 0) {
+        prefetchNativeAudio(audioQueue, 4);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Gagal terhubung ke AI Tutor. Silakan tap Retry."
+      );
+    } finally {
+      setSending(false);
     }
   };
 
   const handleToggleSpeech = () => {
+    if (isTrialExpired) {
+      onOpenPaywall();
+      return;
+    }
+
     if (isListening) {
       recognitionRef.current?.stop();
       setIsListening(false);
@@ -326,7 +821,9 @@ export function TutorConversationView({
 
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
-      setSpeechError("Speech recognition isn't supported in this browser — type your message below.");
+      setSpeechError(
+        "Speech recognition isn't supported in this browser — ketik pesanmu di bawah."
+      );
       return;
     }
 
@@ -348,8 +845,8 @@ export function TutorConversationView({
       setIsListening(false);
       setSpeechError(
         event.error === "not-allowed"
-          ? "Microphone access was blocked. You can still type your reply below."
-          : "Didn't catch that clearly — tap again or type."
+          ? "Akses mikrofon diblokir. Anda tetap dapat mengetik balasan di bawah."
+          : "Suara kurang jelas — silakan tap lagi atau ketik pesan."
       );
     };
 
@@ -360,6 +857,66 @@ export function TutorConversationView({
     recognitionRef.current = recognition;
     setIsListening(true);
     recognition.start();
+  };
+
+  const handleVirtualKeyInsert = (key: string) => {
+    if (isTrialExpired || sending) return;
+    const inputEl = inputRef.current;
+    const { nextText, nextCursorPos } = applyVirtualKeyInsertion({
+      currentText: inputText,
+      key,
+      isHangulComposer: virtualKeyboard?.isHangulComposer,
+      selectionStart: inputEl?.selectionStart ?? null,
+      selectionEnd: inputEl?.selectionEnd ?? null,
+    });
+    setInputText(nextText);
+    window.requestAnimationFrame(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+        if (!virtualKeyboard?.isHangulComposer) {
+          inputRef.current.setSelectionRange(nextCursorPos, nextCursorPos);
+        }
+      }
+    });
+  };
+
+  const handleVirtualSpace = () => {
+    if (isTrialExpired || sending) return;
+    const inputEl = inputRef.current;
+    const { nextText, nextCursorPos } = applyVirtualKeyInsertion({
+      currentText: inputText,
+      key: " ",
+      isHangulComposer: false,
+      selectionStart: inputEl?.selectionStart ?? null,
+      selectionEnd: inputEl?.selectionEnd ?? null,
+    });
+    setInputText(nextText);
+    window.requestAnimationFrame(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+        inputRef.current.setSelectionRange(nextCursorPos, nextCursorPos);
+      }
+    });
+  };
+
+  const handleVirtualBackspace = () => {
+    if (isTrialExpired || sending) return;
+    const inputEl = inputRef.current;
+    const { nextText, nextCursorPos } = applyVirtualBackspace({
+      currentText: inputText,
+      isHangulComposer: virtualKeyboard?.isHangulComposer,
+      selectionStart: inputEl?.selectionStart ?? null,
+      selectionEnd: inputEl?.selectionEnd ?? null,
+    });
+    setInputText(nextText);
+    window.requestAnimationFrame(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+        if (!virtualKeyboard?.isHangulComposer) {
+          inputRef.current.setSelectionRange(nextCursorPos, nextCursorPos);
+        }
+      }
+    });
   };
 
   const latestTutorMsg = [...messages].reverse().find((m) => m.role === "tutor");
@@ -388,12 +945,41 @@ export function TutorConversationView({
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
               {tutorName} · {language.flag} {language.name} Native Tutor
             </h2>
-            <p className="text-xs text-slate-500 truncate">
-              {selectedScenario.title} · {level.charAt(0).toUpperCase() + level.slice(1)}
-              {isTrialAvailable && !hasActivePass
-                ? ` · Trial: ${Math.max(0, 3 - trialTurnsUsed)} turns left`
-                : ""}
-            </p>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+              <span className="truncate">
+                {selectedScenario.title} ·{" "}
+                {level.charAt(0).toUpperCase() + level.slice(1)}
+              </span>
+              {!requiresRegistration && (
+                <span
+                  className={`inline-flex items-center gap-1 font-bold tabular-nums ${
+                    effectiveIsPremium
+                      ? "text-emerald-700"
+                      : isTrialExpired
+                        ? "text-rose-600"
+                        : remainingTrialSeconds <= 120
+                          ? "text-amber-600"
+                          : "text-sky-700"
+                  }`}
+                >
+                  {effectiveIsPremium ? (
+                    <>
+                      <Crown className="w-3 h-3 shrink-0" />
+                      <span>Unlimited · PREMIUM</span>
+                    </>
+                  ) : (
+                    <>
+                      <Clock className="w-3 h-3 shrink-0" />
+                      <span>
+                        {isTrialExpired
+                          ? "Trial Habis (00:00)"
+                          : `Sisa Trial: ${formatMmSs(remainingTrialSeconds)}`}
+                      </span>
+                    </>
+                  )}
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
@@ -403,23 +989,29 @@ export function TutorConversationView({
             onClick={() => setShowHints((v) => !v)}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
-            {showHints ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            {showHints ? (
+              <EyeOff className="w-3.5 h-3.5" />
+            ) : (
+              <Eye className="w-3.5 h-3.5" />
+            )}
             <span>{showHints ? "Hide Hints" : "Show Hints"}</span>
           </button>
 
           <button
             type="button"
-            onClick={startConversation}
-            disabled={loadingStart || isPaywalled || requiresRegistration}
+            onClick={() => void startConversation()}
+            disabled={loadingStart || isTrialExpired || requiresRegistration}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingStart ? "animate-spin" : ""}`} />
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${loadingStart ? "animate-spin" : ""}`}
+            />
             <span>New Chat</span>
           </button>
         </div>
       </div>
 
-      {/* Scenario Switcher */}
+      {/* Topic / Conversation Mode Switcher */}
       <div className="w-full min-w-0 max-w-full shrink-0 px-4 sm:px-5 py-2.5 border-b border-slate-100 bg-slate-50/70 flex items-center gap-1.5 overflow-x-auto">
         {SCENARIOS.map((sc) => {
           const active = selectedScenario.title === sc.title;
@@ -427,8 +1019,9 @@ export function TutorConversationView({
             <button
               key={sc.id}
               type="button"
+              disabled={isTrialExpired}
               onClick={() => setSelectedScenario(sc)}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-60 ${
                 active
                   ? "bg-sky-500 text-white"
                   : "bg-white text-slate-600 border border-slate-200 hover:text-slate-900"
@@ -440,7 +1033,7 @@ export function TutorConversationView({
         })}
       </div>
 
-      {/* Registration Gate, Paywall Lock, or Chat Feed */}
+      {/* Registration Gate or Chat Feed */}
       {requiresRegistration ? (
         <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center p-6 text-center space-y-5">
           <div className="w-16 h-16 rounded-3xl bg-sky-100 text-sky-600 flex items-center justify-center">
@@ -451,7 +1044,8 @@ export function TutorConversationView({
               Daftar Akun untuk Free Trial AI Tutor
             </h3>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Pengguna wajib mendaftar dan memverifikasi akun terlebih dahulu sebelum memulai 1x Free Trial latihan bicara AI Tutor {language.name} di Superlingo.
+              Masuk atau daftar akun Superlingo untuk membuka kuota Free Trial AI
+              Tutor 10 menit dalam bahasa {language.name}.
             </p>
           </div>
           <button
@@ -460,28 +1054,6 @@ export function TutorConversationView({
             className="px-7 py-3.5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white font-bold text-sm border-b-4 border-sky-700 active:translate-y-0.5 transition-all cursor-pointer"
           >
             Daftar / Masuk Sekarang
-          </button>
-        </div>
-      ) : isPaywalled ? (
-        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center p-6 text-center space-y-5">
-          <div className="w-16 h-16 rounded-3xl bg-sky-100 text-sky-600 flex items-center justify-center">
-            <Lock className="w-8 h-8" />
-          </div>
-          <div className="max-w-md space-y-2">
-            <h3 className="text-2xl font-extrabold text-slate-900">
-              Your Free Trial Has Ended
-            </h3>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              Dapatkan akses penuh latihan bicara AI, koreksi natural, dan semua unit{" "}
-              {language.name} dengan paket berlangganan Superlingo Pass.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenPaywall}
-            className="px-7 py-3.5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white font-bold text-sm border-b-4 border-sky-700 active:translate-y-0.5 transition-all cursor-pointer"
-          >
-            Berlangganan Superlingo Pass · Mulai Rp 150.000
           </button>
         </div>
       ) : (
@@ -494,7 +1066,21 @@ export function TutorConversationView({
               <div className="py-12 text-center space-y-2">
                 <Loader2 className="w-7 h-7 text-sky-500 animate-spin mx-auto" />
                 <p className="text-sm font-semibold text-slate-600">
-                  {tutorName} is joining the chat...
+                  {tutorName} sedang menyapa {resolvedUserName}...
+                </p>
+              </div>
+            ) : messages.length === 0 && isTrialExpired ? (
+              <div className="py-10 text-center space-y-3">
+                <div className="w-14 h-14 rounded-3xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
+                  <Lock className="w-7 h-7" />
+                </div>
+                <h3 className="text-lg font-extrabold text-slate-900">
+                  Kuota Free Trial 10 Menit Telah Habis
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+                  Halo {resolvedUserName}, kuota waktu percakapan Free Trial Anda
+                  (10 menit kumulatif) sudah habis. Upgrade ke Superlingo PREMIUM
+                  untuk chat sepuasnya tanpa batas waktu.
                 </p>
               </div>
             ) : (
@@ -505,7 +1091,9 @@ export function TutorConversationView({
                 return (
                   <div
                     key={msg.id}
-                    className={`flex flex-col ${isTutor ? "items-start" : "items-end"} space-y-2`}
+                    className={`flex flex-col ${
+                      isTutor ? "items-start" : "items-end"
+                    } space-y-2`}
                   >
                     <div
                       className={`max-w-[88%] sm:max-w-[78%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
@@ -514,7 +1102,7 @@ export function TutorConversationView({
                           : "bg-sky-500 text-white rounded-tr-sm"
                       }`}
                     >
-                      <p className="font-medium">{msg.text}</p>
+                      <p className="font-medium whitespace-pre-wrap">{msg.text}</p>
 
                       {isTutor && showHints && msg.translationId && (
                         <p className="text-xs text-slate-500 mt-1.5 pt-1.5 border-t border-sky-200/70">
@@ -525,8 +1113,10 @@ export function TutorConversationView({
                       {isTutor && (
                         <div className="mt-2 flex flex-wrap items-center gap-2">
                           {(() => {
-                            const isMsgLoading = audioKey === msg.id && audioStatus === "loading";
-                            const isMsgPlaying = audioKey === msg.id && audioStatus === "playing";
+                            const isMsgLoading =
+                              audioKey === msg.id && audioStatus === "loading";
+                            const isMsgPlaying =
+                              audioKey === msg.id && audioStatus === "playing";
                             return (
                               <button
                                 type="button"
@@ -543,7 +1133,9 @@ export function TutorConversationView({
                                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                                 ) : (
                                   <Volume2
-                                    className={`w-3.5 h-3.5 ${isMsgPlaying ? "animate-pulse" : ""}`}
+                                    className={`w-3.5 h-3.5 ${
+                                      isMsgPlaying ? "animate-pulse" : ""
+                                    }`}
                                   />
                                 )}
                                 <span>
@@ -569,7 +1161,9 @@ export function TutorConversationView({
                               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 text-xs font-bold cursor-pointer"
                             >
                               <HelpCircle className="w-3.5 h-3.5" />
-                              <span>{mistakeOpen ? "Hide Tip" : "Explain My Mistake"}</span>
+                              <span>
+                                {mistakeOpen ? "Hide Tip" : "Explain My Mistake"}
+                              </span>
                             </button>
                           )}
                         </div>
@@ -581,11 +1175,13 @@ export function TutorConversationView({
                         <p className="font-extrabold text-amber-900">
                           Tips Biar Makin Natural
                         </p>
-                        <p className="leading-relaxed">{msg.mistakeExplanation}</p>
+                        {msg.mistakeExplanation && (
+                          <p className="leading-relaxed">{msg.mistakeExplanation}</p>
+                        )}
                         {msg.nativeSuggestion && (
                           <div className="flex items-center justify-between gap-2 pt-1">
                             <p className="font-bold text-sky-800">
-                              Native phrasing: "{msg.nativeSuggestion}"
+                              Native phrasing: &quot;{msg.nativeSuggestion}&quot;
                             </p>
                             {(() => {
                               const sugKey = `suggestion-${msg.id}`;
@@ -596,7 +1192,9 @@ export function TutorConversationView({
                               return (
                                 <button
                                   type="button"
-                                  onClick={() => handleListen(sugKey, msg.nativeSuggestion!)}
+                                  onClick={() =>
+                                    handleListen(sugKey, msg.nativeSuggestion!)
+                                  }
                                   aria-label="Listen to native suggestion"
                                   className={`p-1.5 rounded-lg border shrink-0 transition-colors cursor-pointer ${
                                     isSugPlaying
@@ -624,7 +1222,7 @@ export function TutorConversationView({
             {sending && (
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
                 <Loader2 className="w-4 h-4 animate-spin text-sky-500" />
-                <span>{tutorName} is replying...</span>
+                <span>{tutorName} sedang mengetik balasan...</span>
               </div>
             )}
 
@@ -638,14 +1236,18 @@ export function TutorConversationView({
                   type="button"
                   onClick={() => {
                     if (messages.length === 0) {
-                      startConversation();
+                      void startConversation();
                     } else {
-                      const lastUser = [...messages].reverse().find((m) => m.role === "user");
+                      const lastUser = [...messages]
+                        .reverse()
+                        .find((m) => m.role === "user");
                       if (lastUser) {
-                        setMessages((prev) => prev.filter((m) => m.id !== lastUser.id));
-                        sendMessage(lastUser.text);
+                        setMessages((prev) =>
+                          prev.filter((m) => m.id !== lastUser.id)
+                        );
+                        void sendMessage(lastUser.text);
                       } else {
-                        startConversation();
+                        void startConversation();
                       }
                     }
                   }}
@@ -655,88 +1257,128 @@ export function TutorConversationView({
                 </button>
               </div>
             )}
-
           </div>
 
-          {/* Quick Reply Ideas / Scenario Replay */}
+          {/* Upgrade Paywall Lock Banner when 10-minute Cumulative Free Trial is Exhausted */}
+          {isTrialExpired && (
+            <div className="shrink-0 mx-3 sm:mx-4 mb-2 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-50 via-sky-50 to-emerald-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <p className="text-xs sm:text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
+                  <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>Waktu Free Trial AI Tutor (10 Menit) Habis</span>
+                </p>
+                <p className="text-[11px] sm:text-xs text-slate-600">
+                  Upgrade ke paket PREMIUM Superlingo agar bisa lanjut ngobrol tanpa batas dengan AI Tutor.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenPaywall}
+                className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold border-b-2 border-emerald-800 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Upgrade PREMIUM</span>
+              </button>
+            </div>
+          )}
+
+          {/* Quick Reply Ideas */}
           {!sending &&
             !loadingStart &&
-            ((latestTutorMsg?.suggestions && latestTutorMsg.suggestions.length > 0) ||
-              isScenarioComplete) && (
+            !isTrialExpired &&
+            latestTutorMsg?.suggestions &&
+            latestTutorMsg.suggestions.length > 0 && (
               <div className="w-full min-w-0 max-w-full shrink-0 px-4 sm:px-5 py-2 border-t border-slate-100 bg-slate-50/50 flex items-center gap-2 overflow-x-auto">
                 <span className="text-xs font-semibold text-slate-400 shrink-0">
-                  {isScenarioComplete ? "Selesai:" : "Ideas:"}
+                  Ideas:
                 </span>
-                {latestTutorMsg?.suggestions && latestTutorMsg.suggestions.length > 0 ? (
-                  latestTutorMsg.suggestions.map((sug, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => sendMessage(sug.target, idx)}
-                      className="min-h-[44px] px-3 py-1.5 rounded-2xl bg-white border border-slate-200 hover:border-sky-300 hover:bg-sky-50 text-left shrink-0 flex flex-col justify-center transition-colors cursor-pointer"
-                    >
-                      <p className="text-xs font-bold text-slate-800 whitespace-nowrap">
-                        {sug.target}
-                      </p>
-                      {showHints && (
-                        <p className="text-[11px] text-slate-500 whitespace-nowrap">
-                          {sug.indonesian}
-                        </p>
-                      )}
-                    </button>
-                  ))
-                ) : (
+                {latestTutorMsg.suggestions.map((sug, idx) => (
                   <button
+                    key={idx}
                     type="button"
-                    onClick={startConversation}
-                    className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-white border border-sky-200 hover:border-sky-300 hover:bg-sky-50 text-xs font-bold text-sky-700 shrink-0 transition-colors cursor-pointer"
+                    onClick={() => void sendMessage(sug.target)}
+                    className="min-h-[44px] px-3 py-1.5 rounded-2xl bg-white border border-slate-200 hover:border-sky-300 hover:bg-sky-50 text-left shrink-0 flex flex-col justify-center transition-colors cursor-pointer"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Ulangi Skenario (New Chat)</span>
+                    <p className="text-xs font-bold text-slate-800 whitespace-nowrap">
+                      {sug.target}
+                    </p>
+                    {showHints && sug.indonesian && (
+                      <p className="text-[11px] text-slate-500 whitespace-nowrap">
+                        {sug.indonesian}
+                      </p>
+                    )}
                   </button>
-                )}
+                ))}
               </div>
             )}
+
+          {/* Adaptive Virtual Keyboard (only rendered when target language uses non-ASCII / diacritics / non-Latin scripts) */}
+          {virtualKeyboard && !isTrialExpired && (
+            <TutorVirtualKeyboard
+              languageName={language.name}
+              config={virtualKeyboard}
+              isOpen={keyboardOpen}
+              disabled={sending || loadingStart || isTrialExpired}
+              onToggleOpen={() => setKeyboardOpen((v) => !v)}
+              onInsertKey={handleVirtualKeyInsert}
+              onInsertSpace={handleVirtualSpace}
+              onBackspace={handleVirtualBackspace}
+            />
+          )}
 
           {/* Input & Tap to Speak Bar */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              sendMessage();
+              void sendMessage();
             }}
             className="shrink-0 p-3 sm:p-4 border-t border-slate-200 bg-white space-y-2"
           >
             {speechError && (
-              <p className="text-xs text-amber-700 font-medium px-1">{speechError}</p>
+              <p className="text-xs text-amber-700 font-medium px-1">
+                {speechError}
+              </p>
             )}
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={isTrialExpired || loadingStart}
                 onClick={handleToggleSpeech}
                 title={speechSupported ? "Tap to Speak" : "Voice fallback"}
-                className={`min-h-[46px] px-3.5 rounded-2xl font-bold text-xs inline-flex items-center gap-1.5 border-b-4 transition-all shrink-0 cursor-pointer ${
+                className={`min-h-[46px] px-3.5 rounded-2xl font-bold text-xs inline-flex items-center gap-1.5 border-b-4 transition-all shrink-0 cursor-pointer disabled:opacity-50 ${
                   isListening
                     ? "bg-rose-500 border-rose-700 text-white"
                     : "bg-sky-100 border-sky-300 text-sky-800 hover:bg-sky-200"
                 }`}
               >
-                {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                {isListening ? (
+                  <MicOff className="w-4 h-4" />
+                ) : (
+                  <Mic className="w-4 h-4" />
+                )}
                 <span className="hidden sm:inline">
                   {isListening ? "Stop" : "Tap to Speak"}
                 </span>
               </button>
 
               <input
+                ref={inputRef}
                 type="text"
+                dir={virtualKeyboard?.dir || "ltr"}
+                disabled={isTrialExpired || loadingStart}
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
-                placeholder={`Reply in ${language.name} (or tap mic)...`}
-                className="flex-1 min-w-0 h-11 px-4 rounded-2xl border border-slate-200 bg-slate-50 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-sky-500"
+                placeholder={
+                  isTrialExpired
+                    ? "Kuota Free Trial habis — Upgrade ke PREMIUM untuk lanjut chat"
+                    : `Ngobrol bebas dalam ${language.name}...`
+                }
+                className="flex-1 min-w-0 h-11 px-4 rounded-2xl border border-slate-200 bg-slate-50 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-sky-500 disabled:bg-slate-100 disabled:text-slate-400"
               />
 
               <button
                 type="submit"
-                disabled={!inputText.trim() || sending}
+                disabled={!inputText.trim() || sending || isTrialExpired || loadingStart}
                 aria-label="Send reply"
                 className="min-h-[46px] min-w-[46px] px-4 rounded-2xl bg-sky-500 hover:bg-sky-600 disabled:bg-slate-200 disabled:border-slate-300 disabled:text-slate-400 text-white border-b-4 border-sky-700 flex items-center justify-center transition-all shrink-0 cursor-pointer"
               >

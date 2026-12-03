@@ -1719,6 +1719,14 @@ export default function App() {
                 language={activeLanguage}
                 level={level}
                 initialScenario={tutorScenario}
+                userName={
+                  userProfile?.fullName ||
+                  authUser?.displayName ||
+                  authUser?.email?.split("@")[0] ||
+                  undefined
+                }
+                userEmail={authUser?.email || undefined}
+                userId={authUser?.uid || undefined}
                 isTrialAvailable={effectiveIsTrialAvailable}
                 isPaywalled={effectiveIsPaywalled}
                 requiresRegistration={requiresRegistration}

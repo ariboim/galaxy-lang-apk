@@ -35,10 +35,17 @@ import {
   type AdminEnv,
 } from "./shared/admin.ts";
 import {
-  advanceLocalRoleplay,
-  getLocalRoleplayIdeas,
-  startLocalRoleplay,
-} from "./shared/roleplay/index.ts";
+  generateGroqTutorGreeting,
+  generateGroqTutorIdeas,
+  generateGroqTutorReply,
+  GroqTutorError,
+  resolveGroqApiKey,
+  type GroqTutorEnv,
+} from "./shared/groqTutor.ts";
+import {
+  getTutorQuotaStatus,
+  recordTutorQuotaUsage,
+} from "./shared/tutorQuota.ts";
 
 const firebaseAdminApp =
   getApps().length > 0
@@ -109,6 +116,9 @@ function isTransientOverload(error: unknown): boolean {
 }
 
 function parseFriendlyApiError(error: unknown): { status: number; message: string } {
+  if (error instanceof GroqTutorError) {
+    return { status: error.status, message: error.message };
+  }
   const raw = error instanceof Error ? error.message : "Failed to reach AI tutor.";
   if (isTimeoutError(error)) {
     return {
@@ -232,8 +242,15 @@ async function startServer() {
     next();
   });
 
-  app.get("/api/health", (_req, res) => {
-    res.json({ ok: true, service: "superlingo-tutor" });
+  app.get("/api/health", async (_req, res) => {
+    const groqConfigured = Boolean(
+      await resolveGroqApiKey(process.env as unknown as GroqTutorEnv)
+    );
+    res.json({
+      ok: true,
+      service: "superlingo-tutor",
+      groqConfigured,
+    });
   });
 
   function resolveEmailSenderConfig(): {
@@ -632,25 +649,208 @@ async function startServer() {
     });
   });
 
-  app.post("/api/tutor/scenario-start", (req, res) => {
+  async function resolveExpressTutorIdentity(req: express.Request): Promise<{
+    email?: string;
+    uid?: string;
+    name?: string;
+    idToken?: string;
+    fallbackKey: string;
+  }> {
+    const rawIp =
+      typeof req.headers["x-forwarded-for"] === "string"
+        ? req.headers["x-forwarded-for"].split(",")[0]
+        : req.ip || "guest";
+    const fallbackKey = rawIp.trim().slice(0, 64) || "guest";
+    const authHeader =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    if (!authHeader.toLowerCase().startsWith("bearer ")) {
+      return { fallbackKey };
+    }
+    const idToken = authHeader.slice(7).trim();
+    if (!idToken) return { fallbackKey };
+    try {
+      const decoded = await firebaseAdminAuth.verifyIdToken(idToken);
+      return {
+        email:
+          typeof decoded.email === "string"
+            ? decoded.email.trim().toLowerCase()
+            : undefined,
+        uid: decoded.uid,
+        name:
+          typeof decoded.name === "string" ? decoded.name.trim() : undefined,
+        idToken,
+        fallbackKey,
+      };
+    } catch {
+      return { fallbackKey };
+    }
+  }
+
+  function getServerTutorEnv(): AdminEnv & GroqTutorEnv {
+    return {
+      SUPABASE_URL: process.env.SUPABASE_URL,
+      SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+      SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+      SUPABASE_USERS_TABLE: process.env.SUPABASE_USERS_TABLE,
+      SUPABASE_EMAIL_COLUMN: process.env.SUPABASE_EMAIL_COLUMN,
+      SUPABASE_ACTIVE_STATUS: process.env.SUPABASE_ACTIVE_STATUS,
+      MAYAR_API_KEY: process.env.MAYAR_API_KEY,
+      GROQ_API_KEY: process.env.GROQ_API_KEY,
+      GROQ_KEY: process.env.GROQ_KEY,
+      GROQ_MODEL: process.env.GROQ_MODEL,
+    };
+  }
+
+  app.get("/api/tutor/quota", async (req, res) => {
+    try {
+      const identity = await resolveExpressTutorIdentity(req);
+      const clientUsedRaw = Number(req.query.clientUsedSeconds);
+      const clientUpdatedRaw = Number(req.query.clientUpdatedAtMs);
+      const quota = await getTutorQuotaStatus({
+        env: getServerTutorEnv(),
+        email: identity.email,
+        uid: identity.uid,
+        idToken: identity.idToken,
+        projectId: firebaseConfig.projectId,
+        databaseId: firebaseConfig.firestoreDatabaseId,
+        clientUsedSeconds: Number.isFinite(clientUsedRaw)
+          ? clientUsedRaw
+          : undefined,
+        clientUpdatedAtMs: Number.isFinite(clientUpdatedRaw)
+          ? clientUpdatedRaw
+          : undefined,
+        fallbackKey: identity.fallbackKey,
+      });
+
+      if (quota.blocked) {
+        res.status(403).json({
+          ok: false,
+          blocked: true,
+          error: "Akun Anda telah diblokir oleh Administrator.",
+          quota,
+        });
+        return;
+      }
+
+      res.json({ ok: true, quota });
+    } catch (error) {
+      const { status, message } = parseFriendlyApiError(error);
+      res.status(status).json({ ok: false, error: message });
+    }
+  });
+
+  app.post("/api/tutor/quota", async (req, res) => {
+    try {
+      const identity = await resolveExpressTutorIdentity(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const quota = await recordTutorQuotaUsage({
+        env: getServerTutorEnv(),
+        email: identity.email,
+        uid: identity.uid,
+        idToken: identity.idToken,
+        projectId: firebaseConfig.projectId,
+        databaseId: firebaseConfig.firestoreDatabaseId,
+        deltaSeconds:
+          typeof body.deltaSeconds === "number" ? body.deltaSeconds : 0,
+        clientUsedSeconds:
+          typeof body.clientUsedSeconds === "number"
+            ? body.clientUsedSeconds
+            : undefined,
+        clientUpdatedAtMs:
+          typeof body.clientUpdatedAtMs === "number"
+            ? body.clientUpdatedAtMs
+            : undefined,
+        fallbackKey: identity.fallbackKey,
+      });
+
+      if (quota.blocked) {
+        res.status(403).json({
+          ok: false,
+          blocked: true,
+          error: "Akun Anda telah diblokir oleh Administrator.",
+          quota,
+        });
+        return;
+      }
+
+      res.json({ ok: true, quota });
+    } catch (error) {
+      const { status, message } = parseFriendlyApiError(error);
+      res.status(status).json({ ok: false, error: message });
+    }
+  });
+
+  app.post("/api/tutor/scenario-start", async (req, res) => {
     try {
       const {
         languageCode,
         languageName,
+        nativeName,
+        level,
+        userName,
         scenarioTitle,
         scenarioContext,
         includeSuggestions,
+        clientUsedSeconds,
+        clientUpdatedAtMs,
       } = req.body ?? {};
       if (!languageName && !languageCode) {
         res.status(400).json({ error: "languageName or languageCode is required." });
         return;
       }
 
-      const result = startLocalRoleplay({
+      const env = getServerTutorEnv();
+      const identity = await resolveExpressTutorIdentity(req);
+      const quota = await getTutorQuotaStatus({
+        env,
+        email: identity.email,
+        uid: identity.uid,
+        idToken: identity.idToken,
+        projectId: firebaseConfig.projectId,
+        databaseId: firebaseConfig.firestoreDatabaseId,
+        clientUsedSeconds:
+          typeof clientUsedSeconds === "number" ? clientUsedSeconds : undefined,
+        clientUpdatedAtMs:
+          typeof clientUpdatedAtMs === "number" ? clientUpdatedAtMs : undefined,
+        fallbackKey: identity.fallbackKey,
+      });
+
+      if (quota.blocked) {
+        res.status(403).json({
+          ok: false,
+          blocked: true,
+          error: "Akun Anda telah diblokir oleh Administrator.",
+          quota,
+        });
+        return;
+      }
+
+      if (quota.isExpired && !quota.isPremium) {
+        res.status(403).json({
+          ok: false,
+          code: "TRIAL_EXPIRED",
+          error:
+            "Waktu Free Trial AI Tutor 10 menit Anda telah habis. Upgrade ke Superlingo PREMIUM untuk chat tanpa batas.",
+          quota,
+        });
+        return;
+      }
+
+      const resolvedName =
+        typeof userName === "string" && userName.trim()
+          ? userName.trim()
+          : identity.name;
+
+      const result = await generateGroqTutorGreeting({
+        env,
         languageCode: typeof languageCode === "string" ? languageCode : undefined,
         languageName: typeof languageName === "string" ? languageName : undefined,
-        scenarioTitle: typeof scenarioTitle === "string" ? scenarioTitle : undefined,
-        scenarioContext:
+        nativeName: typeof nativeName === "string" ? nativeName : undefined,
+        level: typeof level === "string" ? level : undefined,
+        userName: resolvedName,
+        topicTitle:
+          typeof scenarioTitle === "string" ? scenarioTitle : undefined,
+        topicContext:
           typeof scenarioContext === "string" ? scenarioContext : undefined,
       });
 
@@ -659,8 +859,10 @@ async function startServer() {
         tutorName: result.tutorName,
         reply: result.reply,
         translationId: result.translationId,
-        stepIndex: result.stepIndex,
-        isComplete: result.isComplete,
+        stepIndex: 0,
+        isComplete: false,
+        model: result.model,
+        quota,
         ...(withSuggestions ? { suggestions: result.suggestions } : {}),
       });
     } catch (error) {
@@ -669,19 +871,22 @@ async function startServer() {
     }
   });
 
-  app.post("/api/tutor/chat", (req, res) => {
+  app.post("/api/tutor/chat", async (req, res) => {
     try {
       const {
         languageCode,
         languageName,
+        nativeName,
         level,
+        userName,
         scenarioTitle,
         scenarioContext,
         history,
         userMessage,
-        stepIndex,
-        selectedOptionIndex,
         includeSuggestions,
+        deltaSeconds,
+        clientUsedSeconds,
+        clientUpdatedAtMs,
       } = req.body ?? {};
 
       if ((!languageName && !languageCode) || !userMessage) {
@@ -689,17 +894,61 @@ async function startServer() {
         return;
       }
 
-      const result = advanceLocalRoleplay({
+      const env = getServerTutorEnv();
+      const identity = await resolveExpressTutorIdentity(req);
+      const quota = await recordTutorQuotaUsage({
+        env,
+        email: identity.email,
+        uid: identity.uid,
+        idToken: identity.idToken,
+        projectId: firebaseConfig.projectId,
+        databaseId: firebaseConfig.firestoreDatabaseId,
+        deltaSeconds: typeof deltaSeconds === "number" ? deltaSeconds : 0,
+        clientUsedSeconds:
+          typeof clientUsedSeconds === "number" ? clientUsedSeconds : undefined,
+        clientUpdatedAtMs:
+          typeof clientUpdatedAtMs === "number" ? clientUpdatedAtMs : undefined,
+        fallbackKey: identity.fallbackKey,
+      });
+
+      if (quota.blocked) {
+        res.status(403).json({
+          ok: false,
+          blocked: true,
+          error: "Akun Anda telah diblokir oleh Administrator.",
+          quota,
+        });
+        return;
+      }
+
+      if (quota.isExpired && !quota.isPremium) {
+        res.status(403).json({
+          ok: false,
+          code: "TRIAL_EXPIRED",
+          error:
+            "Waktu Free Trial AI Tutor 10 menit Anda telah habis. Upgrade ke Superlingo PREMIUM untuk chat tanpa batas.",
+          quota,
+        });
+        return;
+      }
+
+      const resolvedName =
+        typeof userName === "string" && userName.trim()
+          ? userName.trim()
+          : identity.name;
+
+      const result = await generateGroqTutorReply({
+        env,
         languageCode: typeof languageCode === "string" ? languageCode : undefined,
         languageName: typeof languageName === "string" ? languageName : undefined,
+        nativeName: typeof nativeName === "string" ? nativeName : undefined,
         level: typeof level === "string" ? level : undefined,
-        scenarioTitle: typeof scenarioTitle === "string" ? scenarioTitle : undefined,
-        scenarioContext:
+        userName: resolvedName,
+        topicTitle:
+          typeof scenarioTitle === "string" ? scenarioTitle : undefined,
+        topicContext:
           typeof scenarioContext === "string" ? scenarioContext : undefined,
         userMessage: String(userMessage),
-        stepIndex: typeof stepIndex === "number" ? stepIndex : undefined,
-        selectedOptionIndex:
-          typeof selectedOptionIndex === "number" ? selectedOptionIndex : undefined,
         history: Array.isArray(history)
           ? (history as Array<{ role?: string; text?: string }>)
           : undefined,
@@ -714,8 +963,10 @@ async function startServer() {
         mistakeExplanation: result.mistakeExplanation,
         nativeSuggestion: result.nativeSuggestion,
         xpEarned: result.xpEarned,
-        stepIndex: result.stepIndex,
-        isComplete: result.isComplete,
+        stepIndex: 0,
+        isComplete: false,
+        model: result.model,
+        quota,
         ...(withSuggestions ? { suggestions: result.suggestions } : {}),
       });
     } catch (error) {
@@ -724,28 +975,19 @@ async function startServer() {
     }
   });
 
-  app.post("/api/tutor/ideas", (req, res) => {
+  app.post("/api/tutor/ideas", async (req, res) => {
     try {
-      const {
-        languageCode,
-        languageName,
-        scenarioTitle,
-        scenarioContext,
-        stepIndex,
-        history,
-      } = req.body ?? {};
+      const { languageCode, languageName, nativeName, history } = req.body ?? {};
       if (!languageName && !languageCode) {
         res.status(400).json({ error: "languageName or languageCode is required." });
         return;
       }
 
-      const result = getLocalRoleplayIdeas({
+      const result = await generateGroqTutorIdeas({
+        env: getServerTutorEnv(),
         languageCode: typeof languageCode === "string" ? languageCode : undefined,
         languageName: typeof languageName === "string" ? languageName : undefined,
-        scenarioTitle: typeof scenarioTitle === "string" ? scenarioTitle : undefined,
-        scenarioContext:
-          typeof scenarioContext === "string" ? scenarioContext : undefined,
-        stepIndex: typeof stepIndex === "number" ? stepIndex : undefined,
+        nativeName: typeof nativeName === "string" ? nativeName : undefined,
         history: Array.isArray(history)
           ? (history as Array<{ role?: string; text?: string }>)
           : undefined,
