@@ -42,6 +42,8 @@ export const CLUB_RATE_LIMIT_MS = 2_500;
 const CLUB_MESSAGES_MARKER_EMAIL = "__superlingo_club_messages__@internal.local";
 const CLUB_PRESENCE_MARKER_EMAIL = "__superlingo_club_presence__@internal.local";
 const CLUB_MODERATION_MARKER_EMAIL = "__superlingo_club_moderation__@internal.local";
+const CLUB_AVATAR_MARKER_PREFIX = "__superlingo_avatar__";
+const MAX_AVATAR_DATA_URL_LENGTH = 80_000;
 
 const MAX_FALLBACK_GROUP_MESSAGES = 140;
 const MAX_FALLBACK_DM_MESSAGES = 160;
@@ -78,6 +80,11 @@ interface ClubFallbackModerationSnapshot {
   reports: ClubReportRecord[];
 }
 
+interface StoredUserAvatar {
+  dataUrl: string;
+  updatedAtMs: number;
+}
+
 const memoryMessages: ClubFallbackMessagesSnapshot = {
   group: [],
   dm: [],
@@ -87,6 +94,7 @@ const memoryModeration: ClubFallbackModerationSnapshot = {
   blocks: [],
   reports: [],
 };
+const memoryAvatars = new Map<string, StoredUserAvatar>();
 const lastSendByUid = new Map<string, { atMs: number; text: string }>();
 
 const sentenceCheckCache = new Map<string, ClubSentenceCheckResult>();
@@ -451,6 +459,198 @@ async function writeInternalMarkerJson(
   } catch {
     return "memory";
   }
+}
+
+function isValidAvatarUid(uid: string): boolean {
+  return /^[a-zA-Z0-9_-]{1,128}$/.test(uid);
+}
+
+function toAvatarMarkerEmail(uid: string): string {
+  return `${CLUB_AVATAR_MARKER_PREFIX}${uid}@internal.local`;
+}
+
+function extractUidFromAvatarMarkerEmail(rawEmail: unknown): string | null {
+  if (typeof rawEmail !== "string") return null;
+  const clean = rawEmail.trim();
+  if (!clean.startsWith(CLUB_AVATAR_MARKER_PREFIX) || !clean.endsWith("@internal.local")) {
+    return null;
+  }
+  const uid = clean.slice(CLUB_AVATAR_MARKER_PREFIX.length, -"@internal.local".length);
+  return isValidAvatarUid(uid) ? uid : null;
+}
+
+export function sanitizeAvatarDataUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.length > MAX_AVATAR_DATA_URL_LENGTH) {
+    return null;
+  }
+  if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+async function upsertAvatarInStore(params: {
+  env: ClubEnv;
+  uid: string;
+  dataUrl: string;
+}): Promise<{ updatedAtMs: number; storageMode: "supabase" | "memory" }> {
+  const cleanUid = params.uid.trim();
+  const nowMs = Date.now();
+  memoryAvatars.set(cleanUid, { dataUrl: params.dataUrl, updatedAtMs: nowMs });
+
+  const sb = getSupabaseConfig(params.env);
+  if (!sb.configured || !isValidAvatarUid(cleanUid)) {
+    return { updatedAtMs: nowMs, storageMode: "memory" };
+  }
+
+  const storageMode = await writeInternalMarkerJson(sb, toAvatarMarkerEmail(cleanUid), {
+    uid: cleanUid,
+    dataUrl: params.dataUrl,
+    updatedAtMs: nowMs,
+  });
+  return { updatedAtMs: nowMs, storageMode };
+}
+
+async function loadAvatarsMapFromStore(params: {
+  env: ClubEnv;
+  uids: string[];
+}): Promise<Record<string, StoredUserAvatar>> {
+  const uniqueUids = Array.from(
+    new Set(
+      params.uids
+        .map((u) => (typeof u === "string" ? u.trim() : ""))
+        .filter((u) => isValidAvatarUid(u))
+    )
+  ).slice(0, 100);
+
+  const out: Record<string, StoredUserAvatar> = {};
+  for (const uid of uniqueUids) {
+    const mem = memoryAvatars.get(uid);
+    if (mem) {
+      out[uid] = { ...mem };
+    }
+  }
+
+  const sb = getSupabaseConfig(params.env);
+  if (!sb.configured || uniqueUids.length === 0) {
+    return out;
+  }
+
+  try {
+    const markerEmails = uniqueUids.map((uid) => `"${toAvatarMarkerEmail(uid)}"`).join(",");
+    const url = `${sb.baseUrl}/rest/v1/${sb.usersTable}?${sb.emailCol}=in.(${encodeURIComponent(
+      markerEmails
+    )})&select=${sb.emailCol},plan_name,name`;
+    const res = await fetchWithTimeout(url, {
+      method: "GET",
+      headers: {
+        apikey: sb.serviceKey,
+        Authorization: `Bearer ${sb.serviceKey}`,
+        Accept: "application/json",
+      },
+    });
+    if (res.ok) {
+      const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
+      if (Array.isArray(rows)) {
+        for (const row of rows) {
+          const uid = extractUidFromAvatarMarkerEmail(row[sb.emailCol]);
+          if (!uid) continue;
+          for (const candidate of [row.plan_name, row.name]) {
+            if (typeof candidate === "string" && candidate.trim().startsWith("{")) {
+              try {
+                const parsed = JSON.parse(candidate) as {
+                  dataUrl?: unknown;
+                  updatedAtMs?: unknown;
+                };
+                const safeDataUrl = sanitizeAvatarDataUrl(parsed.dataUrl);
+                if (safeDataUrl !== null) {
+                  const updatedAtMs =
+                    typeof parsed.updatedAtMs === "number" && parsed.updatedAtMs > 0
+                      ? parsed.updatedAtMs
+                      : Date.now();
+                  const existing = out[uid];
+                  if (!existing || updatedAtMs >= existing.updatedAtMs) {
+                    const entry = { dataUrl: safeDataUrl, updatedAtMs };
+                    out[uid] = entry;
+                    memoryAvatars.set(uid, entry);
+                  }
+                }
+                break;
+              } catch {
+                // try next candidate
+              }
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // keep memory entries
+  }
+
+  return out;
+}
+
+async function loadAvatarVersionsFromStore(params: {
+  env: ClubEnv;
+  uids: string[];
+}): Promise<Record<string, number>> {
+  const uniqueUids = Array.from(
+    new Set(
+      params.uids
+        .map((u) => (typeof u === "string" ? u.trim() : ""))
+        .filter((u) => isValidAvatarUid(u))
+    )
+  ).slice(0, 100);
+
+  const versions: Record<string, number> = {};
+  for (const uid of uniqueUids) {
+    const mem = memoryAvatars.get(uid);
+    if (mem && mem.dataUrl) {
+      versions[uid] = mem.updatedAtMs;
+    }
+  }
+
+  const sb = getSupabaseConfig(params.env);
+  if (!sb.configured || uniqueUids.length === 0) {
+    return versions;
+  }
+
+  try {
+    const markerEmails = uniqueUids.map((uid) => `"${toAvatarMarkerEmail(uid)}"`).join(",");
+    const url = `${sb.baseUrl}/rest/v1/${sb.usersTable}?${sb.emailCol}=in.(${encodeURIComponent(
+      markerEmails
+    )})&select=${sb.emailCol},updated_at`;
+    const res = await fetchWithTimeout(url, {
+      method: "GET",
+      headers: {
+        apikey: sb.serviceKey,
+        Authorization: `Bearer ${sb.serviceKey}`,
+        Accept: "application/json",
+      },
+    });
+    if (res.ok) {
+      const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
+      if (Array.isArray(rows)) {
+        for (const row of rows) {
+          const uid = extractUidFromAvatarMarkerEmail(row[sb.emailCol]);
+          if (!uid) continue;
+          const parsedMs =
+            typeof row.updated_at === "string" ? Date.parse(row.updated_at) || 0 : 0;
+          if (parsedMs > (versions[uid] || 0)) {
+            versions[uid] = parsedMs;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore transient query errors
+  }
+
+  return versions;
 }
 
 export async function verifyClubMemberAccess(params: {
@@ -1051,18 +1251,47 @@ export async function getClubBootstrap(params: {
   ]);
 
   const mutualBlocked = getMutualBlockedSet(modRes.snapshot.blocks, access.uid);
-  const visibleMessages = messagesRes.messages.filter(
+  const visibleMessagesBase = messagesRes.messages.filter(
     (m) => !mutualBlocked.has(m.senderUid)
   );
-  const visibleOnline = presenceRes.members
+  const visibleOnlineBase = presenceRes.members
     .filter((m) => m.uid === access.uid || !mutualBlocked.has(m.uid))
     .map((m) => ({ ...m, email: m.isSelf ? m.email : "" }));
   const dmThreads = await listUserDmThreads({
     env: params.env,
     viewerUid: access.uid,
     blockedSet: mutualBlocked,
-    onlineMembers: visibleOnline,
+    onlineMembers: visibleOnlineBase,
   });
+
+  const avatarUids = Array.from(
+    new Set([
+      access.uid,
+      ...visibleOnlineBase.map((m) => m.uid),
+      ...visibleMessagesBase.map((m) => m.senderUid),
+      ...dmThreads.map((t) => t.peerUid),
+    ])
+  );
+  const loadedAvatars = await loadAvatarsMapFromStore({
+    env: params.env,
+    uids: avatarUids,
+  });
+  const avatarsByUid: Record<string, string> = {};
+  for (const [uid, entry] of Object.entries(loadedAvatars)) {
+    if (entry.dataUrl) {
+      avatarsByUid[uid] = entry.dataUrl;
+    }
+  }
+  const visibleOnline = visibleOnlineBase.map((m) => ({
+    ...m,
+    avatarVersion: loadedAvatars[m.uid]?.dataUrl ? loadedAvatars[m.uid].updatedAtMs : 0,
+  }));
+  const visibleMessages = visibleMessagesBase.map((m) => ({
+    ...m,
+    senderAvatarVersion: loadedAvatars[m.senderUid]?.dataUrl
+      ? loadedAvatars[m.senderUid].updatedAtMs
+      : 0,
+  }));
 
   return {
     status: 200,
@@ -1079,6 +1308,7 @@ export async function getClubBootstrap(params: {
       dmThreads,
       blockedUids: Array.from(mutualBlocked),
       blockedPeers: getViewerBlockedPeers(modRes.snapshot.blocks, access.uid),
+      avatarsByUid,
       storageMode:
         messagesRes.storageMode === "supabase" || presenceRes.storageMode === "supabase"
           ? "supabase"
@@ -1146,10 +1376,28 @@ export async function postClubHeartbeat(params: {
   ]);
 
   const mutualBlocked = getMutualBlockedSet(modRes.snapshot.blocks, access.uid);
-  const visibleOnline = presenceRes.members
+  const visibleOnlineBase = presenceRes.members
     .filter((m) => m.uid === access.uid || !mutualBlocked.has(m.uid))
     .map((m) => ({ ...m, email: m.isSelf ? m.email : "" }));
-  const newMessages = deltaRes.messages.filter((m) => !mutualBlocked.has(m.senderUid));
+  const newMessagesBase = deltaRes.messages.filter((m) => !mutualBlocked.has(m.senderUid));
+  const avatarVersionUids = Array.from(
+    new Set([
+      ...visibleOnlineBase.map((m) => m.uid),
+      ...newMessagesBase.map((m) => m.senderUid),
+    ])
+  );
+  const avatarVersions = await loadAvatarVersionsFromStore({
+    env: params.env,
+    uids: avatarVersionUids,
+  });
+  const visibleOnline = visibleOnlineBase.map((m) => ({
+    ...m,
+    avatarVersion: avatarVersions[m.uid] || 0,
+  }));
+  const newMessages = newMessagesBase.map((m) => ({
+    ...m,
+    senderAvatarVersion: avatarVersions[m.senderUid] || 0,
+  }));
   const dmThreads = await listUserDmThreads({
     env: params.env,
     viewerUid: access.uid,
@@ -1223,7 +1471,15 @@ export async function getClubMessages(params: {
     limit: params.limit || CLUB_DEFAULT_PAGE_SIZE,
   });
 
-  const visibleMessages = res.messages.filter((m) => !mutualBlocked.has(m.senderUid));
+  const visibleMessagesBase = res.messages.filter((m) => !mutualBlocked.has(m.senderUid));
+  const avatarVersions = await loadAvatarVersionsFromStore({
+    env: params.env,
+    uids: visibleMessagesBase.map((m) => m.senderUid),
+  });
+  const visibleMessages = visibleMessagesBase.map((m) => ({
+    ...m,
+    senderAvatarVersion: avatarVersions[m.senderUid] || 0,
+  }));
   return {
     status: 200,
     body: {
@@ -1731,6 +1987,125 @@ export async function checkClubSentenceWithCache(params: {
   }
 }
 
+const INDONESIAN_COMMON_WORDS = new Set([
+  "halo",
+  "hai",
+  "semua",
+  "semuanya",
+  "ayo",
+  "yuk",
+  "mari",
+  "praktik",
+  "latihan",
+  "bareng",
+  "bersama",
+  "hari",
+  "ini",
+  "besok",
+  "kemarin",
+  "sekarang",
+  "saya",
+  "aku",
+  "kamu",
+  "anda",
+  "kita",
+  "kami",
+  "mereka",
+  "yang",
+  "dan",
+  "atau",
+  "dengan",
+  "untuk",
+  "dari",
+  "ke",
+  "di",
+  "pada",
+  "tidak",
+  "nggak",
+  "gak",
+  "enggak",
+  "bisa",
+  "mau",
+  "ingin",
+  "sudah",
+  "udah",
+  "belum",
+  "sedang",
+  "lagi",
+  "belajar",
+  "bahasa",
+  "terima",
+  "kasih",
+  "makasih",
+  "sama",
+  "apa",
+  "kabar",
+  "baik",
+  "bagus",
+  "keren",
+  "mantap",
+  "tolong",
+  "maaf",
+  "permisi",
+  "selamat",
+  "pagi",
+  "siang",
+  "sore",
+  "malam",
+  "banget",
+  "sekali",
+  "dong",
+  "deh",
+  "nih",
+  "sih",
+  "kok",
+  "kalau",
+  "karena",
+  "tapi",
+  "jadi",
+  "juga",
+  "ya",
+]);
+
+function hasNonLatinScript(text: string): boolean {
+  return /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0600-\u06ff\u0400-\u04ff\u0e00-\u0e7f\u0900-\u097f\u0370-\u03ff\u0590-\u05ff]/.test(
+    text
+  );
+}
+
+export function isLikelySameLanguageText(
+  text: string,
+  sourceLangCode?: string,
+  targetLangCode = "id"
+): boolean {
+  const cleanSource = (sourceLangCode || "").trim().toLowerCase();
+  const cleanTarget = (targetLangCode || "id").trim().toLowerCase();
+  if (cleanSource && cleanSource === cleanTarget) {
+    return true;
+  }
+  if (cleanTarget === "id") {
+    const withoutMentions = text.replace(/@[A-Za-z0-9_À-ž.-]+/g, "").trim();
+    if (!withoutMentions || hasNonLatinScript(withoutMentions)) {
+      return false;
+    }
+    const tokens = withoutMentions
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter(Boolean);
+    if (tokens.length === 0) return true;
+    let idMatches = 0;
+    for (const tok of tokens) {
+      if (INDONESIAN_COMMON_WORDS.has(tok)) {
+        idMatches += 1;
+      }
+    }
+    if (tokens.length <= 2 && idMatches >= 1) return true;
+    if (idMatches >= 2 && idMatches / tokens.length >= 0.35) return true;
+  }
+  return false;
+}
+
 export async function translateClubMessageWithCache(params: {
   env: ClubEnv;
   caller: ClubCallerIdentity | null;
@@ -1755,19 +2130,23 @@ export async function translateClubMessageWithCache(params: {
   const targetLang = getClubLanguageInfo(params.targetLangCode || "id");
   const sourceLang = getClubLanguageInfo(params.sourceLangCode || "en");
 
-  if (!cleanText || isTrivialShortGreeting(cleanText)) {
+  if (
+    !cleanText ||
+    isTrivialShortGreeting(cleanText) ||
+    isLikelySameLanguageText(cleanText, params.sourceLangCode, targetLang.code)
+  ) {
     const result: ClubTranslationResult = {
       sourceText: cleanText,
       targetLangCode: targetLang.code,
       translatedText: cleanText,
-      detectedLangCode: sourceLang.code,
+      detectedLangCode: targetLang.code,
       sameLanguage: true,
       cached: true,
     };
     return { status: 200, body: { ok: true, result } };
   }
 
-  const cacheKey = `${targetLang.code}::${cleanText}`;
+  const cacheKey = `${targetLang.code}::${cleanText.toLowerCase()}`;
   const cached = translationCache.get(cacheKey);
   if (cached) {
     return { status: 200, body: { ok: true, result: { ...cached, cached: true } } };
@@ -1776,19 +2155,15 @@ export async function translateClubMessageWithCache(params: {
   const groqKey = await resolveGroqApiKey(params.env);
   if (!groqKey) {
     return {
-      status: 200,
+      status: 503,
       body: {
-        ok: true,
-        result: {
-          sourceText: cleanText,
-          targetLangCode: targetLang.code,
-          translatedText: cleanText,
-          sameLanguage: true,
-        } satisfies ClubTranslationResult,
+        ok: false,
+        error: "Layanan terjemahan belum tersedia di server. Silakan coba lagi nanti.",
       },
     };
   }
 
+  const TRANSLATE_TIMEOUT_MS = 8_500;
   try {
     const systemPrompt = [
       `Translate the chat message concisely and naturally into ${targetLang.name} (code: ${targetLang.code}).`,
@@ -1796,7 +2171,14 @@ export async function translateClubMessageWithCache(params: {
       `Respond ONLY with valid JSON: { "translatedText": string, "detectedLangCode": string, "sameLanguage": boolean }`,
     ].join("\n");
 
-    const { rawContent } = await callGroqChatCompletions({
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timeoutHandle = setTimeout(() => {
+        reject(new Error("TRANSLATION_TIMEOUT"));
+      }, TRANSLATE_TIMEOUT_MS);
+    });
+
+    const completionPromise = callGroqChatCompletions({
       env: params.env,
       messages: [
         { role: "system", content: systemPrompt },
@@ -1806,16 +2188,36 @@ export async function translateClubMessageWithCache(params: {
       maxTokens: 280,
     });
 
+    const { rawContent } = await Promise.race([
+      completionPromise,
+      timeoutPromise,
+    ]).finally(() => {
+      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+    });
+
     const parsed = extractJsonObject(rawContent);
     const translatedText =
       parsed && typeof parsed.translatedText === "string" && parsed.translatedText.trim()
         ? sanitizeClubText(parsed.translatedText, CLUB_MAX_MESSAGE_LENGTH)
-        : cleanText;
+        : "";
+    if (!translatedText) {
+      return {
+        status: 502,
+        body: {
+          ok: false,
+          error: "Hasil terjemahan kosong. Silakan coba lagi.",
+        },
+      };
+    }
     const detectedLangCode =
       parsed && typeof parsed.detectedLangCode === "string"
         ? parsed.detectedLangCode.trim().toLowerCase().slice(0, 8)
         : sourceLang.code;
-    const sameLanguage = Boolean(parsed?.sameLanguage === true || translatedText === cleanText);
+    const sameLanguage = Boolean(
+      parsed?.sameLanguage === true ||
+        detectedLangCode === targetLang.code ||
+        translatedText.toLowerCase() === cleanText.toLowerCase()
+    );
 
     const result: ClubTranslationResult = {
       sourceText: cleanText,
@@ -1827,20 +2229,166 @@ export async function translateClubMessageWithCache(params: {
     };
     setBoundedCache(translationCache, cacheKey, result, MAX_TRANSLATION_CACHE);
     return { status: 200, body: { ok: true, result } };
-  } catch {
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.message === "TRANSLATION_TIMEOUT";
     return {
-      status: 200,
+      status: isTimeout ? 504 : 502,
       body: {
-        ok: true,
-        result: {
-          sourceText: cleanText,
-          targetLangCode: targetLang.code,
-          translatedText: cleanText,
-          sameLanguage: true,
-        } satisfies ClubTranslationResult,
+        ok: false,
+        timeout: isTimeout,
+        error: isTimeout
+          ? "Waktu terjemahan habis (timeout). Silakan coba lagi."
+          : "Gagal menerjemahkan pesan. Silakan coba lagi.",
       },
     };
   }
+}
+
+export async function getOwnProfileAvatar(params: {
+  env: ClubEnv;
+  caller: ClubCallerIdentity | null;
+}): Promise<{ status: number; body: Record<string, unknown> }> {
+  if (!params.caller || !params.caller.uid || !params.caller.email) {
+    return {
+      status: 401,
+      body: { ok: false, error: "Silakan login terlebih dahulu untuk mengakses foto profil." },
+    };
+  }
+  const map = await loadAvatarsMapFromStore({
+    env: params.env,
+    uids: [params.caller.uid],
+  });
+  const entry = map[params.caller.uid];
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      photoDataUrl: entry?.dataUrl || "",
+      updatedAtMs: entry?.updatedAtMs || 0,
+    },
+  };
+}
+
+export async function saveOwnProfileAvatar(params: {
+  env: ClubEnv;
+  caller: ClubCallerIdentity | null;
+  photoDataUrl: unknown;
+}): Promise<{ status: number; body: Record<string, unknown> }> {
+  if (!params.caller || !params.caller.uid || !params.caller.email) {
+    return {
+      status: 401,
+      body: { ok: false, error: "Silakan login terlebih dahulu untuk mengunggah foto profil." },
+    };
+  }
+  if (!isValidAvatarUid(params.caller.uid.trim())) {
+    return { status: 400, body: { ok: false, error: "ID pengguna tidak valid." } };
+  }
+  const cleanDataUrl = sanitizeAvatarDataUrl(params.photoDataUrl);
+  if (cleanDataUrl === null || cleanDataUrl === "") {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: "Format foto profil harus JPG, PNG, atau WEBP dengan ukuran maksimal ~60KB setelah dikompres.",
+      },
+    };
+  }
+  const saved = await upsertAvatarInStore({
+    env: params.env,
+    uid: params.caller.uid,
+    dataUrl: cleanDataUrl,
+  });
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      photoDataUrl: cleanDataUrl,
+      updatedAtMs: saved.updatedAtMs,
+      storageMode: saved.storageMode,
+    },
+  };
+}
+
+export async function removeOwnProfileAvatar(params: {
+  env: ClubEnv;
+  caller: ClubCallerIdentity | null;
+}): Promise<{ status: number; body: Record<string, unknown> }> {
+  if (!params.caller || !params.caller.uid || !params.caller.email) {
+    return {
+      status: 401,
+      body: { ok: false, error: "Silakan login terlebih dahulu untuk menghapus foto profil." },
+    };
+  }
+  const saved = await upsertAvatarInStore({
+    env: params.env,
+    uid: params.caller.uid,
+    dataUrl: "",
+  });
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      photoDataUrl: "",
+      updatedAtMs: saved.updatedAtMs,
+      storageMode: saved.storageMode,
+    },
+  };
+}
+
+export async function getClubAvatarsForMember(params: {
+  env: ClubEnv;
+  caller: ClubCallerIdentity | null;
+  uids: unknown;
+}): Promise<{ status: number; body: Record<string, unknown> }> {
+  const access = await verifyClubMemberAccess({ env: params.env, caller: params.caller });
+  if (!access.ok) {
+    return {
+      status: access.status,
+      body: {
+        ok: false,
+        blocked: access.blocked,
+        premiumRequired: access.premiumRequired,
+        error: access.error,
+      },
+    };
+  }
+
+  const requestedUids = Array.isArray(params.uids)
+    ? params.uids
+        .filter((u): u is string => typeof u === "string")
+        .map((u) => u.trim())
+        .filter((u) => isValidAvatarUid(u))
+        .slice(0, 60)
+    : [];
+
+  if (requestedUids.length === 0) {
+    return { status: 200, body: { ok: true, avatars: {} } };
+  }
+
+  const modRes = await loadModerationSnapshot(params.env);
+  const mutualBlocked = getMutualBlockedSet(modRes.snapshot.blocks, access.uid);
+  const allowedUids = requestedUids.filter(
+    (uid) => uid === access.uid || !mutualBlocked.has(uid)
+  );
+  const loaded = await loadAvatarsMapFromStore({ env: params.env, uids: allowedUids });
+  const avatars: Record<string, { dataUrl: string; version: number }> = {};
+  for (const uid of allowedUids) {
+    const entry = loaded[uid];
+    if (entry) {
+      avatars[uid] = {
+        dataUrl: entry.dataUrl,
+        version: entry.updatedAtMs,
+      };
+    }
+  }
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      avatars,
+    },
+  };
 }
 
 export function clearClubMemoryStoresForTest(): void {
@@ -1849,6 +2397,7 @@ export function clearClubMemoryStoresForTest(): void {
   memoryPresence.clear();
   memoryModeration.blocks = [];
   memoryModeration.reports = [];
+  memoryAvatars.clear();
   lastSendByUid.clear();
   sentenceCheckCache.clear();
   translationCache.clear();

@@ -48,12 +48,16 @@ import {
 } from "./shared/tutorQuota.ts";
 import {
   checkClubSentenceWithCache,
+  getClubAvatarsForMember,
   getClubBootstrap,
   getClubMessages,
   getClubSummary,
+  getOwnProfileAvatar,
   moderateClubPeer,
   postClubHeartbeat,
   postClubMessage,
+  removeOwnProfileAvatar,
+  saveOwnProfileAvatar,
   translateClubMessageWithCache,
   type ClubCallerIdentity,
   type ClubEnv,
@@ -1240,6 +1244,98 @@ async function startServer() {
           error instanceof Error
             ? error.message
             : "Gagal menerjemahkan pesan Club.",
+      });
+    }
+  });
+
+  app.post("/api/club/avatars", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await getClubAvatarsForMember({
+        env: getServerTutorEnv(),
+        caller,
+        uids: body.uids,
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal memuat foto profil member Club.",
+      });
+    }
+  });
+
+  app.get("/api/profile/avatar", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const result = await getOwnProfileAvatar({
+        env: getServerTutorEnv(),
+        caller,
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal mengambil foto profil.",
+      });
+    }
+  });
+
+  app.post("/api/profile/avatar", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (body.action === "remove") {
+        const result = await removeOwnProfileAvatar({
+          env: getServerTutorEnv(),
+          caller,
+        });
+        res.status(result.status).json(result.body);
+        return;
+      }
+      const result = await saveOwnProfileAvatar({
+        env: getServerTutorEnv(),
+        caller,
+        photoDataUrl: body.photoDataUrl,
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal menyimpan foto profil.",
+      });
+    }
+  });
+
+  app.delete("/api/profile/avatar", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const result = await removeOwnProfileAvatar({
+        env: getServerTutorEnv(),
+        caller,
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal menghapus foto profil.",
       });
     }
   });

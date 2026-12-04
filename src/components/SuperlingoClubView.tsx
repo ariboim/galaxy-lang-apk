@@ -16,11 +16,13 @@ import {
   ChevronDown,
   ChevronUp,
   Crown,
+  Eye,
   Flag,
   Globe,
   Languages,
   Loader2,
   MessageCircle,
+  RotateCcw,
   Send,
   ShieldAlert,
   Sparkles,
@@ -31,8 +33,10 @@ import { LANGUAGES } from "../data/languages";
 import { getVirtualKeyboardConfig } from "../data/virtualKeyboards";
 import {
   checkClubSentence,
+  fetchClubAvatars,
   fetchClubBootstrap,
   fetchClubMessages,
+  isClubMessageSameLanguage,
   moderateClubUser,
   sendClubHeartbeat,
   sendClubMessage,
@@ -50,6 +54,10 @@ import type {
   LanguageItem,
 } from "../types";
 import {
+  ProtectedAvatarViewerModal,
+  ProtectedProfileAvatar,
+} from "./ProtectedProfileAvatar";
+import {
   applyVirtualBackspace,
   applyVirtualKeyInsertion,
   TutorVirtualKeyboard,
@@ -58,6 +66,8 @@ import {
 interface SuperlingoClubViewProps {
   activeLanguage: LanguageItem;
   userName?: string;
+  userEmail?: string;
+  userPhotoDataUrl?: string;
   onBack: () => void;
 }
 
@@ -80,13 +90,6 @@ function formatTimeClock(ms: number): string {
   } catch {
     return "";
   }
-}
-
-function getInitials(name: string): string {
-  const parts = (name || "M").trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "M";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
 function getLanguageDisplay(code: string): {
@@ -144,6 +147,8 @@ function mergeUniqueMessages(
 export function SuperlingoClubView({
   activeLanguage,
   userName,
+  userEmail,
+  userPhotoDataUrl,
   onBack,
 }: SuperlingoClubViewProps) {
   const [practiceLangCode, setPracticeLangCode] = useState<string>(
@@ -182,12 +187,15 @@ export function SuperlingoClubView({
   const [blockedUids, setBlockedUids] = useState<string[]>([]);
   const [blockedPeers, setBlockedPeers] = useState<ClubBlockedPeer[]>([]);
 
-  const [autoTranslate, setAutoTranslate] = useState<boolean>(true);
-  const [translationsByMsgId, setTranslationsByMsgId] = useState<
+  const [translateTargetLang, setTranslateTargetLang] = useState<string>("id");
+  const [translationsByKey, setTranslationsByKey] = useState<
     Record<string, ClubTranslationResult>
   >({});
-  const [translatingIds, setTranslatingIds] = useState<Record<string, boolean>>({});
-  const [hiddenTranslationIds, setHiddenTranslationIds] = useState<
+  const [translatingKeys, setTranslatingKeys] = useState<Record<string, boolean>>({});
+  const [translationErrorsByKey, setTranslationErrorsByKey] = useState<
+    Record<string, string>
+  >({});
+  const [hiddenTranslationKeys, setHiddenTranslationKeys] = useState<
     Record<string, boolean>
   >({});
 
@@ -226,6 +234,14 @@ export function SuperlingoClubView({
     name: string;
   } | null>(null);
 
+  const [avatarsByUid, setAvatarsByUid] = useState<Record<string, string>>({});
+  const [viewerTarget, setViewerTarget] = useState<{
+    uid: string;
+    name: string;
+    isOnline: boolean;
+    subtitle: string;
+  } | null>(null);
+
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const feedRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -233,7 +249,8 @@ export function SuperlingoClubView({
   const forceScrollNextRef = useRef(true);
   const lastGroupCreatedAtRef = useRef<number>(0);
   const lastDmCreatedAtRef = useRef<number>(0);
-  const attemptedAutoTranslateRef = useRef<Set<string>>(new Set());
+  const avatarVersionsRef = useRef<Record<string, number>>({});
+  const attemptedThreadAvatarUidsRef = useRef<Set<string>>(new Set());
 
   const virtualKeyboard = useMemo(
     () => getVirtualKeyboardConfig(practiceLang.code),
@@ -241,6 +258,33 @@ export function SuperlingoClubView({
   );
 
   const blockedSet = useMemo(() => new Set(blockedUids), [blockedUids]);
+  const onlineUidSet = useMemo(
+    () => new Set(onlineMembers.map((m) => m.uid)),
+    [onlineMembers]
+  );
+
+  const openAvatarViewer = useCallback(
+    (params: {
+      uid: string;
+      name: string;
+      langCode?: string;
+      isOnline?: boolean;
+    }) => {
+      const langMeta = params.langCode ? getLanguageDisplay(params.langCode) : null;
+      setViewerTarget({
+        uid: params.uid,
+        name: params.name,
+        isOnline:
+          typeof params.isOnline === "boolean"
+            ? params.isOnline
+            : params.uid === selfUid || onlineUidSet.has(params.uid),
+        subtitle: langMeta
+          ? `${langMeta.flag} ${langMeta.name} · Member Premium`
+          : "Member Premium Superlingo Club",
+      });
+    },
+    [onlineUidSet, selfUid]
+  );
 
   const currentMessages = useMemo(() => {
     const raw = channelType === "group" ? groupMessages : dmMessages;
@@ -307,6 +351,32 @@ export function SuperlingoClubView({
       setDmThreads(data.dmThreads || []);
       setBlockedUids(data.blockedUids || []);
       setBlockedPeers(data.blockedPeers || []);
+
+      const nextAvatars: Record<string, string> = {
+        ...(data.avatarsByUid || {}),
+      };
+      if (data.selfUid && userPhotoDataUrl) {
+        nextAvatars[data.selfUid] = userPhotoDataUrl;
+      }
+      const nextVersions: Record<string, number> = {};
+      for (const m of data.onlineMembers || []) {
+        if (typeof m.avatarVersion === "number" && m.avatarVersion > 0) {
+          nextVersions[m.uid] = m.avatarVersion;
+        }
+      }
+      for (const msg of data.messages || []) {
+        if (
+          typeof msg.senderAvatarVersion === "number" &&
+          msg.senderAvatarVersion > 0
+        ) {
+          nextVersions[msg.senderUid] = Math.max(
+            nextVersions[msg.senderUid] || 0,
+            msg.senderAvatarVersion
+          );
+        }
+      }
+      avatarVersionsRef.current = nextVersions;
+      setAvatarsByUid(nextAvatars);
       forceScrollNextRef.current = true;
     } catch (err) {
       setBootstrapError(
@@ -315,12 +385,115 @@ export function SuperlingoClubView({
     } finally {
       setLoadingBootstrap(false);
     }
-  }, [practiceLangCode, userName]);
+  }, [practiceLangCode, userName, userPhotoDataUrl]);
 
   useEffect(() => {
     void loadBootstrap();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!selfUid) return;
+    setAvatarsByUid((prev) => {
+      if (userPhotoDataUrl) {
+        if (prev[selfUid] === userPhotoDataUrl) return prev;
+        return { ...prev, [selfUid]: userPhotoDataUrl };
+      }
+      if (prev[selfUid]) {
+        const copy = { ...prev };
+        delete copy[selfUid];
+        return copy;
+      }
+      return prev;
+    });
+  }, [selfUid, userPhotoDataUrl]);
+
+  useEffect(() => {
+    if (loadingBootstrap || bootstrapError) return;
+    const uidsToFetch = new Set<string>();
+    const uidsToClear: string[] = [];
+
+    for (const m of onlineMembers) {
+      const ver = m.avatarVersion || 0;
+      if (ver === 0 && avatarsByUid[m.uid] && m.uid !== selfUid) {
+        uidsToClear.push(m.uid);
+        avatarVersionsRef.current[m.uid] = 0;
+      } else if (ver > (avatarVersionsRef.current[m.uid] || 0)) {
+        uidsToFetch.add(m.uid);
+      }
+    }
+
+    for (const msg of currentMessages) {
+      const ver = msg.senderAvatarVersion || 0;
+      if (ver > 0 && ver > (avatarVersionsRef.current[msg.senderUid] || 0)) {
+        uidsToFetch.add(msg.senderUid);
+      }
+    }
+
+    for (const thread of dmThreads) {
+      if (
+        thread.peerUid &&
+        !avatarsByUid[thread.peerUid] &&
+        !attemptedThreadAvatarUidsRef.current.has(thread.peerUid)
+      ) {
+        attemptedThreadAvatarUidsRef.current.add(thread.peerUid);
+        uidsToFetch.add(thread.peerUid);
+      }
+    }
+
+    if (uidsToClear.length > 0) {
+      setAvatarsByUid((prev) => {
+        const copy = { ...prev };
+        let changed = false;
+        for (const uid of uidsToClear) {
+          if (copy[uid]) {
+            delete copy[uid];
+            changed = true;
+          }
+        }
+        return changed ? copy : prev;
+      });
+    }
+
+    if (uidsToFetch.size === 0) return;
+
+    let cancelled = false;
+    void fetchClubAvatars(Array.from(uidsToFetch)).then((fetched) => {
+      if (cancelled || Object.keys(fetched).length === 0) return;
+      setAvatarsByUid((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const [uid, entry] of Object.entries(fetched)) {
+          avatarVersionsRef.current[uid] = Math.max(
+            avatarVersionsRef.current[uid] || 0,
+            entry.version
+          );
+          if (entry.dataUrl) {
+            if (next[uid] !== entry.dataUrl) {
+              next[uid] = entry.dataUrl;
+              changed = true;
+            }
+          } else if (next[uid] && uid !== selfUid) {
+            delete next[uid];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    avatarsByUid,
+    bootstrapError,
+    currentMessages,
+    dmThreads,
+    loadingBootstrap,
+    onlineMembers,
+    selfUid,
+  ]);
 
   // Presence heartbeat every 25s (and when language/tab changes) while mounted & visible
   useEffect(() => {
@@ -413,81 +586,72 @@ export function SuperlingoClubView({
     return () => window.clearInterval(timer);
   }, [activeDmPeer?.uid, bootstrapError, channelType, loadingBootstrap]);
 
-  // Throttled background auto-translation for recent foreign messages
-  useEffect(() => {
-    if (!autoTranslate || currentMessages.length === 0) return;
-    const recentForeign = currentMessages
-      .slice(-8)
-      .filter(
-        (m) =>
-          m.senderLangCode !== "id" &&
-          !translationsByMsgId[m.id] &&
-          !translatingIds[m.id] &&
-          !attemptedAutoTranslateRef.current.has(m.id)
-      );
-    if (recentForeign.length === 0) return;
+  const activeTranslateTarget = useMemo(() => {
+    if (translateTargetLang === "id") return "id";
+    if (translateTargetLang === practiceLangCode) return practiceLangCode;
+    return "id";
+  }, [practiceLangCode, translateTargetLang]);
 
-    let cancelled = false;
-    const run = async () => {
-      for (const msg of recentForeign.slice(0, 4)) {
-        if (cancelled) break;
-        attemptedAutoTranslateRef.current.add(msg.id);
-        setTranslatingIds((prev) => ({ ...prev, [msg.id]: true }));
-        try {
-          const res = await translateClubMessage(
-            msg.content,
-            msg.senderLangCode,
-            "id"
-          );
-          if (!cancelled) {
-            setTranslationsByMsgId((prev) => ({ ...prev, [msg.id]: res }));
-          }
-        } catch {
-          // ignore transient translation error
-        } finally {
-          if (!cancelled) {
-            setTranslatingIds((prev) => {
-              const copy = { ...prev };
-              delete copy[msg.id];
-              return copy;
-            });
-          }
-        }
-      }
-    };
-    void run();
+  const activeTranslateTargetMeta = useMemo(
+    () =>
+      activeTranslateTarget === "id"
+        ? { code: "id", flag: "🇮🇩", tag: "ID", name: "Indonesia" }
+        : getLanguageDisplay(activeTranslateTarget),
+    [activeTranslateTarget]
+  );
 
-    return () => {
-      cancelled = true;
-    };
-  }, [autoTranslate, currentMessages, translatingIds, translationsByMsgId]);
+  const handleTranslateMessage = async (msg: ClubMessage) => {
+    const targetCode = activeTranslateTarget;
+    const txKey = `${targetCode}::${msg.id}`;
+    if (translatingKeys[txKey]) return;
 
-  const handleToggleManualTranslate = async (msg: ClubMessage) => {
-    if (translationsByMsgId[msg.id]) {
-      setHiddenTranslationIds((prev) => ({
+    if (
+      isClubMessageSameLanguage({
+        text: msg.content,
+        senderLangCode: msg.senderLangCode,
+        targetLangCode: targetCode,
+        forumOrSelectedLangCode: practiceLangCode,
+      })
+    ) {
+      return;
+    }
+
+    const existing = translationsByKey[txKey];
+    if (existing && !existing.sameLanguage) {
+      setHiddenTranslationKeys((prev) => ({
         ...prev,
-        [msg.id]: !prev[msg.id],
+        [txKey]: !prev[txKey],
       }));
       return;
     }
-    setTranslatingIds((prev) => ({ ...prev, [msg.id]: true }));
+
+    setTranslationErrorsByKey((prev) => {
+      if (!prev[txKey]) return prev;
+      const copy = { ...prev };
+      delete copy[txKey];
+      return copy;
+    });
+    setTranslatingKeys((prev) => ({ ...prev, [txKey]: true }));
     try {
       const res = await translateClubMessage(
         msg.content,
         msg.senderLangCode,
-        "id"
+        targetCode
       );
-      setTranslationsByMsgId((prev) => ({ ...prev, [msg.id]: res }));
-      setHiddenTranslationIds((prev) => ({ ...prev, [msg.id]: false }));
-    } catch {
-      setComposerFeedback({
-        tone: "error",
-        text: "Gagal menerjemahkan pesan tersebut.",
-      });
+      setTranslationsByKey((prev) => ({ ...prev, [txKey]: res }));
+      setHiddenTranslationKeys((prev) => ({ ...prev, [txKey]: false }));
+    } catch (err) {
+      setTranslationErrorsByKey((prev) => ({
+        ...prev,
+        [txKey]:
+          err instanceof Error && err.message
+            ? err.message
+            : "Gagal menerjemahkan pesan.",
+      }));
     } finally {
-      setTranslatingIds((prev) => {
+      setTranslatingKeys((prev) => {
         const copy = { ...prev };
-        delete copy[msg.id];
+        delete copy[txKey];
         return copy;
       });
     }
@@ -905,19 +1069,25 @@ export function SuperlingoClubView({
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setAutoTranslate((v) => !v)}
-            title="Auto-terjemah pesan bahasa asing"
-            className={`min-h-[40px] px-2.5 py-1.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-              autoTranslate
-                ? "bg-sky-50 border-sky-200 text-sky-800"
-                : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
-            }`}
+            onClick={() => {
+              if (practiceLangCode === "id") {
+                setTranslateTargetLang("id");
+                return;
+              }
+              setTranslateTargetLang((prev) =>
+                prev === "id" ? practiceLangCode : "id"
+              );
+            }}
+            title={`Target terjemahan tombol Terjemahkan: ${activeTranslateTargetMeta.name}`}
+            className="min-h-[40px] px-2.5 py-1.5 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
           >
             <Languages className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden sm:inline">
-              {autoTranslate ? "Auto-Terjemah ON" : "Auto-Terjemah OFF"}
+              Terjemah: {activeTranslateTargetMeta.flag} {activeTranslateTargetMeta.tag}
             </span>
-            <span className="sm:hidden">{autoTranslate ? "ID ON" : "ID OFF"}</span>
+            <span className="sm:hidden">
+              {activeTranslateTargetMeta.flag} {activeTranslateTargetMeta.tag}
+            </span>
           </button>
 
           <button
@@ -1066,6 +1236,22 @@ export function SuperlingoClubView({
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>Semua Chat</span>
                 </button>
+                <ProtectedProfileAvatar
+                  photoDataUrl={avatarsByUid[activeDmPeer.uid]}
+                  displayName={activeDmPeer.name}
+                  sizePx={34}
+                  roundedClassName="rounded-xl"
+                  fallbackClassName="bg-sky-100 text-sky-700"
+                  showOnlineDot
+                  isOnline={onlineUidSet.has(activeDmPeer.uid)}
+                  onClick={() =>
+                    openAvatarViewer({
+                      uid: activeDmPeer.uid,
+                      name: activeDmPeer.name,
+                      langCode: activeDmPeer.langCode,
+                    })
+                  }
+                />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
@@ -1074,8 +1260,10 @@ export function SuperlingoClubView({
                     <span className="text-xs">
                       {getLanguageDisplay(activeDmPeer.langCode).flag}
                     </span>
-                    {onlineMembers.some((m) => m.uid === activeDmPeer.uid) && (
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                    {onlineUidSet.has(activeDmPeer.uid) && (
+                      <span className="text-[10px] font-bold text-emerald-700 shrink-0">
+                        · Online
+                      </span>
                     )}
                   </div>
                   <p className="text-[10px] text-slate-500 truncate">
@@ -1169,12 +1357,16 @@ export function SuperlingoClubView({
                         className="w-full p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 text-left transition-colors cursor-pointer"
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="relative w-10 h-10 rounded-xl bg-sky-100 text-sky-700 font-extrabold text-xs flex items-center justify-center shrink-0">
-                            {getInitials(thread.peerName)}
-                            {thread.isPeerOnline && (
-                              <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 border-2 border-white" />
-                            )}
-                          </div>
+                          <ProtectedProfileAvatar
+                            photoDataUrl={avatarsByUid[thread.peerUid]}
+                            displayName={thread.peerName}
+                            sizePx={40}
+                            roundedClassName="rounded-xl"
+                            fallbackClassName="bg-sky-100 text-sky-700"
+                            showOnlineDot
+                            isOnline={thread.isPeerOnline}
+                            onlineDotClassName="w-3 h-3 -bottom-0.5 -right-0.5 border-2 border-white"
+                          />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <span className="text-sm font-extrabold text-slate-900 truncate">
@@ -1241,14 +1433,23 @@ export function SuperlingoClubView({
                   currentMessages.map((msg) => {
                     const isSelf = msg.senderUid === selfUid;
                     const langMeta = getLanguageDisplay(msg.senderLangCode);
-                    const translation = translationsByMsgId[msg.id];
-                    const isTranslating = Boolean(translatingIds[msg.id]);
-                    const isForeign = msg.senderLangCode !== "id";
+                    const txKey = `${activeTranslateTarget}::${msg.id}`;
+                    const translation = translationsByKey[txKey];
+                    const isTranslating = Boolean(translatingKeys[txKey]);
+                    const translationError = translationErrorsByKey[txKey];
+                    const isSameLanguage =
+                      Boolean(translation?.sameLanguage) ||
+                      isClubMessageSameLanguage({
+                        text: msg.content,
+                        senderLangCode: msg.senderLangCode,
+                        targetLangCode: activeTranslateTarget,
+                        forumOrSelectedLangCode: practiceLangCode,
+                      });
                     const showTranslationBox =
                       Boolean(translation) &&
                       !translation?.sameLanguage &&
-                      translation?.translatedText &&
-                      !hiddenTranslationIds[msg.id];
+                      Boolean(translation?.translatedText) &&
+                      !hiddenTranslationKeys[txKey];
 
                     return (
                       <div
@@ -1267,29 +1468,69 @@ export function SuperlingoClubView({
                           {/* Sender Metadata Row */}
                           <div className="flex flex-wrap items-center gap-1.5 mb-1">
                             {!isSelf ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setActivePeerMenu({
-                                    uid: msg.senderUid,
-                                    name: msg.senderName,
-                                    langCode: msg.senderLangCode,
-                                    messageId: msg.id,
-                                  })
-                                }
-                                className="inline-flex items-center gap-1.5 font-extrabold text-xs text-slate-900 hover:text-sky-700 cursor-pointer"
-                              >
-                                <span className="w-5 h-5 rounded-md bg-sky-100 text-sky-700 text-[10px] font-extrabold inline-flex items-center justify-center shrink-0">
-                                  {getInitials(msg.senderName)}
-                                </span>
-                                <span className="underline decoration-slate-300 underline-offset-2">
-                                  {msg.senderName}
-                                </span>
-                              </button>
+                              <div className="inline-flex items-center gap-1.5 min-w-0">
+                                <ProtectedProfileAvatar
+                                  photoDataUrl={avatarsByUid[msg.senderUid]}
+                                  displayName={msg.senderName}
+                                  sizePx={26}
+                                  roundedClassName="rounded-lg"
+                                  fallbackClassName="bg-sky-100 text-sky-700"
+                                  textSizeClassName="text-[10px]"
+                                  showOnlineDot
+                                  isOnline={onlineUidSet.has(msg.senderUid)}
+                                  onlineDotClassName="w-2 h-2 -bottom-0.5 -right-0.5 border border-white"
+                                  onClick={() =>
+                                    openAvatarViewer({
+                                      uid: msg.senderUid,
+                                      name: msg.senderName,
+                                      langCode: msg.senderLangCode,
+                                    })
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setActivePeerMenu({
+                                      uid: msg.senderUid,
+                                      name: msg.senderName,
+                                      langCode: msg.senderLangCode,
+                                      messageId: msg.id,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 font-extrabold text-xs text-slate-900 hover:text-sky-700 cursor-pointer truncate"
+                                >
+                                  <span className="underline decoration-slate-300 underline-offset-2 truncate">
+                                    {msg.senderName}
+                                  </span>
+                                </button>
+                              </div>
                             ) : (
-                              <span className="text-xs font-extrabold text-sky-50">
-                                Anda
-                              </span>
+                              <div className="inline-flex items-center gap-1.5">
+                                <ProtectedProfileAvatar
+                                  photoDataUrl={
+                                    avatarsByUid[selfUid] || userPhotoDataUrl
+                                  }
+                                  displayName={selfName}
+                                  sizePx={24}
+                                  roundedClassName="rounded-lg"
+                                  fallbackClassName="bg-white/25 text-white"
+                                  textSizeClassName="text-[10px]"
+                                  showOnlineDot
+                                  isOnline={true}
+                                  onlineDotClassName="w-2 h-2 -bottom-0.5 -right-0.5 border border-sky-500"
+                                  onClick={() =>
+                                    openAvatarViewer({
+                                      uid: selfUid,
+                                      name: selfName,
+                                      langCode: practiceLangCode,
+                                      isOnline: true,
+                                    })
+                                  }
+                                />
+                                <span className="text-xs font-extrabold text-sky-50">
+                                  Anda
+                                </span>
+                              </div>
                             )}
 
                             <span
@@ -1341,14 +1582,41 @@ export function SuperlingoClubView({
                             </div>
                           )}
 
-                          {/* Translation Toggle for Foreign Messages */}
-                          {isForeign && (
+                          {/* Translation Error + Non-Hanging Retry UI */}
+                          {!isSameLanguage && translationError && !isTranslating && (
+                            <div
+                              className={`mt-1.5 pt-1.5 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                                isSelf
+                                  ? "border-white/20 text-amber-100"
+                                  : "border-rose-200 text-rose-700"
+                              }`}
+                            >
+                              <span className="font-medium leading-snug">
+                                {translationError}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleTranslateMessage(msg)}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg font-extrabold cursor-pointer shrink-0 ${
+                                  isSelf
+                                    ? "bg-white/20 hover:bg-white/30 text-white"
+                                    : "bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800"
+                                }`}
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Coba Lagi</span>
+                              </button>
+                            </div>
+                          )}
+
+                          {/* On-Demand Translation Button (Skipped when same language) */}
+                          {!isSameLanguage && !translationError && (
                             <div className="mt-1.5 flex items-center justify-between gap-2">
                               <button
                                 type="button"
                                 disabled={isTranslating}
-                                onClick={() => void handleToggleManualTranslate(msg)}
-                                className={`inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer ${
+                                onClick={() => void handleTranslateMessage(msg)}
+                                className={`inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer disabled:opacity-80 ${
                                   isSelf
                                     ? "text-sky-100 hover:text-white"
                                     : "text-sky-700 hover:text-sky-900"
@@ -1603,16 +1871,34 @@ export function SuperlingoClubView({
           >
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-sky-100 text-sky-700 font-extrabold text-xs flex items-center justify-center shrink-0">
-                  {getInitials(activePeerMenu.name)}
-                </div>
+                <ProtectedProfileAvatar
+                  photoDataUrl={avatarsByUid[activePeerMenu.uid]}
+                  displayName={activePeerMenu.name}
+                  sizePx={42}
+                  roundedClassName="rounded-xl"
+                  fallbackClassName="bg-sky-100 text-sky-700"
+                  showOnlineDot
+                  isOnline={onlineUidSet.has(activePeerMenu.uid)}
+                  onClick={() => {
+                    const target = activePeerMenu;
+                    setActivePeerMenu(null);
+                    openAvatarViewer({
+                      uid: target.uid,
+                      name: target.name,
+                      langCode: target.langCode,
+                    });
+                  }}
+                />
                 <div className="min-w-0">
                   <p className="text-sm font-extrabold text-slate-900 truncate">
                     {activePeerMenu.name}
                   </p>
                   <p className="text-xs text-slate-500">
                     {getLanguageDisplay(activePeerMenu.langCode).flag}{" "}
-                    {getLanguageDisplay(activePeerMenu.langCode).name} · Member Premium
+                    {getLanguageDisplay(activePeerMenu.langCode).name} ·{" "}
+                    {onlineUidSet.has(activePeerMenu.uid)
+                      ? "Online"
+                      : "Member Premium"}
                   </p>
                 </div>
               </div>
@@ -1626,6 +1912,23 @@ export function SuperlingoClubView({
             </div>
 
             <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = activePeerMenu;
+                  setActivePeerMenu(null);
+                  openAvatarViewer({
+                    uid: target.uid,
+                    name: target.name,
+                    langCode: target.langCode,
+                  });
+                }}
+                className="min-h-[44px] px-3.5 py-2 rounded-2xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-extrabold text-left flex items-center justify-between cursor-pointer"
+              >
+                <span>Lihat Foto Profil (Hanya Lihat)</span>
+                <Eye className="w-4 h-4 text-emerald-700" />
+              </button>
+
               <button
                 type="button"
                 onClick={() => handleInsertMention(activePeerMenu.name)}
@@ -1751,10 +2054,27 @@ export function SuperlingoClubView({
                         className="rounded-2xl border border-slate-200 bg-white p-3 flex items-center justify-between gap-2.5"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="relative w-10 h-10 rounded-xl bg-sky-100 text-sky-700 font-extrabold text-xs flex items-center justify-center shrink-0">
-                            {getInitials(member.displayName)}
-                            <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 border-2 border-white" />
-                          </div>
+                          <ProtectedProfileAvatar
+                            photoDataUrl={
+                              avatarsByUid[member.uid] ||
+                              (isSelf ? userPhotoDataUrl : undefined)
+                            }
+                            displayName={member.displayName}
+                            sizePx={40}
+                            roundedClassName="rounded-xl"
+                            fallbackClassName="bg-sky-100 text-sky-700"
+                            showOnlineDot
+                            isOnline={true}
+                            onlineDotClassName="w-3 h-3 -bottom-0.5 -right-0.5 border-2 border-white"
+                            onClick={() =>
+                              openAvatarViewer({
+                                uid: member.uid,
+                                name: member.displayName,
+                                langCode: member.langCode,
+                                isOnline: true,
+                              })
+                            }
+                          />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <span className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
@@ -1942,6 +2262,20 @@ export function SuperlingoClubView({
           </div>
         </div>
       )}
+      <ProtectedAvatarViewerModal
+        isOpen={Boolean(viewerTarget)}
+        photoDataUrl={
+          viewerTarget
+            ? avatarsByUid[viewerTarget.uid] ||
+              (viewerTarget.uid === selfUid ? userPhotoDataUrl : undefined)
+            : undefined
+        }
+        displayName={viewerTarget?.name || ""}
+        viewerLabel={userEmail || selfName}
+        isOnline={viewerTarget?.isOnline}
+        subtitle={viewerTarget?.subtitle}
+        onClose={() => setViewerTarget(null)}
+      />
     </section>
   );
 }

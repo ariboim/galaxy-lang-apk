@@ -1939,6 +1939,10 @@ export default function App() {
                         authUser?.displayName ||
                         undefined
                       }
+                      userEmail={
+                        userProfile?.email || authUser?.email || undefined
+                      }
+                      userPhotoDataUrl={userProfile?.photoDataUrl}
                       onBack={() => setClubViewOpen(false)}
                     />
                   ) : (

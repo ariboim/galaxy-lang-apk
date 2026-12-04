@@ -1092,6 +1092,199 @@ export async function updateFullNameInFirestore(uid: string, fullName: string): 
   }
 }
 
+const ALLOWED_AVATAR_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+]);
+const MAX_AVATAR_UPLOAD_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_AVATAR_DATA_URL_CHARS = 75_000;
+
+export async function compressAndCropProfilePhoto(file: File): Promise<string> {
+  if (!file) {
+    throw new Error("Pilih file foto terlebih dahulu.");
+  }
+  const mime = (file.type || "").toLowerCase();
+  if (!ALLOWED_AVATAR_MIME_TYPES.has(mime)) {
+    throw new Error("Format foto harus JPG, PNG, atau WEBP.");
+  }
+  if (file.size <= 0 || file.size > MAX_AVATAR_UPLOAD_FILE_BYTES) {
+    throw new Error("Ukuran file foto maksimal 10 MB.");
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Gagal membaca gambar. Coba pilih foto lain."));
+      el.src = objectUrl;
+    });
+
+    const srcW = img.naturalWidth || img.width;
+    const srcH = img.naturalHeight || img.height;
+    if (!srcW || !srcH) {
+      throw new Error("Dimensi foto tidak valid.");
+    }
+
+    const side = Math.min(srcW, srcH);
+    const sx = Math.floor((srcW - side) / 2);
+    const sy = Math.floor((srcH - side) / 2);
+
+    const canvas = document.createElement("canvas");
+    const targetSizes = [192, 160, 128];
+    const qualitySteps = [0.82, 0.72, 0.6, 0.48];
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("Browser tidak mendukung pemrosesan gambar.");
+    }
+
+    for (const targetDim of targetSizes) {
+      canvas.width = targetDim;
+      canvas.height = targetDim;
+      ctx.clearRect(0, 0, targetDim, targetDim);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, targetDim, targetDim);
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, targetDim, targetDim);
+
+      for (const quality of qualitySteps) {
+        const webpCandidate = canvas.toDataURL("image/webp", quality);
+        const jpegCandidate = canvas.toDataURL("image/jpeg", quality);
+        const bestCandidate =
+          webpCandidate.startsWith("data:image/webp;base64,") &&
+          webpCandidate.length <= jpegCandidate.length
+            ? webpCandidate
+            : jpegCandidate;
+
+        if (
+          /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(bestCandidate) &&
+          bestCandidate.length <= MAX_AVATAR_DATA_URL_CHARS
+        ) {
+          return bestCandidate;
+        }
+      }
+    }
+
+    throw new Error("Ukuran foto terlalu kompleks setelah kompresi. Pilih foto lain.");
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function fetchOwnProfilePhotoFromBackend(): Promise<string> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return "";
+  try {
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch(buildApiUrl("/api/profile/avatar"), {
+      method: "GET",
+      cache: "no-store",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (!res.ok) return "";
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      photoDataUrl?: unknown;
+    };
+    if (
+      data.ok &&
+      typeof data.photoDataUrl === "string" &&
+      /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(data.photoDataUrl)
+    ) {
+      return data.photoDataUrl;
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}
+
+export async function saveProfilePhoto(
+  uid: string,
+  photoDataUrl: string
+): Promise<string> {
+  const cleanDataUrl = photoDataUrl.trim();
+  if (
+    !cleanDataUrl ||
+    cleanDataUrl.length > 80_000 ||
+    !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(cleanDataUrl)
+  ) {
+    throw new Error("Format foto profil tidak valid.");
+  }
+
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== uid) {
+    throw new Error("Sesi login tidak cocok. Muat ulang halaman lalu coba lagi.");
+  }
+
+  const idToken = await currentUser.getIdToken();
+  const apiRes = await fetch(buildApiUrl("/api/profile/avatar"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ photoDataUrl: cleanDataUrl }),
+  });
+  const apiJson = (await apiRes.json().catch(() => ({}))) as {
+    ok?: boolean;
+    photoDataUrl?: string;
+    error?: string;
+  };
+  if (!apiRes.ok || !apiJson.ok) {
+    throw new Error(apiJson.error || "Gagal menyimpan foto profil ke server.");
+  }
+
+  const userPath = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, "users", uid), {
+      photoDataUrl: cleanDataUrl,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+
+  return cleanDataUrl;
+}
+
+export async function removeProfilePhoto(uid: string): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== uid) {
+    throw new Error("Sesi login tidak cocok. Muat ulang halaman lalu coba lagi.");
+  }
+
+  const idToken = await currentUser.getIdToken();
+  const apiRes = await fetch(buildApiUrl("/api/profile/avatar"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ action: "remove" }),
+  });
+  if (!apiRes.ok) {
+    const apiJson = (await apiRes.json().catch(() => ({}))) as { error?: string };
+    throw new Error(apiJson.error || "Gagal menghapus foto profil di server.");
+  }
+
+  const userPath = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, "users", uid), {
+      photoDataUrl: "",
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}
+
 export const ADMIN_SYNC_PING_STORAGE_KEY = "superlingo_admin_sync_ping";
 
 export function notifyAdminSyncChannel(type: "user-synced" | "admin-updated", email?: string) {

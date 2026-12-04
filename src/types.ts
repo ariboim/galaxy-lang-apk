@@ -226,6 +226,7 @@ export interface UserProfileDoc {
   mayarOrderRef?: string;
   mayarTransactionId?: string;
   mayarCustomerId?: string;
+  photoDataUrl?: string;
 }
 
 export interface LanguageProgressDoc {
@@ -290,6 +291,7 @@ export interface ClubOnlineMember {
   isPremium: boolean;
   lastSeenAtMs: number;
   isSelf?: boolean;
+  avatarVersion?: number;
 }
 
 export interface ClubMessage {
@@ -300,6 +302,7 @@ export interface ClubMessage {
   senderName: string;
   senderEmail?: string;
   senderLangCode: string;
+  senderAvatarVersion?: number;
   isPremium: boolean;
   content: string;
   mentions: string[];
@@ -360,6 +363,7 @@ export interface ClubBootstrapResponse {
   dmThreads: ClubDirectThreadSummary[];
   blockedUids: string[];
   blockedPeers: ClubBlockedPeer[];
+  avatarsByUid?: Record<string, string>;
   storageMode: "supabase" | "memory";
 }
 

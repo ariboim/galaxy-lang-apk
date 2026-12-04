@@ -119,4 +119,13 @@ export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
     payload: { completedNodeIds: Array.from({ length: 55 }, (_, i) => `n-${i}`) },
     expected: "PERMISSION_DENIED",
   },
+  {
+    id: 13,
+    name: "Unsafe SVG or javascript URI injection in photoDataUrl",
+    operation: "update",
+    path: "/users/user_xyz",
+    auth: { uid: "user_xyz", email_verified: true },
+    payload: { photoDataUrl: "data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+" },
+    expected: "PERMISSION_DENIED",
+  },
 ];

@@ -14,20 +14,110 @@ import type {
 
 const MAX_CLIENT_CACHE_ENTRIES = 200;
 const SENTENCE_CHECK_STORAGE_KEY = "superlingo_club_sentence_cache_v1";
-const TRANSLATION_STORAGE_KEY = "superlingo_club_translation_cache_v1";
+const TRANSLATION_STORAGE_KEY = "superlingo_club_translation_cache_v2";
+const TRANSLATE_REQUEST_TIMEOUT_MS = 10_000;
 
 const memorySentenceCache = new Map<string, ClubSentenceCheckResult>();
 const memoryTranslationCache = new Map<string, ClubTranslationResult>();
 const inFlightSentenceChecks = new Map<string, Promise<ClubSentenceCheckResult>>();
 const inFlightTranslations = new Map<string, Promise<ClubTranslationResult>>();
 
+const INDONESIAN_MARKERS = new Set([
+  "halo",
+  "hai",
+  "semua",
+  "semuanya",
+  "ayo",
+  "yuk",
+  "mari",
+  "praktik",
+  "latihan",
+  "bareng",
+  "bersama",
+  "hari",
+  "ini",
+  "besok",
+  "kemarin",
+  "sekarang",
+  "saya",
+  "aku",
+  "kamu",
+  "anda",
+  "kita",
+  "kami",
+  "mereka",
+  "yang",
+  "dan",
+  "atau",
+  "dengan",
+  "untuk",
+  "dari",
+  "ke",
+  "di",
+  "pada",
+  "tidak",
+  "nggak",
+  "gak",
+  "enggak",
+  "bisa",
+  "mau",
+  "ingin",
+  "sudah",
+  "udah",
+  "belum",
+  "sedang",
+  "lagi",
+  "belajar",
+  "bahasa",
+  "terima",
+  "kasih",
+  "makasih",
+  "sama",
+  "apa",
+  "kabar",
+  "baik",
+  "bagus",
+  "keren",
+  "mantap",
+  "tolong",
+  "maaf",
+  "permisi",
+  "selamat",
+  "pagi",
+  "siang",
+  "sore",
+  "malam",
+  "banget",
+  "sekali",
+  "dong",
+  "deh",
+  "nih",
+  "sih",
+  "kok",
+  "kalau",
+  "karena",
+  "tapi",
+  "jadi",
+  "juga",
+  "ya",
+]);
+
 let storageHydrated = false;
+
+function readStorageItem(key: string): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return localStorage.getItem(key) || sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
 
 function hydrateClientCaches(): void {
   if (storageHydrated || typeof window === "undefined") return;
   storageHydrated = true;
   try {
-    const rawSentence = sessionStorage.getItem(SENTENCE_CHECK_STORAGE_KEY);
+    const rawSentence = readStorageItem(SENTENCE_CHECK_STORAGE_KEY);
     if (rawSentence) {
       const parsed = JSON.parse(rawSentence) as Array<[string, ClubSentenceCheckResult]>;
       if (Array.isArray(parsed)) {
@@ -42,7 +132,7 @@ function hydrateClientCaches(): void {
     // ignore storage errors
   }
   try {
-    const rawTrans = sessionStorage.getItem(TRANSLATION_STORAGE_KEY);
+    const rawTrans = readStorageItem(TRANSLATION_STORAGE_KEY);
     if (rawTrans) {
       const parsed = JSON.parse(rawTrans) as Array<[string, ClubTranslationResult]>;
       if (Array.isArray(parsed)) {
@@ -62,7 +152,8 @@ function persistBoundedCache<T>(
   cache: Map<string, T>,
   storageKey: string,
   key: string,
-  value: T
+  value: T,
+  useLocalStorage = false
 ): void {
   if (cache.size >= MAX_CLIENT_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value;
@@ -71,11 +162,57 @@ function persistBoundedCache<T>(
   cache.set(key, value);
   if (typeof window === "undefined") return;
   try {
-    const entries = Array.from(cache.entries()).slice(-MAX_CLIENT_CACHE_ENTRIES);
-    sessionStorage.setItem(storageKey, JSON.stringify(entries));
+    const serialized = JSON.stringify(
+      Array.from(cache.entries()).slice(-MAX_CLIENT_CACHE_ENTRIES)
+    );
+    if (useLocalStorage) {
+      localStorage.setItem(storageKey, serialized);
+    } else {
+      sessionStorage.setItem(storageKey, serialized);
+    }
   } catch {
     // ignore quota errors
   }
+}
+
+export function isClubMessageSameLanguage(params: {
+  text: string;
+  senderLangCode?: string;
+  targetLangCode?: string;
+  forumOrSelectedLangCode?: string;
+}): boolean {
+  const target = (params.targetLangCode || "id").trim().toLowerCase();
+  const sender = (params.senderLangCode || "").trim().toLowerCase();
+  const selected = (params.forumOrSelectedLangCode || "").trim().toLowerCase();
+
+  if (sender && (sender === target || (selected && target === selected && sender === selected))) {
+    return true;
+  }
+
+  const withoutMentions = (params.text || "").replace(/@[A-Za-z0-9_À-ž.-]+/g, "").trim();
+  if (!withoutMentions) return true;
+
+  if (target === "id") {
+    const hasNonLatin = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0600-\u06ff\u0400-\u04ff\u0e00-\u0e7f\u0900-\u097f\u0370-\u03ff\u0590-\u05ff]/.test(
+      withoutMentions
+    );
+    if (hasNonLatin) return false;
+
+    const tokens = withoutMentions
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter(Boolean);
+    if (tokens.length === 0) return true;
+    let matches = 0;
+    for (const tok of tokens) {
+      if (INDONESIAN_MARKERS.has(tok)) matches += 1;
+    }
+    if (tokens.length <= 2 && matches >= 1) return true;
+    if (matches >= 2 && matches / tokens.length >= 0.35) return true;
+  }
+
+  return false;
 }
 
 async function getBearerHeaders(): Promise<Record<string, string>> {
@@ -287,27 +424,40 @@ export async function checkClubSentence(
   if (pending) return pending;
 
   const task = (async () => {
-    const headers = await getBearerHeaders();
-    const res = await fetch(buildApiUrl("/api/club/check-sentence"), {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ text: cleanText, langCode: cleanLang }),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      result?: ClubSentenceCheckResult;
-      error?: string;
-    };
-    if (!res.ok || !data.ok || !data.result) {
-      throw new Error(data.error || "Gagal memeriksa kalimat.");
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12_000);
+    try {
+      const headers = await getBearerHeaders();
+      const res = await fetch(buildApiUrl("/api/club/check-sentence"), {
+        method: "POST",
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({ text: cleanText, langCode: cleanLang }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        result?: ClubSentenceCheckResult;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.result) {
+        throw new Error(data.error || "Gagal memeriksa kalimat.");
+      }
+      persistBoundedCache(
+        memorySentenceCache,
+        SENTENCE_CHECK_STORAGE_KEY,
+        cacheKey,
+        data.result,
+        false
+      );
+      return data.result;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw new Error("Pemeriksaan kalimat melebihi batas waktu.");
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
     }
-    persistBoundedCache(
-      memorySentenceCache,
-      SENTENCE_CHECK_STORAGE_KEY,
-      cacheKey,
-      data.result
-    );
-    return data.result;
   })();
 
   inFlightSentenceChecks.set(cacheKey, task);
@@ -325,9 +475,28 @@ export async function translateClubMessage(
 ): Promise<ClubTranslationResult> {
   hydrateClientCaches();
   const cleanText = text.trim();
+  const sourceLang = (sourceLangCode || "en").trim().toLowerCase();
   const targetLang = (targetLangCode || "id").trim().toLowerCase();
-  const cacheKey = `${targetLang}::${cleanText}`;
 
+  if (
+    !cleanText ||
+    isClubMessageSameLanguage({
+      text: cleanText,
+      senderLangCode: sourceLang,
+      targetLangCode: targetLang,
+    })
+  ) {
+    return {
+      sourceText: cleanText,
+      targetLangCode: targetLang,
+      translatedText: cleanText,
+      detectedLangCode: targetLang,
+      sameLanguage: true,
+      cached: true,
+    };
+  }
+
+  const cacheKey = `${targetLang}::${cleanText.toLowerCase()}`;
   const cached = memoryTranslationCache.get(cacheKey);
   if (cached) {
     return { ...cached, cached: true };
@@ -337,31 +506,47 @@ export async function translateClubMessage(
   if (pending) return pending;
 
   const task = (async () => {
-    const headers = await getBearerHeaders();
-    const res = await fetch(buildApiUrl("/api/club/translate"), {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        text: cleanText,
-        sourceLangCode,
-        targetLangCode: targetLang,
-      }),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      result?: ClubTranslationResult;
-      error?: string;
-    };
-    if (!res.ok || !data.ok || !data.result) {
-      throw new Error(data.error || "Gagal menerjemahkan pesan.");
-    }
-    persistBoundedCache(
-      memoryTranslationCache,
-      TRANSLATION_STORAGE_KEY,
-      cacheKey,
-      data.result
+    const controller = new AbortController();
+    const timer = window.setTimeout(
+      () => controller.abort(),
+      TRANSLATE_REQUEST_TIMEOUT_MS
     );
-    return data.result;
+    try {
+      const headers = await getBearerHeaders();
+      const res = await fetch(buildApiUrl("/api/club/translate"), {
+        method: "POST",
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          text: cleanText,
+          sourceLangCode: sourceLang,
+          targetLangCode: targetLang,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        result?: ClubTranslationResult;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.result) {
+        throw new Error(data.error || "Gagal menerjemahkan pesan.");
+      }
+      persistBoundedCache(
+        memoryTranslationCache,
+        TRANSLATION_STORAGE_KEY,
+        cacheKey,
+        data.result,
+        true
+      );
+      return data.result;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw new Error("Waktu terjemahan habis. Ketuk Coba Lagi.");
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+    }
   })();
 
   inFlightTranslations.set(cacheKey, task);
@@ -369,5 +554,47 @@ export async function translateClubMessage(
     return await task;
   } finally {
     inFlightTranslations.delete(cacheKey);
+  }
+}
+
+export async function fetchClubAvatars(
+  uids: string[]
+): Promise<Record<string, { dataUrl: string; version: number }>> {
+  const cleanUids = Array.from(
+    new Set(uids.map((u) => (u || "").trim()).filter(Boolean))
+  ).slice(0, 60);
+  if (cleanUids.length === 0) return {};
+
+  try {
+    const headers = await getBearerHeaders();
+    const res = await fetch(buildApiUrl("/api/club/avatars"), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ uids: cleanUids }),
+    });
+    if (!res.ok) return {};
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      avatars?: Record<string, { dataUrl?: unknown; version?: unknown }>;
+    };
+    if (!data.ok || !data.avatars || typeof data.avatars !== "object") {
+      return {};
+    }
+    const result: Record<string, { dataUrl: string; version: number }> = {};
+    for (const [uid, item] of Object.entries(data.avatars)) {
+      if (
+        item &&
+        typeof item.dataUrl === "string" &&
+        typeof item.version === "number"
+      ) {
+        result[uid] = {
+          dataUrl: item.dataUrl,
+          version: item.version,
+        };
+      }
+    }
+    return result;
+  } catch {
+    return {};
   }
 }

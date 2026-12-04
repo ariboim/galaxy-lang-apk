@@ -27,6 +27,8 @@ import { onRequest as onClubMessagesRequest } from "./functions/api/club/message
 import { onRequest as onClubModerateRequest } from "./functions/api/club/moderate";
 import { onRequest as onClubCheckSentenceRequest } from "./functions/api/club/check-sentence";
 import { onRequest as onClubTranslateRequest } from "./functions/api/club/translate";
+import { onRequest as onClubAvatarsRequest } from "./functions/api/club/avatars";
+import { onRequest as onProfileAvatarRequest } from "./functions/api/profile/avatar";
 import { onRequest as onFirebaseAuthProxyRequest } from "./functions/__/auth/[[path]]";
 import { onRequest as onFirebaseInitProxyRequest } from "./functions/__/firebase/[[path]]";
 
@@ -209,6 +211,14 @@ export default {
 
       if (pathname === "/api/club/translate") {
         return await onClubTranslateRequest({ request, env });
+      }
+
+      if (pathname === "/api/club/avatars") {
+        return await onClubAvatarsRequest({ request, env });
+      }
+
+      if (pathname === "/api/profile/avatar") {
+        return await onProfileAvatarRequest({ request, env });
       }
 
       if (pathname.startsWith("/__/auth/")) {

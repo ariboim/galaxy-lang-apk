@@ -1,12 +1,14 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   ArrowRight,
   Award,
   BookOpenCheck,
+  Camera,
   Check,
   Clock,
   Crown,
   Edit3,
+  Eye,
   Globe,
   Loader2,
   Lock,
@@ -14,8 +16,11 @@ import {
   MessageSquareHeart,
   ShieldCheck,
   Target,
+  Trash2,
   TrendingUp,
+  Upload,
   Users,
+  X,
 } from "lucide-react";
 import { LANGUAGES } from "../data/languages";
 import type {
@@ -26,9 +31,17 @@ import type {
   UserProfileDoc,
 } from "../types";
 import {
+  compressAndCropProfilePhoto,
   deriveSubscriptionTier,
+  fetchOwnProfilePhotoFromBackend,
+  removeProfilePhoto,
+  saveProfilePhoto,
   updateFullNameInFirestore,
 } from "../services/userAccountService";
+import {
+  ProtectedAvatarViewerModal,
+  ProtectedProfileAvatar,
+} from "./ProtectedProfileAvatar";
 
 interface PersonalDashboardProps {
   profile: UserProfileDoc | null;
@@ -84,13 +97,6 @@ function getTierStyles(tier: SubscriptionTier): {
   };
 }
 
-function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "G";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-}
-
 export function PersonalDashboard({
   profile,
   languageProgressList,
@@ -113,6 +119,37 @@ export function PersonalDashboard({
   const [nameError, setNameError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
 
+  const [photoModalOpen, setPhotoModalOpen] = useState(false);
+  const [viewerOpen, setViewerOpen] = useState(false);
+  const [savingPhoto, setSavingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoSuccess, setPhotoSuccess] = useState<string | null>(null);
+  const [localPhotoOverride, setLocalPhotoOverride] = useState<string | null>(null);
+  const [backendFallbackPhoto, setBackendFallbackPhoto] = useState<string>("");
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const profileUid = profile?.uid || "";
+  const profilePhoto = profile?.photoDataUrl || "";
+
+  useEffect(() => {
+    setLocalPhotoOverride(null);
+  }, [profileUid, profilePhoto]);
+
+  useEffect(() => {
+    if (!profileUid || profilePhoto) {
+      return;
+    }
+    let active = true;
+    void fetchOwnProfilePhotoFromBackend().then((fetched) => {
+      if (active && fetched) {
+        setBackendFallbackPhoto(fetched);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [profilePhoto, profileUid]);
+
   if (loading || !profile) {
     return (
       <section className="rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 space-y-5 animate-pulse">
@@ -128,6 +165,11 @@ export function PersonalDashboard({
       </section>
     );
   }
+
+  const effectivePhotoUrl =
+    localPhotoOverride !== null
+      ? localPhotoOverride
+      : profile.photoDataUrl || backendFallbackPhoto || "";
 
   const profileHasValidExpiry =
     !profile.subscriptionExpiresAt || profile.subscriptionExpiresAt > Date.now();
@@ -196,15 +238,77 @@ export function PersonalDashboard({
     }
   };
 
+  const handleOpenPhotoModal = () => {
+    setPhotoError(null);
+    setPhotoSuccess(null);
+    setPhotoModalOpen(true);
+  };
+
+  const handlePhotoFileSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setSavingPhoto(true);
+    setPhotoError(null);
+    setPhotoSuccess(null);
+    try {
+      const compressed = await compressAndCropProfilePhoto(file);
+      const savedUrl = await saveProfilePhoto(profile.uid, compressed);
+      setLocalPhotoOverride(savedUrl);
+      setBackendFallbackPhoto(savedUrl);
+      setPhotoSuccess("Foto profil berhasil disimpan & tersinkronisasi ke Superlingo Club.");
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : "Gagal mengunggah foto profil.");
+    } finally {
+      setSavingPhoto(false);
+    }
+  };
+
+  const handleRemovePhoto = async () => {
+    if (savingPhoto || !effectivePhotoUrl) return;
+    setSavingPhoto(true);
+    setPhotoError(null);
+    setPhotoSuccess(null);
+    try {
+      await removeProfilePhoto(profile.uid);
+      setLocalPhotoOverride("");
+      setBackendFallbackPhoto("");
+      setPhotoSuccess("Foto profil berhasil dihapus.");
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : "Gagal menghapus foto profil.");
+    } finally {
+      setSavingPhoto(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Greeting & Active Subscription Tier */}
       <section className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-7 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
-            <div className="w-14 h-14 rounded-2xl bg-sky-500 text-white font-display font-extrabold text-lg flex items-center justify-center shrink-0">
-              {getInitials(profile.fullName)}
+            <div className="relative shrink-0">
+              <ProtectedProfileAvatar
+                photoDataUrl={effectivePhotoUrl}
+                displayName={profile.fullName}
+                sizePx={64}
+                roundedClassName="rounded-2xl"
+                textSizeClassName="text-lg"
+                onClick={handleOpenPhotoModal}
+                title="Upload atau lihat foto profil"
+              />
+              <button
+                type="button"
+                onClick={handleOpenPhotoModal}
+                aria-label="Upload atau ganti foto profil"
+                title="Upload / Ganti Foto Profil"
+                className="absolute -bottom-1.5 -right-1.5 w-7 h-7 rounded-xl bg-slate-900 hover:bg-slate-800 text-white border-2 border-white flex items-center justify-center shadow-sm cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5" />
+              </button>
             </div>
+
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                 <span className="truncate">{profile.email}</span>
@@ -224,7 +328,16 @@ export function PersonalDashboard({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleOpenPhotoModal}
+              className="min-h-[40px] px-3.5 py-2 rounded-2xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-xs font-bold text-sky-800 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span>{effectivePhotoUrl ? "Foto Profil" : "Upload Foto"}</span>
+            </button>
+
             <button
               type="button"
               onClick={handleOpenEditName}
@@ -641,6 +754,140 @@ export function PersonalDashboard({
           </div>
         </div>
       </section>
+
+      {/* Profile Photo Upload & Privacy Management Modal */}
+      {photoModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !savingPhoto && setPhotoModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                  Foto Profil Akun
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Tampil di Dashboard &amp; status member Superlingo Club
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingPhoto}
+                onClick={() => setPhotoModalOpen(false)}
+                aria-label="Tutup modal foto profil"
+                className="min-h-[36px] min-w-[36px] rounded-xl border border-slate-200 flex items-center justify-center text-slate-500 hover:bg-slate-50 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-col items-center gap-3 py-2">
+              <ProtectedProfileAvatar
+                photoDataUrl={effectivePhotoUrl}
+                displayName={profile.fullName}
+                sizePx={112}
+                roundedClassName="rounded-3xl"
+                textSizeClassName="text-3xl"
+                onClick={
+                  effectivePhotoUrl
+                    ? () => {
+                        setViewerOpen(true);
+                      }
+                    : undefined
+                }
+              />
+              <p className="text-xs font-bold text-slate-800">{profile.fullName}</p>
+            </div>
+
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-3 flex items-start gap-2.5 text-xs text-emerald-900">
+              <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+              <p className="leading-relaxed font-medium">
+                <strong>Aturan Privasi:</strong> Foto profil hanya bisa dilihat dan dilindungi fitur anti-screenshot, watermark, serta pemblokiran unduh/cetak demi keamanan member.
+              </p>
+            </div>
+
+            {photoError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800">
+                {photoError}
+              </div>
+            )}
+
+            {photoSuccess && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800">
+                {photoSuccess}
+              </div>
+            )}
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={handlePhotoFileSelected}
+              className="hidden"
+            />
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                disabled={savingPhoto}
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {savingPhoto ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Upload className="w-4 h-4" />
+                )}
+                <span>
+                  {savingPhoto
+                    ? "Memproses & Menyimpan..."
+                    : effectivePhotoUrl
+                      ? "Ganti Foto Profil (JPG/PNG/WEBP)"
+                      : "Pilih & Upload Foto (JPG/PNG/WEBP)"}
+                </span>
+              </button>
+
+              {effectivePhotoUrl && (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={savingPhoto}
+                    onClick={() => setViewerOpen(true)}
+                    className="min-h-[42px] px-3 py-2 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-sky-600" />
+                    <span>Mode Lihat</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={savingPhoto}
+                    onClick={() => void handleRemovePhoto()}
+                    className="min-h-[42px] px-3 py-2 rounded-2xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Hapus Foto</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ProtectedAvatarViewerModal
+        isOpen={viewerOpen}
+        photoDataUrl={effectivePhotoUrl}
+        displayName={profile.fullName}
+        viewerLabel={profile.email || profile.fullName}
+        isOnline={true}
+        subtitle={`Profil Anda · ${profile.email}`}
+        onClose={() => setViewerOpen(false)}
+      />
     </div>
   );
 }

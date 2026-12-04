@@ -219,7 +219,7 @@ export function buildCorsHeaders(request: Request): Record<string, string> {
   const originHeader = request.headers.get("origin") || "";
   const allowedOrigin = isAllowedOrigin(originHeader);
   const headers: Record<string, string> = {
-    "Access-Control-Allow-Methods": "GET, POST, HEAD, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, HEAD, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
     Vary: "Origin",
   };

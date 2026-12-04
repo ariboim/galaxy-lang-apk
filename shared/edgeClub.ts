@@ -1,12 +1,16 @@
 import firebaseConfig from "../firebase-applet-config.json";
 import {
   checkClubSentenceWithCache,
+  getClubAvatarsForMember,
   getClubBootstrap,
   getClubMessages,
   getClubSummary,
+  getOwnProfileAvatar,
   moderateClubPeer,
   postClubHeartbeat,
   postClubMessage,
+  removeOwnProfileAvatar,
+  saveOwnProfileAvatar,
   translateClubMessageWithCache,
   type ClubCallerIdentity,
   type ClubEnv,
@@ -333,6 +337,76 @@ export async function handleClubTranslate(
       {
         ok: false,
         error: err instanceof Error ? err.message : "Gagal menerjemahkan pesan Club.",
+      },
+      request
+    );
+  }
+}
+
+export async function handleClubAvatars(
+  context: EdgeClubContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["POST"]);
+  if (rejected) return rejected;
+
+  try {
+    const body = await parseJsonBody(request);
+    const caller = await resolveEdgeClubCaller(request, env);
+    const result = await getClubAvatarsForMember({
+      env,
+      caller,
+      uids: body.uids,
+    });
+    return jsonResponse(result.status, result.body, request);
+  } catch (err) {
+    return jsonResponse(
+      500,
+      {
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal memuat foto profil member Club.",
+      },
+      request
+    );
+  }
+}
+
+export async function handleProfileAvatar(
+  context: EdgeClubContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["GET", "POST", "DELETE"]);
+  if (rejected) return rejected;
+
+  try {
+    const caller = await resolveEdgeClubCaller(request, env);
+    const method = request.method.toUpperCase();
+    if (method === "GET") {
+      const result = await getOwnProfileAvatar({ env, caller });
+      return jsonResponse(result.status, result.body, request);
+    }
+    if (method === "DELETE") {
+      const result = await removeOwnProfileAvatar({ env, caller });
+      return jsonResponse(result.status, result.body, request);
+    }
+
+    const body = await parseJsonBody(request);
+    if (body.action === "remove") {
+      const result = await removeOwnProfileAvatar({ env, caller });
+      return jsonResponse(result.status, result.body, request);
+    }
+    const result = await saveOwnProfileAvatar({
+      env,
+      caller,
+      photoDataUrl: body.photoDataUrl,
+    });
+    return jsonResponse(result.status, result.body, request);
+  } catch (err) {
+    return jsonResponse(
+      500,
+      {
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal memproses foto profil.",
       },
       request
     );

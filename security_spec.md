@@ -4,7 +4,7 @@
 1. **Strict Ownership & PII Isolation**: A `/users/{userId}` document containing `fullName` and `email` can ONLY be read (`get`), created, or updated by the authenticated owner (`request.auth != null && request.auth.uid == userId`). Blanket `list` on `/users` is strictly forbidden.
 2. **Master Gate Sync**: Every `/users/{userId}/languageProgress/{languageCode}` document requires its parent `/users/{userId}` document to exist and belong to `request.auth.uid`.
 3. **Immutable Identity & Audit Timestamps**: `uid`, `email`, `userId`, and `createdAt` can never be reassigned after creation. `createdAt` and `updatedAt` must equal `request.time`.
-4. **Type, Enum & Size Boundaries**: All strings enforce `.size()` bounds, enums (`subscriptionTier`, `languageLevel`) enforce exact allowlists, numeric metrics (`progressPercentage`, `lastScore`, `xp`, `streak`, `totalPracticeMinutes`) enforce non-negative upper-bounded ranges, and `completedNodeIds` is bounded to `<= 50` entries.
+4. **Type, Enum & Size Boundaries**: All strings enforce `.size()` bounds, enums (`subscriptionTier`, `languageLevel`) enforce exact allowlists, numeric metrics (`progressPercentage`, `lastScore`, `xp`, `streak`, `totalPracticeMinutes`) enforce non-negative upper-bounded ranges, `photoDataUrl` strictly allows only empty string or validated raster base64 data URLs (`jpeg`/`png`/`webp`, `<= 80000` bytes), and `completedNodeIds` is bounded to `<= 50` entries.
 
 ## 2. The "Dirty Dozen" Attack Payloads
 1. Unauthenticated read of `/users/user_abc`.
@@ -19,3 +19,4 @@
 10. Immutable field tampering on update: attempting to change `email` or `createdAt` during an update.
 11. Cross-user list query scraping: `user_xyz` querying `list` on `/users/user_abc/languageProgress`.
 12. Unbounded array DoS: submitting `completedNodeIds` with 51+ entries or non-string element `[123]`.
+13. Unsafe SVG/XSS or oversized payload in `photoDataUrl` on `/users/user_xyz`.

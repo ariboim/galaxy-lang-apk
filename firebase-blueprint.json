@@ -146,6 +146,12 @@
           "maxLength": 128,
           "description": "Mayar customer identifier associated with this learner."
         },
+        "photoDataUrl": {
+          "type": "string",
+          "maxLength": 80000,
+          "pattern": "^$|^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$",
+          "description": "Compressed square profile photo data URL protected for view-only display."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

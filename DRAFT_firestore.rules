@@ -80,6 +80,7 @@ service cloud.firestore {
         'mayarOrderRef',
         'mayarTransactionId',
         'mayarCustomerId',
+        'photoDataUrl',
         'createdAt',
         'updatedAt'
       ])
@@ -136,6 +137,7 @@ service cloud.firestore {
       && (!('mayarOrderRef' in data) || (data.mayarOrderRef is string && data.mayarOrderRef.size() <= 100))
       && (!('mayarTransactionId' in data) || (data.mayarTransactionId is string && data.mayarTransactionId.size() <= 128))
       && (!('mayarCustomerId' in data) || (data.mayarCustomerId is string && data.mayarCustomerId.size() <= 128))
+      && (!('photoDataUrl' in data) || (data.photoDataUrl is string && data.photoDataUrl.size() <= 80000 && (data.photoDataUrl == '' || data.photoDataUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$'))))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -218,6 +220,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['photoDataUrl', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'activeLanguageCode',
             'activeLanguageName',
