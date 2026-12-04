@@ -225,7 +225,7 @@ function stripThinkingTags(rawText: string): string {
   return rawText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
 }
 
-function extractJsonObject(rawText: string): Record<string, unknown> | null {
+export function extractJsonObject(rawText: string): Record<string, unknown> | null {
   const trimmed = stripThinkingTags(rawText);
   if (!trimmed) return null;
 
@@ -303,7 +303,7 @@ export class GroqTutorError extends Error {
   }
 }
 
-async function callGroqChatCompletions(params: {
+export async function callGroqChatCompletions(params: {
   env?: GroqTutorEnv;
   messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
   temperature?: number;

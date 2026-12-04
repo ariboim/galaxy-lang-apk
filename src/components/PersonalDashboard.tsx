@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import {
+  ArrowRight,
   Award,
   BookOpenCheck,
   Check,
@@ -8,10 +9,13 @@ import {
   Edit3,
   Globe,
   Loader2,
+  Lock,
   LogOut,
+  MessageSquareHeart,
   ShieldCheck,
   Target,
   TrendingUp,
+  Users,
 } from "lucide-react";
 import { LANGUAGES } from "../data/languages";
 import type {
@@ -33,9 +37,13 @@ interface PersonalDashboardProps {
   activePass?: GalaxyPass | null;
   hasActivePass?: boolean;
   loading: boolean;
+  clubOnlineCount?: number | null;
+  clubSummaryLoading?: boolean;
   onSelectLanguage: (langCode: string) => void;
   onStartLearning: () => void;
   onOpenSubscription: () => void;
+  onOpenUpgradePage: () => void;
+  onOpenClub: () => void;
   onSignOut: () => Promise<void>;
 }
 
@@ -90,9 +98,13 @@ export function PersonalDashboard({
   activePass,
   hasActivePass = false,
   loading,
+  clubOnlineCount = null,
+  clubSummaryLoading = false,
   onSelectLanguage,
   onStartLearning,
   onOpenSubscription,
+  onOpenUpgradePage,
+  onOpenClub,
   onSignOut,
 }: PersonalDashboardProps) {
   const [editingName, setEditingName] = useState(false);
@@ -338,6 +350,24 @@ export function PersonalDashboard({
         </div>
       </section>
 
+      {/* Trial User Upgrade Promo Banner */}
+      {effectiveTier === "Free" && (
+        <section aria-label="Promo Upgrade Superlingo Club">
+          <button
+            type="button"
+            onClick={onOpenUpgradePage}
+            aria-label="Upgrade Premium sekarang dan gabung Superlingo Club"
+            className="group w-full rounded-3xl overflow-hidden border border-slate-200 bg-white hover:border-sky-300 transition-all text-left cursor-pointer block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+          >
+            <img
+              src="/assets/aistudio/IMG_20261204_135949_db80c4de.jpg"
+              alt="Superlingo Club: Komunitas Eksklusif untuk Kamu — Upgrade Premium Sekarang"
+              className="w-full h-auto block object-cover transition-transform duration-300 group-hover:scale-[1.01]"
+            />
+          </button>
+        </section>
+      )}
+
       {/* Dynamic Learning Progress Visualization */}
       <section className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-7 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -529,6 +559,86 @@ export function PersonalDashboard({
               })}
             </div>
           )}
+        </div>
+      </section>
+
+      {/* Superlingo Club Exclusive Community Card (Directly below Laporan Progres Belajar) */}
+      <section
+        aria-label="Superlingo Club"
+        className={`rounded-3xl border p-5 sm:p-6 transition-colors ${
+          effectiveTier !== "Free"
+            ? "border-emerald-200 bg-emerald-50/40"
+            : "border-slate-200 bg-white"
+        }`}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div
+              className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
+                effectiveTier !== "Free"
+                  ? "bg-emerald-600 text-white"
+                  : "bg-sky-50 text-sky-600 border border-sky-200"
+              }`}
+            >
+              <MessageSquareHeart className="w-6 h-6" />
+            </div>
+
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                  Superlingo Club
+                </h2>
+                {effectiveTier !== "Free" ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-emerald-600 text-white text-[11px] font-extrabold">
+                    <span className="w-2 h-2 rounded-full bg-emerald-200" />
+                    <Users className="w-3 h-3" />
+                    <span className="tabular-nums">
+                      {clubSummaryLoading && clubOnlineCount === null
+                        ? "Memuat online..."
+                        : `${Math.max(1, clubOnlineCount ?? 1)} Member Online`}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-extrabold">
+                    <Lock className="w-3 h-3 shrink-0" />
+                    <span>PREMIUM ONLY</span>
+                  </span>
+                )}
+              </div>
+
+              {effectiveTier !== "Free" ? (
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  Ngobrol santai bareng member Premium lain di Room Rame-Rame, Chat Privat 1-on-1, terjemahan otomatis lintas bahasa, &amp; Cek Kalimat AI.
+                </p>
+              ) : (
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  Gabung komunitas eksklusif member Premium: akses Group Chat Room lintas bahasa, Chat Privat 1-on-1, Topik Bahasa Harian, &amp; koreksi kalimat AI.
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="shrink-0">
+            {effectiveTier !== "Free" ? (
+              <button
+                type="button"
+                onClick={onOpenClub}
+                className="min-h-[44px] w-full sm:w-auto px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <span>Masuk ke Club</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenUpgradePage}
+                className="min-h-[44px] w-full sm:w-auto px-5 py-2.5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <Crown className="w-4 h-4 text-amber-300 fill-amber-300 shrink-0" />
+                <span>Upgrade untuk Akses</span>
+              </button>
+            )}
+          </div>
         </div>
       </section>
     </div>

@@ -46,6 +46,18 @@ import {
   getTutorQuotaStatus,
   recordTutorQuotaUsage,
 } from "./shared/tutorQuota.ts";
+import {
+  checkClubSentenceWithCache,
+  getClubBootstrap,
+  getClubMessages,
+  getClubSummary,
+  moderateClubPeer,
+  postClubHeartbeat,
+  postClubMessage,
+  translateClubMessageWithCache,
+  type ClubCallerIdentity,
+  type ClubEnv,
+} from "./shared/club.ts";
 
 const firebaseAdminApp =
   getApps().length > 0
@@ -686,7 +698,7 @@ async function startServer() {
     }
   }
 
-  function getServerTutorEnv(): AdminEnv & GroqTutorEnv {
+  function getServerTutorEnv(): AdminEnv & GroqTutorEnv & ClubEnv {
     return {
       SUPABASE_URL: process.env.SUPABASE_URL,
       SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
@@ -698,6 +710,24 @@ async function startServer() {
       GROQ_API_KEY: process.env.GROQ_API_KEY,
       GROQ_KEY: process.env.GROQ_KEY,
       GROQ_MODEL: process.env.GROQ_MODEL,
+      FIREBASE_PROJECT_ID: process.env.FIREBASE_PROJECT_ID,
+    };
+  }
+
+  async function resolveExpressClubCaller(
+    req: express.Request
+  ): Promise<ClubCallerIdentity | null> {
+    const identity = await resolveExpressTutorIdentity(req);
+    if (!identity.uid || !identity.email) {
+      return null;
+    }
+    return {
+      uid: identity.uid,
+      email: identity.email,
+      name: identity.name,
+      idToken: identity.idToken,
+      projectId: firebaseConfig.projectId,
+      databaseId: firebaseConfig.firestoreDatabaseId,
     };
   }
 
@@ -997,6 +1027,220 @@ async function startServer() {
     } catch (error) {
       const { status, message } = parseFriendlyApiError(error);
       res.status(status).json({ error: message });
+    }
+  });
+
+  app.get("/api/club/summary", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const summary = await getClubSummary({
+        env: getServerTutorEnv(),
+        caller,
+      });
+      res.json(summary);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal memuat ringkasan Superlingo Club.",
+      });
+    }
+  });
+
+  app.get("/api/club/bootstrap", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const langCode =
+        typeof req.query.langCode === "string"
+          ? req.query.langCode.trim()
+          : undefined;
+      const limitRaw = Number(req.query.limit);
+      const result = await getClubBootstrap({
+        env: getServerTutorEnv(),
+        caller,
+        langCode,
+        limit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : undefined,
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal memuat ruang Superlingo Club.",
+      });
+    }
+  });
+
+  app.post("/api/club/heartbeat", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await postClubHeartbeat({
+        env: getServerTutorEnv(),
+        caller,
+        langCode: typeof body.langCode === "string" ? body.langCode : undefined,
+        channelType: body.channelType === "dm" ? "dm" : "group",
+        peerUid: typeof body.peerUid === "string" ? body.peerUid : undefined,
+        afterMs: typeof body.afterMs === "number" ? body.afterMs : undefined,
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal memperbarui status online Club.",
+      });
+    }
+  });
+
+  app.get("/api/club/messages", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const channelType = req.query.channelType === "dm" ? "dm" : "group";
+      const peerUid =
+        typeof req.query.peerUid === "string"
+          ? req.query.peerUid.trim()
+          : undefined;
+      const beforeRaw = Number(req.query.beforeMs);
+      const afterRaw = Number(req.query.afterMs);
+      const limitRaw = Number(req.query.limit);
+      const result = await getClubMessages({
+        env: getServerTutorEnv(),
+        caller,
+        channelType,
+        peerUid,
+        beforeMs: Number.isFinite(beforeRaw) && beforeRaw > 0 ? beforeRaw : undefined,
+        afterMs: Number.isFinite(afterRaw) && afterRaw > 0 ? afterRaw : undefined,
+        limit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : undefined,
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal memuat pesan Superlingo Club.",
+      });
+    }
+  });
+
+  app.post("/api/club/messages", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await postClubMessage({
+        env: getServerTutorEnv(),
+        caller,
+        channelType: body.channelType === "dm" ? "dm" : "group",
+        recipientUid:
+          typeof body.recipientUid === "string" ? body.recipientUid : undefined,
+        recipientName:
+          typeof body.recipientName === "string" ? body.recipientName : undefined,
+        langCode: typeof body.langCode === "string" ? body.langCode : undefined,
+        content: body.content,
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal mengirim pesan Superlingo Club.",
+      });
+    }
+  });
+
+  app.post("/api/club/moderate", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const rawAction = typeof body.action === "string" ? body.action.trim() : "";
+      const action =
+        rawAction === "block" || rawAction === "unblock" || rawAction === "report"
+          ? rawAction
+          : ("report" as const);
+      const result = await moderateClubPeer({
+        env: getServerTutorEnv(),
+        caller,
+        action,
+        targetUid: typeof body.targetUid === "string" ? body.targetUid : "",
+        targetName:
+          typeof body.targetName === "string" ? body.targetName : undefined,
+        messageId: typeof body.messageId === "string" ? body.messageId : undefined,
+        reason: typeof body.reason === "string" ? body.reason : undefined,
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal memproses aksi moderasi Club.",
+      });
+    }
+  });
+
+  app.post("/api/club/check-sentence", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await checkClubSentenceWithCache({
+        env: getServerTutorEnv(),
+        caller,
+        text: typeof body.text === "string" ? body.text : "",
+        langCode: typeof body.langCode === "string" ? body.langCode : undefined,
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal memeriksa kalimat Club.",
+      });
+    }
+  });
+
+  app.post("/api/club/translate", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await translateClubMessageWithCache({
+        env: getServerTutorEnv(),
+        caller,
+        text: typeof body.text === "string" ? body.text : "",
+        sourceLangCode:
+          typeof body.sourceLangCode === "string" ? body.sourceLangCode : undefined,
+        targetLangCode:
+          typeof body.targetLangCode === "string" ? body.targetLangCode : undefined,
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal menerjemahkan pesan Club.",
+      });
     }
   });
 

@@ -270,3 +270,97 @@ export interface AdminManagedUser {
   updatedAt: string | null;
 }
 
+export type ClubChannelType = "group" | "dm";
+
+export interface ClubDailyTopic {
+  dateKey: string;
+  titleId: string;
+  promptId: string;
+  sampleTarget: string;
+  sampleLangCode: string;
+}
+
+export interface ClubOnlineMember {
+  uid: string;
+  email: string;
+  displayName: string;
+  langCode: string;
+  langFlag: string;
+  langName: string;
+  isPremium: boolean;
+  lastSeenAtMs: number;
+  isSelf?: boolean;
+}
+
+export interface ClubMessage {
+  id: string;
+  channelType: ClubChannelType;
+  roomId: string; // "global" or sorted "uid1__uid2"
+  senderUid: string;
+  senderName: string;
+  senderEmail?: string;
+  senderLangCode: string;
+  isPremium: boolean;
+  content: string;
+  mentions: string[];
+  recipientUid?: string;
+  recipientName?: string;
+  createdAtMs: number;
+  createdAtIso: string;
+}
+
+export interface ClubDirectThreadSummary {
+  roomId: string;
+  peerUid: string;
+  peerName: string;
+  peerLangCode: string;
+  lastMessage: string;
+  lastMessageAtMs: number;
+  isPeerOnline: boolean;
+}
+
+export interface ClubSentenceCheckResult {
+  checkedText: string;
+  langCode: string;
+  hasIssue: boolean;
+  isNatural: boolean;
+  correctedText: string;
+  explanationId: string;
+  skippedShort?: boolean;
+  cached?: boolean;
+}
+
+export interface ClubTranslationResult {
+  sourceText: string;
+  targetLangCode: string;
+  translatedText: string;
+  detectedLangCode?: string;
+  sameLanguage?: boolean;
+  cached?: boolean;
+}
+
+export interface ClubBlockedPeer {
+  uid: string;
+  name: string;
+  blockedAtMs: number;
+}
+
+export interface ClubBootstrapResponse {
+  ok: boolean;
+  premiumRequired?: boolean;
+  blocked?: boolean;
+  selfUid?: string;
+  selfName?: string;
+  dailyTopic: ClubDailyTopic;
+  onlineMembers: ClubOnlineMember[];
+  onlineCount: number;
+  messages: ClubMessage[];
+  hasMore: boolean;
+  nextCursorMs: number | null;
+  dmThreads: ClubDirectThreadSummary[];
+  blockedUids: string[];
+  blockedPeers: ClubBlockedPeer[];
+  storageMode: "supabase" | "memory";
+}
+
+

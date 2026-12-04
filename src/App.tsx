@@ -40,6 +40,7 @@ import { SectionQuizModal } from "./components/SectionQuizModal";
 import { StreakAndLeaderboard } from "./components/StreakAndLeaderboard";
 import { StudyReminderBanner } from "./components/StudyReminderBanner";
 import { StudyScheduleModal } from "./components/StudyScheduleModal";
+import { SuperlingoClubView } from "./components/SuperlingoClubView";
 import { SuperlingoFunGame } from "./components/SuperlingoFunGame";
 import { TutorConversationView } from "./components/TutorConversationView";
 import {
@@ -69,6 +70,7 @@ import {
   verifyMayarPaymentWithServer,
   waitForPendingAuthOperation,
 } from "./services/userAccountService";
+import { fetchClubSummary } from "./services/clubService";
 import type {
   AppTab,
   DifficultyLevel,
@@ -362,6 +364,9 @@ export default function App() {
   }, [checkoutOpen, hasActivePass]);
   const [activeLessonNode, setActiveLessonNode] = useState<JourneyNode | null>(null);
   const [funGameOpen, setFunGameOpen] = useState(false);
+  const [clubViewOpen, setClubViewOpen] = useState(false);
+  const [clubOnlineCount, setClubOnlineCount] = useState<number | null>(null);
+  const [clubSummaryLoading, setClubSummaryLoading] = useState(false);
   const [activeSectionQuiz, setActiveSectionQuiz] = useState<number | null>(null);
   const [repeatNoticeSection, setRepeatNoticeSection] = useState<number | null>(null);
   const [tutorScenario, setTutorScenario] = useState<{
@@ -1433,6 +1438,48 @@ export default function App() {
     verifyPaymentForCurrentSession,
   ]);
 
+  const handleOpenUpgradePage = useCallback(() => {
+    if (typeof window !== "undefined") {
+      try {
+        window.history.pushState({}, "", "/upgrade");
+      } catch {
+        // ignore history API errors
+      }
+    }
+    setCheckoutOpen(true);
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== "dashboard" || !hasActivePass) {
+      setClubViewOpen(false);
+    }
+  }, [activeTab, hasActivePass]);
+
+  useEffect(() => {
+    if (
+      activeTab !== "dashboard" ||
+      clubViewOpen ||
+      !isVerifiedAuthenticated ||
+      !hasActivePass
+    ) {
+      return;
+    }
+    let active = true;
+    setClubSummaryLoading(true);
+    void fetchClubSummary()
+      .then((res) => {
+        if (active && res && !res.premiumRequired) {
+          setClubOnlineCount(res.onlineCount);
+        }
+      })
+      .finally(() => {
+        if (active) setClubSummaryLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, clubViewOpen, hasActivePass, isVerifiedAuthenticated]);
+
   const navItems: { id: AppTab; label: string; icon: typeof Compass }[] = [
     { id: "journey", label: "Learn", icon: Compass },
     { id: "speak", label: "AI Tutor", icon: MessageCircle },
@@ -1590,7 +1637,10 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setActiveTab("dashboard")}
+                onClick={() => {
+                  setClubViewOpen(false);
+                  setActiveTab("dashboard");
+                }}
                 aria-label={isVerifiedAuthenticated ? "Buka Dashboard Personal" : "Masuk atau Daftar Akun"}
                 className={`h-8 w-8 sm:w-auto sm:h-10 sm:px-3 rounded-xl sm:rounded-2xl border text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   activeTab === "dashboard"
@@ -1615,7 +1665,7 @@ export default function App() {
         {/* Main Responsive Layout (Mobile Full, Tablet Centered max-w-4xl, Desktop App Shell) */}
         <div
           className={`flex-1 w-full max-w-full md:max-w-4xl lg:max-w-6xl xl:max-w-7xl mx-auto ${
-            activeTab === "speak"
+            activeTab === "speak" || (activeTab === "dashboard" && clubViewOpen)
               ? "px-2 sm:px-4 md:px-6 pt-2 sm:pt-5"
               : "px-4 md:px-6 pt-3 sm:pt-6"
           } grid grid-cols-1 lg:grid-cols-12 gap-6 items-start min-w-0`}
@@ -1633,6 +1683,9 @@ export default function App() {
                     onClick={() => {
                       if (item.id === "speak") {
                         setTutorScenario(null);
+                      }
+                      if (item.id === "dashboard") {
+                        setClubViewOpen(false);
                       }
                       setActiveTab(item.id);
                     }}
@@ -1878,18 +1931,34 @@ export default function App() {
                     throw dashboardError;
                   })()
                 ) : isVerifiedAuthenticated ? (
-                  <PersonalDashboard
-                    profile={userProfile}
-                    languageProgressList={languageProgressList}
-                    activeLanguage={activeLanguage}
-                    activePass={galaxyPass}
-                    hasActivePass={hasActivePass}
-                    loading={dashboardLoading}
-                    onSelectLanguage={handleSelectLanguageFromDashboard}
-                    onStartLearning={() => setActiveTab("journey")}
-                    onOpenSubscription={() => setCheckoutOpen(true)}
-                    onSignOut={handleSignOut}
-                  />
+                  clubViewOpen && hasActivePass ? (
+                    <SuperlingoClubView
+                      activeLanguage={activeLanguage}
+                      userName={
+                        userProfile?.fullName ||
+                        authUser?.displayName ||
+                        undefined
+                      }
+                      onBack={() => setClubViewOpen(false)}
+                    />
+                  ) : (
+                    <PersonalDashboard
+                      profile={userProfile}
+                      languageProgressList={languageProgressList}
+                      activeLanguage={activeLanguage}
+                      activePass={galaxyPass}
+                      hasActivePass={hasActivePass}
+                      loading={dashboardLoading}
+                      clubOnlineCount={clubOnlineCount}
+                      clubSummaryLoading={clubSummaryLoading}
+                      onSelectLanguage={handleSelectLanguageFromDashboard}
+                      onStartLearning={() => setActiveTab("journey")}
+                      onOpenSubscription={() => setCheckoutOpen(true)}
+                      onOpenUpgradePage={handleOpenUpgradePage}
+                      onOpenClub={() => setClubViewOpen(true)}
+                      onSignOut={handleSignOut}
+                    />
+                  )
                 ) : hasActivePass && galaxyPass ? (
                   <div className="space-y-5">
                     <section className="rounded-3xl border border-emerald-200 bg-white p-6 sm:p-7 space-y-4">
@@ -1994,6 +2063,9 @@ export default function App() {
                 onClick={() => {
                   if (item.id === "speak") {
                     setTutorScenario(null);
+                  }
+                  if (item.id === "dashboard") {
+                    setClubViewOpen(false);
                   }
                   setActiveTab(item.id);
                 }}

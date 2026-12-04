@@ -20,6 +20,13 @@ import { onRequest as onTutorLessonPackRequest } from "./functions/api/tutor/les
 import { onRequest as onTtsRequest } from "./functions/api/tts";
 import { onRequest as onTtsStreamRequest } from "./functions/api/tts/stream";
 import { onRequest as onHealthRequest } from "./functions/api/health";
+import { onRequest as onClubSummaryRequest } from "./functions/api/club/summary";
+import { onRequest as onClubBootstrapRequest } from "./functions/api/club/bootstrap";
+import { onRequest as onClubHeartbeatRequest } from "./functions/api/club/heartbeat";
+import { onRequest as onClubMessagesRequest } from "./functions/api/club/messages";
+import { onRequest as onClubModerateRequest } from "./functions/api/club/moderate";
+import { onRequest as onClubCheckSentenceRequest } from "./functions/api/club/check-sentence";
+import { onRequest as onClubTranslateRequest } from "./functions/api/club/translate";
 import { onRequest as onFirebaseAuthProxyRequest } from "./functions/__/auth/[[path]]";
 import { onRequest as onFirebaseInitProxyRequest } from "./functions/__/firebase/[[path]]";
 
@@ -174,6 +181,34 @@ export default {
 
       if (pathname === "/api/tts") {
         return await onTtsRequest({ request, env });
+      }
+
+      if (pathname === "/api/club/summary") {
+        return await onClubSummaryRequest({ request, env });
+      }
+
+      if (pathname === "/api/club/bootstrap") {
+        return await onClubBootstrapRequest({ request, env });
+      }
+
+      if (pathname === "/api/club/heartbeat") {
+        return await onClubHeartbeatRequest({ request, env });
+      }
+
+      if (pathname === "/api/club/messages") {
+        return await onClubMessagesRequest({ request, env });
+      }
+
+      if (pathname === "/api/club/moderate") {
+        return await onClubModerateRequest({ request, env });
+      }
+
+      if (pathname === "/api/club/check-sentence") {
+        return await onClubCheckSentenceRequest({ request, env });
+      }
+
+      if (pathname === "/api/club/translate") {
+        return await onClubTranslateRequest({ request, env });
       }
 
       if (pathname.startsWith("/__/auth/")) {
