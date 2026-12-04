@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  ADMIN_SYNC_PING_STORAGE_KEY,
   activateUserPremiumViaAdmin,
   blockUserViaAdmin,
   changeAdminPasswordViaApi,
@@ -47,6 +48,201 @@ const DURATION_OPTIONS: { days: AdminDurationDays; label: string }[] = [
 ];
 
 type StatusFilter = "all" | "free" | "premium" | "expired" | "blocked";
+
+const ADMIN_SNAPSHOT_STORAGE_KEY = "superlingo_admin_users_snapshot_v1";
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+interface AdminMutationEntry {
+  user: AdminManagedUser;
+  pendingSync: boolean;
+  mutatedAt: number;
+}
+
+interface AdminSessionSnapshot {
+  mutations: Record<string, AdminMutationEntry>;
+  deletedEmails: Record<string, number>;
+}
+
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+function normalizeUserRecord(user: AdminManagedUser): AdminManagedUser {
+  const nowMs = Date.now();
+  const cleanEmail = normalizeEmail(user.email);
+  const isBlocked = Boolean(user.isBlocked || user.status === "Diblokir");
+  const expiresAtMs =
+    typeof user.expiresAtMs === "number" && Number.isFinite(user.expiresAtMs)
+      ? user.expiresAtMs
+      : user.expiresAt
+        ? Date.parse(user.expiresAt)
+        : null;
+  const validExpiresMs = expiresAtMs && Number.isFinite(expiresAtMs) ? expiresAtMs : null;
+
+  let nextStatus: AdminManagedUser["status"] = user.status;
+  if (isBlocked) {
+    nextStatus = "Diblokir";
+  } else if (user.isPremiumActive && validExpiresMs && validExpiresMs <= nowMs) {
+    nextStatus = "Expired";
+  } else if (user.isPremiumActive || user.status === "Premium Active") {
+    nextStatus = validExpiresMs && validExpiresMs <= nowMs ? "Expired" : "Premium Active";
+  }
+
+  const isPremiumActive = !isBlocked && nextStatus === "Premium Active";
+  const remainingDays =
+    isPremiumActive && validExpiresMs
+      ? Math.max(1, Math.ceil((validExpiresMs - nowMs) / DAY_MS))
+      : isPremiumActive
+        ? Math.max(1, user.remainingDays || 1)
+        : 0;
+
+  return {
+    ...user,
+    email: cleanEmail,
+    status: nextStatus,
+    isBlocked,
+    isPremiumActive,
+    expiresAtMs: validExpiresMs,
+    remainingDays,
+  };
+}
+
+function readAdminSessionSnapshot(): AdminSessionSnapshot {
+  if (typeof window === "undefined") return { mutations: {}, deletedEmails: {} };
+  try {
+    const raw = window.sessionStorage.getItem(ADMIN_SNAPSHOT_STORAGE_KEY);
+    if (!raw) return { mutations: {}, deletedEmails: {} };
+    const parsed = JSON.parse(raw) as Partial<AdminSessionSnapshot>;
+    const mutations: Record<string, AdminMutationEntry> = {};
+    if (parsed.mutations && typeof parsed.mutations === "object") {
+      for (const [k, v] of Object.entries(parsed.mutations)) {
+        if (v && v.user && v.user.email) {
+          const clean = normalizeEmail(k);
+          mutations[clean] = {
+            user: normalizeUserRecord(v.user),
+            pendingSync: Boolean(v.pendingSync),
+            mutatedAt: typeof v.mutatedAt === "number" ? v.mutatedAt : Date.now(),
+          };
+        }
+      }
+    }
+    const deletedEmails: Record<string, number> = {};
+    if (parsed.deletedEmails && typeof parsed.deletedEmails === "object") {
+      for (const [k, v] of Object.entries(parsed.deletedEmails)) {
+        if (typeof v === "number" && Number.isFinite(v)) {
+          deletedEmails[normalizeEmail(k)] = v;
+        }
+      }
+    }
+    return { mutations, deletedEmails };
+  } catch {
+    return { mutations: {}, deletedEmails: {} };
+  }
+}
+
+function writeAdminSessionSnapshot(snapshot: AdminSessionSnapshot): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(ADMIN_SNAPSHOT_STORAGE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearAdminSessionSnapshot(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(ADMIN_SNAPSHOT_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getRecordTimestampMs(user: AdminManagedUser): number {
+  return Math.max(Date.parse(user.updatedAt || "") || 0, Date.parse(user.createdAt || "") || 0);
+}
+
+function mergeAdminUsersWithSnapshot(params: {
+  serverUsers: AdminManagedUser[];
+  existingUsers: AdminManagedUser[];
+  storageMode: "supabase" | "memory";
+}): AdminManagedUser[] {
+  const snapshot = readAdminSessionSnapshot();
+  const byEmail = new Map<string, AdminManagedUser>();
+  const nowMs = Date.now();
+  let snapshotChanged = false;
+
+  for (const rawUser of params.serverUsers) {
+    if (!rawUser?.email) continue;
+    const user = normalizeUserRecord(rawUser);
+    const deletedAtMs = snapshot.deletedEmails[user.email];
+    const createdAtMs = Date.parse(user.createdAt || "") || 0;
+    if (deletedAtMs && (!createdAtMs || createdAtMs <= deletedAtMs)) {
+      continue;
+    }
+    if (deletedAtMs && createdAtMs > deletedAtMs) {
+      delete snapshot.deletedEmails[user.email];
+      snapshotChanged = true;
+    }
+    byEmail.set(user.email, user);
+  }
+
+  // In memory mode (e.g., Cloudflare Worker isolates without persistent DB), preserve previously known records
+  if (params.storageMode === "memory") {
+    for (const rawExisting of params.existingUsers) {
+      if (!rawExisting?.email) continue;
+      const existing = normalizeUserRecord(rawExisting);
+      if (snapshot.deletedEmails[existing.email]) {
+        const createdAtMs = Date.parse(existing.createdAt || "") || 0;
+        if (!createdAtMs || createdAtMs <= snapshot.deletedEmails[existing.email]) {
+          continue;
+        }
+      }
+      const current = byEmail.get(existing.email);
+      if (!current || getRecordTimestampMs(existing) > getRecordTimestampMs(current)) {
+        byEmail.set(existing.email, existing);
+      }
+    }
+  }
+
+  for (const [email, entry] of Object.entries(snapshot.mutations)) {
+    const serverEntry = byEmail.get(email);
+    const localUser = normalizeUserRecord(entry.user);
+    if (serverEntry) {
+      const serverTs = getRecordTimestampMs(serverEntry);
+      const localTs = Math.max(entry.mutatedAt, getRecordTimestampMs(localUser));
+      if (
+        params.storageMode === "supabase" &&
+        (!entry.pendingSync ||
+          serverTs >= entry.mutatedAt - 5000 ||
+          (serverEntry.isPremiumActive === localUser.isPremiumActive &&
+            serverEntry.isBlocked === localUser.isBlocked))
+      ) {
+        delete snapshot.mutations[email];
+        snapshotChanged = true;
+      } else if (localTs > serverTs || entry.pendingSync) {
+        byEmail.set(email, localUser);
+      }
+    } else if (
+      params.storageMode === "memory" ||
+      entry.pendingSync ||
+      nowMs - entry.mutatedAt < 20000
+    ) {
+      byEmail.set(email, localUser);
+    } else {
+      delete snapshot.mutations[email];
+      snapshotChanged = true;
+    }
+  }
+
+  if (snapshotChanged) {
+    writeAdminSessionSnapshot(snapshot);
+  }
+
+  return Array.from(byEmail.values()).sort(
+    (a, b) => getRecordTimestampMs(b) - getRecordTimestampMs(a)
+  );
+}
 
 function formatDateId(iso: string | null): string {
   if (!iso) return "—";
@@ -141,8 +337,13 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
   } | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
-  const fetchInFlightRef = useRef(false);
-  const mutationEpochRef = useRef(0);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const activeFetchIdRef = useRef(0);
+  const usersRef = useRef<AdminManagedUser[]>([]);
+
+  useEffect(() => {
+    usersRef.current = users;
+  }, [users]);
 
   const showToast = useCallback(
     (kind: "success" | "error", title: string, detail: string) => {
@@ -162,35 +363,63 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
       if (toastTimerRef.current) {
         window.clearTimeout(toastTimerRef.current);
       }
+      if (fetchAbortRef.current) {
+        fetchAbortRef.current.abort();
+      }
     };
   }, []);
 
   const loadUsers = useCallback(
-    async (options: { silent?: boolean; tokenOverride?: string } = {}) => {
+    async (options: { silent?: boolean; force?: boolean; tokenOverride?: string } = {}) => {
       const token = options.tokenOverride || adminToken;
-      if (!token || fetchInFlightRef.current) return;
+      if (!token) return;
+      if (fetchAbortRef.current && !options.force) return;
 
-      const startEpoch = mutationEpochRef.current;
-      fetchInFlightRef.current = true;
+      if (fetchAbortRef.current) {
+        fetchAbortRef.current.abort();
+      }
+
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+      const fetchId = ++activeFetchIdRef.current;
+
       if (options.silent) {
         setRefreshing(true);
       } else {
         setLoadingUsers(true);
       }
-      setUsersError(null);
 
       try {
-        const res = await fetchAdminUsers(token);
-        if (mutationEpochRef.current !== startEpoch) {
+        const res = await fetchAdminUsers(token, controller.signal);
+        if (activeFetchIdRef.current !== fetchId) {
           return;
         }
-        setUsers(res.users);
+
+        const merged = mergeAdminUsersWithSnapshot({
+          serverUsers: res.users,
+          existingUsers: usersRef.current,
+          storageMode: res.storageMode,
+        });
+
+        setUsers(merged);
+        usersRef.current = merged;
         setStorageMode(res.storageMode);
         setLastSyncedAt(res.fetchedAt);
+        const hasPendingSync = Object.values(readAdminSessionSnapshot().mutations).some(
+          (entry) => entry.pendingSync
+        );
         if (res.supabaseError) {
           setUsersError(`Catatan Supabase: ${res.supabaseError}`);
+        } else if (!hasPendingSync) {
+          setUsersError(null);
         }
       } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          return;
+        }
+        if (activeFetchIdRef.current !== fetchId) {
+          return;
+        }
         const msg = err instanceof Error ? err.message : "Gagal memuat data pengguna.";
         if (msg.toLowerCase().includes("sesi admin") || msg.toLowerCase().includes("kedaluwarsa")) {
           setAdminToken(null);
@@ -199,19 +428,21 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
           setUsersError(msg);
         }
       } finally {
-        fetchInFlightRef.current = false;
-        setLoadingUsers(false);
-        setRefreshing(false);
+        if (activeFetchIdRef.current === fetchId) {
+          fetchAbortRef.current = null;
+          setLoadingUsers(false);
+          setRefreshing(false);
+        }
       }
     },
     [adminToken]
   );
 
-  // Real-time auto-refresh on login, every 3s while visible, on tab focus, and via BroadcastChannel
+  // Real-time auto-refresh on login, every 3s while visible, on tab focus/online, BroadcastChannel, and storage ping
   useEffect(() => {
     if (!adminToken) return;
 
-    void loadUsers({ silent: false });
+    void loadUsers({ silent: false, force: true });
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === "visible") {
@@ -221,11 +452,23 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
 
     const handleFocusOrVisibility = () => {
       if (document.visibilityState === "visible") {
-        void loadUsers({ silent: true });
+        void loadUsers({ silent: true, force: true });
+      }
+    };
+
+    const handleOnline = () => {
+      void loadUsers({ silent: true, force: true });
+    };
+
+    const handleStorageEvent = (event: StorageEvent) => {
+      if (event.key === ADMIN_SYNC_PING_STORAGE_KEY) {
+        void loadUsers({ silent: true, force: true });
       }
     };
 
     window.addEventListener("focus", handleFocusOrVisibility);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("storage", handleStorageEvent);
     document.addEventListener("visibilitychange", handleFocusOrVisibility);
 
     let channel: BroadcastChannel | null = null;
@@ -233,7 +476,7 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
       try {
         channel = new BroadcastChannel("superlingo-admin-sync");
         channel.onmessage = () => {
-          void loadUsers({ silent: true });
+          void loadUsers({ silent: true, force: true });
         };
       } catch {
         channel = null;
@@ -243,6 +486,8 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
     return () => {
       window.clearInterval(intervalId);
       window.removeEventListener("focus", handleFocusOrVisibility);
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("storage", handleStorageEvent);
       document.removeEventListener("visibilitychange", handleFocusOrVisibility);
       if (channel) {
         channel.close();
@@ -273,11 +518,17 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
   };
 
   const handleLogout = () => {
+    if (fetchAbortRef.current) {
+      fetchAbortRef.current.abort();
+      fetchAbortRef.current = null;
+    }
+    clearAdminSessionSnapshot();
     setAdminToken(null);
     setAdminUsername("");
     setLoginUsername("");
     setLoginPassword("");
     setUsers([]);
+    usersRef.current = [];
     setUsersError(null);
     setToast(null);
     setChangePasswordOpen(false);
@@ -356,29 +607,38 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
     isQuick = false
   ) => {
     if (!adminToken) return;
+    const cleanEmail = normalizeEmail(email);
     if (isQuick) {
       setQuickActivating(true);
     } else {
-      setActivatingEmail(email);
+      setActivatingEmail(cleanEmail);
     }
 
-    mutationEpochRef.current += 1;
     try {
       const res = await activateUserPremiumViaAdmin(adminToken, {
-        email,
+        email: cleanEmail,
         durationDays,
         name,
       });
 
-      mutationEpochRef.current += 1;
+      const activatedUser = normalizeUserRecord(res.user);
+      const snapshot = readAdminSessionSnapshot();
+      delete snapshot.deletedEmails[cleanEmail];
+      snapshot.mutations[cleanEmail] = {
+        user: activatedUser,
+        pendingSync: Boolean(res.warning || res.storageMode === "memory"),
+        mutatedAt: Date.now(),
+      };
+      writeAdminSessionSnapshot(snapshot);
+
       setUsers((prev) => {
-        const idx = prev.findIndex((u) => u.email.toLowerCase() === res.user.email.toLowerCase());
-        if (idx >= 0) {
-          const next = [...prev];
-          next[idx] = res.user;
-          return next;
-        }
-        return [res.user, ...prev];
+        const idx = prev.findIndex((u) => normalizeEmail(u.email) === activatedUser.email);
+        const next =
+          idx >= 0
+            ? prev.map((u, i) => (i === idx ? activatedUser : u))
+            : [activatedUser, ...prev];
+        usersRef.current = next;
+        return next;
       });
       setStorageMode(res.storageMode);
       setLastSyncedAt(new Date().toISOString());
@@ -387,15 +647,40 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
         setQuickEmail("");
       }
 
+      if (
+        isQuick ||
+        statusFilter === "free" ||
+        statusFilter === "expired" ||
+        statusFilter === "blocked"
+      ) {
+        setStatusFilter("premium");
+      }
+
+      const trimmedQuery = searchQuery.trim().toLowerCase();
+      if (
+        trimmedQuery &&
+        !activatedUser.email.includes(trimmedQuery) &&
+        !activatedUser.name.trim().toLowerCase().includes(trimmedQuery)
+      ) {
+        setSearchQuery("");
+      }
+
+      if (res.warning) {
+        setUsersError(res.warning);
+      } else {
+        setUsersError(null);
+      }
+
       showToast(
         res.warning ? "error" : "success",
         res.extendedFromExisting ? "Masa Aktif Premium Diperpanjang" : "Premium Active Berhasil",
         res.warning ? `${res.message} (${res.warning})` : res.message
       );
-      if (!res.warning) {
+
+      if (!res.warning && res.storageMode === "supabase") {
         window.setTimeout(() => {
-          void loadUsers({ silent: true });
-        }, 400);
+          void loadUsers({ silent: true, force: true });
+        }, 500);
       }
     } catch (err) {
       showToast(
@@ -411,52 +696,67 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
 
   const handleQuickActivateSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const clean = quickEmail.trim().toLowerCase();
+    const clean = normalizeEmail(quickEmail);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
       showToast("error", "Email Tidak Valid", "Masukkan alamat email pengguna yang benar.");
       return;
     }
-    const matched = users.find((u) => u.email.toLowerCase() === clean);
+    const matched = users.find((u) => normalizeEmail(u.email) === clean);
     await handleActivateUser(clean, quickDuration, matched?.name, true);
   };
 
   const handleConfirmBlockUser = async () => {
     if (!adminToken || !blockTargetUser) return;
     const target = blockTargetUser;
-    setBlockingEmail(target.email);
-    mutationEpochRef.current += 1;
+    const cleanEmail = normalizeEmail(target.email);
+    setBlockingEmail(cleanEmail);
 
     try {
-      const res = await blockUserViaAdmin(adminToken, target.email);
-      mutationEpochRef.current += 1;
-      const updatedBlockedUser: AdminManagedUser = res.user || {
-        ...target,
-        status: "Diblokir",
-        isBlocked: true,
-        isPremiumActive: false,
-        remainingDays: 0,
-        planLabel: "Diblokir",
-      };
-      setUsers((prev) => {
-        const exists = prev.some((u) => u.email.toLowerCase() === target.email.toLowerCase());
-        if (exists) {
-          return prev.map((u) =>
-            u.email.toLowerCase() === target.email.toLowerCase() ? updatedBlockedUser : u
-          );
+      const res = await blockUserViaAdmin(adminToken, cleanEmail);
+      const updatedBlockedUser = normalizeUserRecord(
+        res.user || {
+          ...target,
+          email: cleanEmail,
+          status: "Diblokir",
+          isBlocked: true,
+          isPremiumActive: false,
+          remainingDays: 0,
+          planLabel: "Diblokir",
+          updatedAt: new Date().toISOString(),
         }
-        return [updatedBlockedUser, ...prev];
+      );
+
+      const snapshot = readAdminSessionSnapshot();
+      delete snapshot.deletedEmails[cleanEmail];
+      snapshot.mutations[cleanEmail] = {
+        user: updatedBlockedUser,
+        pendingSync: Boolean(res.warning || res.storageMode === "memory"),
+        mutatedAt: Date.now(),
+      };
+      writeAdminSessionSnapshot(snapshot);
+
+      setUsers((prev) => {
+        const exists = prev.some((u) => normalizeEmail(u.email) === cleanEmail);
+        const next = exists
+          ? prev.map((u) => (normalizeEmail(u.email) === cleanEmail ? updatedBlockedUser : u))
+          : [updatedBlockedUser, ...prev];
+        usersRef.current = next;
+        return next;
       });
       setLastSyncedAt(new Date().toISOString());
       setBlockTargetUser(null);
+      if (res.warning) {
+        setUsersError(res.warning);
+      }
       showToast(
         res.warning ? "error" : "success",
         "Pengguna Diblokir",
         res.warning ? `${res.message} (${res.warning})` : res.message
       );
-      if (!res.warning) {
+      if (!res.warning && res.storageMode === "supabase") {
         window.setTimeout(() => {
-          void loadUsers({ silent: true });
-        }, 400);
+          void loadUsers({ silent: true, force: true });
+        }, 500);
       }
     } catch (err) {
       showToast(
@@ -471,32 +771,50 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
 
   const handleUnblockUser = async (target: AdminManagedUser) => {
     if (!adminToken) return;
-    setUnblockingEmail(target.email);
-    mutationEpochRef.current += 1;
+    const cleanEmail = normalizeEmail(target.email);
+    setUnblockingEmail(cleanEmail);
 
     try {
-      const res = await unblockUserViaAdmin(adminToken, target.email);
-      mutationEpochRef.current += 1;
-      const restoredUser: AdminManagedUser = res.user || {
-        ...target,
-        isBlocked: false,
-        status: target.isPremiumActive ? "Premium Active" : "Free / Trial",
-      };
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.email.toLowerCase() === target.email.toLowerCase() ? restoredUser : u
-        )
+      const res = await unblockUserViaAdmin(adminToken, cleanEmail);
+      const restoredUser = normalizeUserRecord(
+        res.user || {
+          ...target,
+          email: cleanEmail,
+          isBlocked: false,
+          status: target.isPremiumActive ? "Premium Active" : "Free / Trial",
+          updatedAt: new Date().toISOString(),
+        }
       );
+
+      const snapshot = readAdminSessionSnapshot();
+      delete snapshot.deletedEmails[cleanEmail];
+      snapshot.mutations[cleanEmail] = {
+        user: restoredUser,
+        pendingSync: Boolean(res.warning || res.storageMode === "memory"),
+        mutatedAt: Date.now(),
+      };
+      writeAdminSessionSnapshot(snapshot);
+
+      setUsers((prev) => {
+        const next = prev.map((u) =>
+          normalizeEmail(u.email) === cleanEmail ? restoredUser : u
+        );
+        usersRef.current = next;
+        return next;
+      });
       setLastSyncedAt(new Date().toISOString());
+      if (res.warning) {
+        setUsersError(res.warning);
+      }
       showToast(
         res.warning ? "error" : "success",
         "Blokir Pengguna Dibuka",
         res.warning ? `${res.message} (${res.warning})` : res.message
       );
-      if (!res.warning) {
+      if (!res.warning && res.storageMode === "supabase") {
         window.setTimeout(() => {
-          void loadUsers({ silent: true });
-        }, 400);
+          void loadUsers({ silent: true, force: true });
+        }, 500);
       }
     } catch (err) {
       showToast(
@@ -512,26 +830,36 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
   const handleConfirmDeleteUser = async () => {
     if (!adminToken || !deleteTargetUser) return;
     const target = deleteTargetUser;
-    setDeletingEmail(target.email);
-    mutationEpochRef.current += 1;
+    const cleanEmail = normalizeEmail(target.email);
+    setDeletingEmail(cleanEmail);
 
     try {
-      const res = await deleteUserViaAdmin(adminToken, target.email);
-      mutationEpochRef.current += 1;
-      setUsers((prev) =>
-        prev.filter((u) => u.email.toLowerCase() !== target.email.toLowerCase())
-      );
+      const res = await deleteUserViaAdmin(adminToken, cleanEmail);
+
+      const snapshot = readAdminSessionSnapshot();
+      delete snapshot.mutations[cleanEmail];
+      snapshot.deletedEmails[cleanEmail] = Date.now();
+      writeAdminSessionSnapshot(snapshot);
+
+      setUsers((prev) => {
+        const next = prev.filter((u) => normalizeEmail(u.email) !== cleanEmail);
+        usersRef.current = next;
+        return next;
+      });
       setLastSyncedAt(new Date().toISOString());
       setDeleteTargetUser(null);
+      if (res.warning) {
+        setUsersError(res.warning);
+      }
       showToast(
         res.warning ? "error" : "success",
         "Akun Pengguna Dihapus",
         res.warning ? `${res.message} (${res.warning})` : res.message
       );
-      if (!res.warning) {
+      if (!res.warning && res.storageMode === "supabase") {
         window.setTimeout(() => {
-          void loadUsers({ silent: true });
-        }, 400);
+          void loadUsers({ silent: true, force: true });
+        }, 500);
       }
     } catch (err) {
       showToast(
@@ -566,8 +894,8 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
       if (statusFilter === "blocked" && !blocked) return false;
       if (q) {
         return (
-          user.email.toLowerCase().includes(q) ||
-          user.name.toLowerCase().includes(q)
+          normalizeEmail(user.email).includes(q) ||
+          user.name.trim().toLowerCase().includes(q)
         );
       }
       return true;
@@ -729,8 +1057,8 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
 
             <button
               type="button"
-              onClick={() => void loadUsers({ silent: true })}
-              disabled={refreshing || loadingUsers}
+              onClick={() => void loadUsers({ silent: true, force: true })}
+              disabled={loadingUsers}
               className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
             >
               <RefreshCw

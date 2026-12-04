@@ -285,7 +285,7 @@ export async function registerWithEmailPassword(params: {
 }): Promise<{ user: User; reRegistered: boolean }> {
   return trackAuthOperation(async () => {
     const cleanName = params.fullName.trim();
-    const cleanEmail = params.email.trim();
+    const cleanEmail = params.email.trim().toLowerCase();
 
     try {
       const credential = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
@@ -376,7 +376,7 @@ export async function loginWithEmailPassword(params: {
   return trackAuthOperation(async () => {
     const credential = await signInWithEmailAndPassword(
       auth,
-      params.email.trim(),
+      params.email.trim().toLowerCase(),
       params.password
     );
     const syncRes = await syncRegisteredUserToBackend(
@@ -592,7 +592,7 @@ export async function ensureUserProfileDocument(params: {
   const payload: Record<string, unknown> = {
     uid: user.uid,
     fullName: safeFullName,
-    email: user.email,
+    email: user.email.trim().toLowerCase(),
     subscriptionTier: tier,
     subscriptionPlanLabel: hasPaidPass
       ? (galaxyPass?.planLabel || "Superlingo Pass").slice(0, 80)
@@ -1092,14 +1092,30 @@ export async function updateFullNameInFirestore(uid: string, fullName: string): 
   }
 }
 
+export const ADMIN_SYNC_PING_STORAGE_KEY = "superlingo_admin_sync_ping";
+
 export function notifyAdminSyncChannel(type: "user-synced" | "admin-updated", email?: string) {
-  if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") return;
+  if (typeof window === "undefined") return;
+  const cleanEmail = email?.trim().toLowerCase();
+  const timestamp = Date.now();
+
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      const channel = new BroadcastChannel("superlingo-admin-sync");
+      channel.postMessage({ type, email: cleanEmail, at: timestamp });
+      channel.close();
+    } catch {
+      // ignore BroadcastChannel unsupported errors
+    }
+  }
+
   try {
-    const channel = new BroadcastChannel("superlingo-admin-sync");
-    channel.postMessage({ type, email: email?.trim().toLowerCase(), at: Date.now() });
-    channel.close();
+    window.localStorage.setItem(
+      ADMIN_SYNC_PING_STORAGE_KEY,
+      JSON.stringify({ type, at: timestamp, nonce: Math.random().toString(36).slice(2, 8) })
+    );
   } catch {
-    // ignore BroadcastChannel unsupported errors
+    // ignore storage quota/privacy mode errors
   }
 }
 
@@ -1116,7 +1132,7 @@ export async function syncRegisteredUserToBackend(
   action?: string;
   user?: AdminManagedUser;
 }> {
-  if (!user.email) return { ok: false };
+  if (!user.email) return { ok: false, error: "Email pengguna tidak tersedia." };
   try {
     const idToken = await user.getIdToken();
     const res = await fetch(buildApiUrl("/api/users/register-sync"), {
@@ -1133,7 +1149,9 @@ export async function syncRegisteredUserToBackend(
       }),
     });
     const raw = await res.text();
-    if (!raw.trim()) return { ok: false };
+    if (!raw.trim()) {
+      return { ok: false, error: `Respons kosong dari server (HTTP ${res.status}).` };
+    }
     const data = JSON.parse(raw) as {
       ok?: boolean;
       blocked?: boolean;
@@ -1152,6 +1170,14 @@ export async function syncRegisteredUserToBackend(
         error: data.error,
       };
     }
+    if (!res.ok) {
+      return {
+        ok: false,
+        blocked: false,
+        deleted: false,
+        error: data.error || `Gagal menyinkronkan akun (HTTP ${res.status}).`,
+      };
+    }
     if (data.ok) {
       notifyAdminSyncChannel("user-synced", user.email);
     }
@@ -1162,9 +1188,13 @@ export async function syncRegisteredUserToBackend(
       canReRegister: Boolean(data.canReRegister),
       action: data.action,
       user: data.user,
+      error: data.error,
     };
-  } catch {
-    return { ok: false };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Gagal menyinkronkan data pengguna.",
+    };
   }
 }
 
@@ -1201,7 +1231,10 @@ export async function loginAdminSession(
   return parseSafeAdminJson<{ token: string; username: string; expiresAt: number }>(res);
 }
 
-export async function fetchAdminUsers(token: string): Promise<{
+export async function fetchAdminUsers(
+  token: string,
+  signal?: AbortSignal
+): Promise<{
   users: AdminManagedUser[];
   storageMode: "supabase" | "memory";
   supabaseError?: string;
@@ -1210,6 +1243,7 @@ export async function fetchAdminUsers(token: string): Promise<{
   const res = await fetch(buildApiUrl(`/api/admin/users?_t=${Date.now()}`), {
     method: "GET",
     cache: "no-store",
+    signal,
     headers: {
       Accept: "application/json",
       "Cache-Control": "no-cache",
@@ -1239,6 +1273,7 @@ export async function activateUserPremiumViaAdmin(
   warning?: string;
   message: string;
 }> {
+  const cleanEmail = params.email.trim().toLowerCase();
   const res = await fetch(buildApiUrl("/api/admin/activate"), {
     method: "POST",
     headers: {
@@ -1247,12 +1282,12 @@ export async function activateUserPremiumViaAdmin(
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({
-      email: params.email.trim().toLowerCase(),
+      email: cleanEmail,
       durationDays: params.durationDays,
       name: params.name?.trim() || undefined,
     }),
   });
-  return parseSafeAdminJson<{
+  const data = await parseSafeAdminJson<{
     user: AdminManagedUser;
     extendedFromExisting: boolean;
     previousExpiresAt: string | null;
@@ -1260,6 +1295,8 @@ export async function activateUserPremiumViaAdmin(
     warning?: string;
     message: string;
   }>(res);
+  notifyAdminSyncChannel("admin-updated", cleanEmail);
+  return data;
 }
 
 export async function blockUserViaAdmin(
@@ -1272,6 +1309,7 @@ export async function blockUserViaAdmin(
   warning?: string;
   message: string;
 }> {
+  const cleanEmail = email.trim().toLowerCase();
   const res = await fetch(buildApiUrl("/api/admin/block-user"), {
     method: "POST",
     headers: {
@@ -1280,16 +1318,18 @@ export async function blockUserViaAdmin(
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({
-      email: email.trim().toLowerCase(),
+      email: cleanEmail,
     }),
   });
-  return parseSafeAdminJson<{
+  const data = await parseSafeAdminJson<{
     email: string;
     user?: AdminManagedUser;
     storageMode: "supabase" | "memory";
     warning?: string;
     message: string;
   }>(res);
+  notifyAdminSyncChannel("admin-updated", cleanEmail);
+  return data;
 }
 
 export const blockOrDeleteUserViaAdmin = blockUserViaAdmin;
@@ -1304,6 +1344,7 @@ export async function unblockUserViaAdmin(
   warning?: string;
   message: string;
 }> {
+  const cleanEmail = email.trim().toLowerCase();
   const res = await fetch(buildApiUrl("/api/admin/unblock-user"), {
     method: "POST",
     headers: {
@@ -1312,16 +1353,18 @@ export async function unblockUserViaAdmin(
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({
-      email: email.trim().toLowerCase(),
+      email: cleanEmail,
     }),
   });
-  return parseSafeAdminJson<{
+  const data = await parseSafeAdminJson<{
     email: string;
     user?: AdminManagedUser;
     storageMode: "supabase" | "memory";
     warning?: string;
     message: string;
   }>(res);
+  notifyAdminSyncChannel("admin-updated", cleanEmail);
+  return data;
 }
 
 export async function deleteUserViaAdmin(
@@ -1334,6 +1377,7 @@ export async function deleteUserViaAdmin(
   warning?: string;
   message: string;
 }> {
+  const cleanEmail = email.trim().toLowerCase();
   const res = await fetch(buildApiUrl("/api/admin/delete-user"), {
     method: "POST",
     headers: {
@@ -1342,16 +1386,18 @@ export async function deleteUserViaAdmin(
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({
-      email: email.trim().toLowerCase(),
+      email: cleanEmail,
     }),
   });
-  return parseSafeAdminJson<{
+  const data = await parseSafeAdminJson<{
     email: string;
     authDeletedCount?: number;
     storageMode: "supabase" | "memory";
     warning?: string;
     message: string;
   }>(res);
+  notifyAdminSyncChannel("admin-updated", cleanEmail);
+  return data;
 }
 
 export async function changeAdminPasswordViaApi(

@@ -52,6 +52,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const fallbackAdminUsersMap = new Map<string, AdminManagedUser>();
 const fallbackAdminPasswordHashes = new Map<string, string>();
 const fallbackBlockedEmails = new Set<string>();
+const supabasePersistedEmails = new Set<string>();
 
 function isReservedInternalEmail(email: string): boolean {
   const clean = email.trim().toLowerCase();
@@ -193,12 +194,22 @@ function normalizeSupabaseRow(
   emailCol: string,
   nowMs = Date.now()
 ): AdminManagedUser | null {
-  const rawEmail =
-    typeof row[emailCol] === "string"
-      ? (row[emailCol] as string)
-      : typeof row.email === "string"
-        ? row.email
-        : "";
+  const emailCandidates = [
+    row[emailCol],
+    row.email,
+    row.user_email,
+    row.email_address,
+    row.customer_email,
+    row.userEmail,
+    row.emailAddress,
+  ];
+  let rawEmail = "";
+  for (const candidate of emailCandidates) {
+    if (typeof candidate === "string" && candidate.trim()) {
+      rawEmail = candidate;
+      break;
+    }
+  }
   const email = rawEmail.trim().toLowerCase();
   if (!email || isReservedInternalEmail(email)) return null;
 
@@ -214,6 +225,8 @@ function normalizeSupabaseRow(
     row.payment_status,
     row.paymentStatus,
     row.plan,
+    row.package,
+    row.paket,
   ]
     .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
     .map((v) => v.trim());
@@ -247,10 +260,11 @@ function normalizeSupabaseRow(
   const rawExpiry =
     row.premium_until ??
     row.expires_at ??
+    row.expired_at ??
     row.subscriptionExpiresAt ??
     row.subscription_expires_at;
   const expiresAtMs = parseTimestampMs(rawExpiry);
-  const activatedAtMs = parseTimestampMs(row.activated_at);
+  const activatedAtMs = parseTimestampMs(row.activated_at ?? row.premium_started_at);
   const createdAtMs = parseTimestampMs(row.created_at ?? row.inserted_at);
   const updatedAtMs = parseTimestampMs(row.updated_at);
 
@@ -303,7 +317,19 @@ function normalizeSupabaseRow(
       ? row.name.trim()
       : typeof row.full_name === "string" && row.full_name.trim()
         ? row.full_name.trim()
-        : email.split("@")[0] || "Pengguna Superlingo";
+        : typeof row.fullName === "string" && row.fullName.trim()
+          ? row.fullName.trim()
+          : typeof row.display_name === "string" && row.display_name.trim()
+            ? row.display_name.trim()
+            : typeof row.nama === "string" && row.nama.trim()
+              ? row.nama.trim()
+              : typeof row.customer_name === "string" && row.customer_name.trim()
+                ? row.customer_name.trim()
+                : typeof row.username === "string" && row.username.trim()
+                  ? row.username.trim()
+                  : typeof row.user_name === "string" && row.user_name.trim()
+                    ? row.user_name.trim()
+                    : email.split("@")[0] || "Pengguna Superlingo";
 
   const planLabel = isBlocked
     ? "Diblokir"
@@ -798,18 +824,141 @@ function stripMissingColumnFromBody(
   body: Record<string, unknown>,
   errorText: string
 ): Record<string, unknown> | null {
+  const normalizedError = errorText.replace(/\\"/g, '"');
   const next = { ...body };
   let removed = false;
   for (const key of Object.keys(next)) {
-    const singleQuoteMatch = errorText.includes(`'${key}'`);
-    const doubleQuoteMatch = errorText.includes(`"${key}"`);
-    const plainMatch = new RegExp(`\\b${key}\\b`, "i").test(errorText);
-    if (singleQuoteMatch || doubleQuoteMatch || plainMatch) {
+    const singleQuoteMatch = normalizedError.includes(`'${key}'`);
+    const doubleQuoteMatch = normalizedError.includes(`"${key}"`);
+    const dotMatch = normalizedError.includes(`.${key}`);
+    const plainMatch = new RegExp(`\\b${key}\\b`, "i").test(normalizedError);
+    if (singleQuoteMatch || doubleQuoteMatch || dotMatch || plainMatch) {
       delete next[key];
       removed = true;
     }
   }
   return removed ? next : null;
+}
+
+function applyNotNullFallbackToBody(
+  body: Record<string, unknown>,
+  errorText: string
+): Record<string, unknown> | null {
+  const normalizedError = errorText.replace(/\\"/g, '"');
+  const lower = normalizedError.toLowerCase();
+  if (!lower.includes("23502") && !lower.includes("null value in column") && !lower.includes("not-null")) {
+    return null;
+  }
+  const next = { ...body };
+  let updated = false;
+  if (
+    (lower.includes('"id"') ||
+      lower.includes("'id'") ||
+      /\bcolumn\s+"?id"?\b/i.test(normalizedError)) &&
+    !next.id
+  ) {
+    next.id = crypto.randomUUID();
+    updated = true;
+  }
+  if (
+    (lower.includes('"full_name"') ||
+      lower.includes("'full_name'") ||
+      /\bcolumn\s+"?full_name"?\b/i.test(normalizedError)) &&
+    !next.full_name
+  ) {
+    next.full_name = typeof next.name === "string" && next.name ? next.name : "Pengguna Superlingo";
+    updated = true;
+  }
+  if (
+    (lower.includes('"name"') ||
+      lower.includes("'name'") ||
+      /\bcolumn\s+"?name"?\b/i.test(normalizedError)) &&
+    !next.name
+  ) {
+    next.name = typeof next.full_name === "string" && next.full_name ? next.full_name : "Pengguna Superlingo";
+    updated = true;
+  }
+  if (
+    (lower.includes('"role"') ||
+      lower.includes("'role'") ||
+      /\bcolumn\s+"?role"?\b/i.test(normalizedError)) &&
+    !next.role
+  ) {
+    next.role = "user";
+    updated = true;
+  }
+  if (
+    (lower.includes('"updated_at"') ||
+      lower.includes("'updated_at'") ||
+      /\bcolumn\s+"?updated_at"?\b/i.test(normalizedError)) &&
+    !next.updated_at
+  ) {
+    next.updated_at = new Date().toISOString();
+    updated = true;
+  }
+  if (
+    (lower.includes('"created_at"') ||
+      lower.includes("'created_at'") ||
+      /\bcolumn\s+"?created_at"?\b/i.test(normalizedError)) &&
+    !next.created_at
+  ) {
+    next.created_at = new Date().toISOString();
+    updated = true;
+  }
+  return updated ? next : null;
+}
+
+async function ensureSupabaseAuthUserId(params: {
+  baseUrl: string;
+  serviceKey: string;
+  email: string;
+  name?: string;
+}): Promise<string | null> {
+  const cleanEmail = params.email.trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return null;
+
+  const authHeaders: Record<string, string> = {
+    apikey: params.serviceKey,
+    Authorization: `Bearer ${params.serviceKey}`,
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  };
+
+  try {
+    const listUrl = `${params.baseUrl}/auth/v1/admin/users?filter=${encodeURIComponent(
+      cleanEmail
+    )}&page=1&per_page=20`;
+    const listRes = await fetchWithTimeout(listUrl, { method: "GET", headers: authHeaders });
+    if (listRes.ok) {
+      const data = (await listRes.json().catch(() => null)) as {
+        users?: Array<{ id?: string; email?: string }>;
+      } | null;
+      const match = (data?.users || []).find(
+        (u) => typeof u.email === "string" && u.email.trim().toLowerCase() === cleanEmail && u.id
+      );
+      if (match?.id) return match.id;
+    }
+
+    const createRes = await fetchWithTimeout(`${params.baseUrl}/auth/v1/admin/users`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        email: cleanEmail,
+        email_confirm: true,
+        user_metadata: params.name ? { full_name: params.name, name: params.name } : undefined,
+      }),
+    });
+    if (createRes.ok) {
+      const created = (await createRes.json().catch(() => null)) as {
+        id?: string;
+        user?: { id?: string };
+      } | null;
+      return created?.id || created?.user?.id || null;
+    }
+  } catch {
+    // ignore Auth lookup/create error
+  }
+  return null;
 }
 
 async function resilientSupabaseWrite(params: {
@@ -818,9 +967,16 @@ async function resilientSupabaseWrite(params: {
   headers: Record<string, string>;
   body: Record<string, unknown>;
   requiredKeys?: string[];
+  fkContext?: {
+    baseUrl: string;
+    serviceKey: string;
+    email: string;
+    name?: string;
+  };
 }): Promise<Response> {
   let payload = { ...params.body };
-  const maxAttempts = Math.min(8, Object.keys(payload).length + 1);
+  const maxAttempts = Object.keys(payload).length + 8;
+  let resolvedFkAuthId = false;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const res = await fetchWithTimeout(params.url, {
@@ -833,12 +989,42 @@ async function resilientSupabaseWrite(params: {
       return res;
     }
 
-    if (res.status !== 400 && res.status !== 404) {
+    if (res.status !== 400 && res.status !== 404 && res.status !== 409 && res.status !== 422) {
       return res;
     }
 
     const errText = await res.clone().text().catch(() => "");
-    if (!errText.includes("PGRST204") && !errText.toLowerCase().includes("column")) {
+    const lowerErr = errText.toLowerCase();
+
+    if (
+      !resolvedFkAuthId &&
+      params.fkContext &&
+      (errText.includes("23503") || lowerErr.includes("foreign key constraint"))
+    ) {
+      resolvedFkAuthId = true;
+      const authUid = await ensureSupabaseAuthUserId(params.fkContext);
+      if (authUid) {
+        payload = { ...payload, id: authUid };
+        continue;
+      }
+    }
+
+    if (res.status === 409) {
+      return res;
+    }
+
+    const notNullFixed = applyNotNullFallbackToBody(payload, errText);
+    if (notNullFixed) {
+      payload = notNullFixed;
+      continue;
+    }
+
+    if (
+      !errText.includes("PGRST204") &&
+      !errText.includes("42703") &&
+      !lowerErr.includes("column") &&
+      !lowerErr.includes("schema cache")
+    ) {
       return res;
     }
 
@@ -868,10 +1054,25 @@ async function resilientSupabaseWrite(params: {
   });
 }
 
+function inspectSupabaseKeyRole(key: string): "service_role" | "anon" | "unknown" {
+  const parts = key.split(".");
+  if (parts.length !== 3 || !parts[1]) return "unknown";
+  try {
+    const payloadBytes = base64UrlDecode(parts[1]);
+    const payload = JSON.parse(new TextDecoder().decode(payloadBytes)) as { role?: unknown };
+    if (payload.role === "service_role") return "service_role";
+    if (payload.role === "anon") return "anon";
+  } catch {
+    return "unknown";
+  }
+  return "unknown";
+}
+
 function getSupabaseConfig(env: AdminEnv): {
   configured: boolean;
   baseUrl: string;
   serviceKey: string;
+  keyRole: "service_role" | "anon" | "unknown";
   tableName: string;
   emailCol: string;
 } {
@@ -883,6 +1084,7 @@ function getSupabaseConfig(env: AdminEnv): {
     configured: Boolean(safeUrl && serviceKey),
     baseUrl: safeUrl ? safeUrl.replace(/\/+$/, "") : "",
     serviceKey,
+    keyRole: serviceKey ? inspectSupabaseKeyRole(serviceKey) : "unknown",
     tableName,
     emailCol,
   };
@@ -1030,6 +1232,18 @@ async function writeSupabasePremiumWithFallback(params: {
     },
     {
       status: activeStatusEnv || "active",
+      subscription_status: "active",
+      is_premium: true,
+      is_blocked: false,
+      plan_id: planId,
+      plan_name: planLabel,
+      activated_at: activatedAtIso,
+      expires_at: expiresAtIso,
+      premium_until: expiresAtIso,
+      updated_at: nowIso,
+    },
+    {
+      status: activeStatusEnv || "active",
       subscription_status: "premium",
       is_premium: true,
       is_blocked: false,
@@ -1060,6 +1274,10 @@ async function writeSupabasePremiumWithFallback(params: {
       expires_at: expiresAtIso,
       updated_at: nowIso,
     },
+    {
+      status: "active",
+      expires_at: expiresAtIso,
+    },
   ];
 
   const patchUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
@@ -1082,6 +1300,7 @@ async function writeSupabasePremiumWithFallback(params: {
       if (Array.isArray(updatedRows) && updatedRows.length > 0) {
         const normalized = normalizeSupabaseRow(updatedRows[0], sb.emailCol, nowMs);
         if (normalized && normalized.isPremiumActive) {
+          supabasePersistedEmails.add(cleanEmail);
           return { ok: true, user: normalized };
         }
         lastError = "Kolom status/premium belum ter-update pada baris Supabase.";
@@ -1101,6 +1320,7 @@ async function writeSupabasePremiumWithFallback(params: {
       const insertPayload: Record<string, unknown> = {
         [sb.emailCol]: cleanEmail,
         name: resolvedName,
+        full_name: resolvedName,
         created_at: nowIso,
         ...variant,
       };
@@ -1114,17 +1334,34 @@ async function writeSupabasePremiumWithFallback(params: {
         },
         body: insertPayload,
         requiredKeys: [sb.emailCol],
+        fkContext: {
+          baseUrl: sb.baseUrl,
+          serviceKey: sb.serviceKey,
+          email: cleanEmail,
+          name: resolvedName,
+        },
       });
 
-      if (!upsertRes.ok && upsertRes.status === 400) {
+      if (!upsertRes.ok && (upsertRes.status === 400 || upsertRes.status === 409)) {
         const errText = await upsertRes.clone().text().catch(() => "");
-        if (errText.includes("42P10") || errText.toLowerCase().includes("no unique")) {
+        const lowerErr = errText.toLowerCase();
+        if (
+          errText.includes("42P10") ||
+          lowerErr.includes("no unique") ||
+          lowerErr.includes("on conflict")
+        ) {
           upsertRes = await resilientSupabaseWrite({
             url: `${sb.baseUrl}/rest/v1/${sb.tableName}`,
             method: "POST",
             headers,
             body: insertPayload,
             requiredKeys: [sb.emailCol],
+            fkContext: {
+              baseUrl: sb.baseUrl,
+              serviceKey: sb.serviceKey,
+              email: cleanEmail,
+              name: resolvedName,
+            },
           });
         }
       }
@@ -1136,6 +1373,7 @@ async function writeSupabasePremiumWithFallback(params: {
             ? normalizeSupabaseRow(insertedRows[0], sb.emailCol, nowMs)
             : null;
         if (!normalized || normalized.isPremiumActive) {
+          supabasePersistedEmails.add(cleanEmail);
           return { ok: true, user: normalized || undefined };
         }
       } else {
@@ -1145,7 +1383,14 @@ async function writeSupabasePremiumWithFallback(params: {
     }
   }
 
-  return { ok: false, error: lastError || "Gagal menulis status Premium ke Supabase." };
+  const anonHint =
+    sb.keyRole === "anon"
+      ? " (Catatan: kunci aktif ber-role 'anon', gunakan SUPABASE_SERVICE_ROLE_KEY agar tidak terblokir RLS)"
+      : "";
+  return {
+    ok: false,
+    error: `${lastError || "Gagal menulis status Premium ke Supabase."}${anonHint}`,
+  };
 }
 
 export type UserSyncIntent = "login" | "register" | "session" | "check";
@@ -1852,6 +2097,7 @@ export async function deleteUserByAdmin(params: {
   // Clear all in-memory user/block/payment caches and record reset cutoff timestamp
   fallbackBlockedEmails.delete(cleanEmail);
   fallbackAdminUsersMap.delete(cleanEmail);
+  supabasePersistedEmails.delete(cleanEmail);
   clearVerifiedPaymentForEmail(cleanEmail);
   setAccountResetCutoffMs(cleanEmail, resetAtMs);
 
@@ -2187,6 +2433,7 @@ export async function syncRegisteredUserAccount(params: {
         {
           [sb.emailCol]: cleanEmail,
           name: cleanName,
+          full_name: cleanName,
           status: "Free / Trial",
           subscription_status: "free_trial",
           account_status: "free_trial",
@@ -2205,6 +2452,7 @@ export async function syncRegisteredUserAccount(params: {
         {
           [sb.emailCol]: cleanEmail,
           name: cleanName,
+          full_name: cleanName,
           status: "free_trial",
           subscription_status: "free",
           is_premium: false,
@@ -2227,6 +2475,9 @@ export async function syncRegisteredUserAccount(params: {
           [sb.emailCol]: cleanEmail,
           name: cleanName,
         },
+        {
+          [sb.emailCol]: cleanEmail,
+        },
       ];
 
       for (const variant of reInsertVariants) {
@@ -2240,9 +2491,14 @@ export async function syncRegisteredUserAccount(params: {
           body: variant,
           requiredKeys: [sb.emailCol],
         });
-        if (!upsertRes.ok && upsertRes.status === 400) {
+        if (!upsertRes.ok && (upsertRes.status === 400 || upsertRes.status === 409)) {
           const errText = await upsertRes.clone().text().catch(() => "");
-          if (errText.includes("42P10") || errText.toLowerCase().includes("no unique")) {
+          const lowerErr = errText.toLowerCase();
+          if (
+            errText.includes("42P10") ||
+            lowerErr.includes("no unique") ||
+            lowerErr.includes("on conflict")
+          ) {
             upsertRes = await resilientSupabaseWrite({
               url: `${sb.baseUrl}/rest/v1/${sb.tableName}`,
               method: "POST",
@@ -2272,6 +2528,7 @@ export async function syncRegisteredUserAccount(params: {
             createdAt: normalized.createdAt || effectiveStampIso,
           };
           fallbackAdminUsersMap.set(cleanEmail, sanitizedUser);
+          supabasePersistedEmails.add(cleanEmail);
           return {
             ok: true,
             blocked: false,
@@ -2418,9 +2675,20 @@ export async function syncRegisteredUserAccount(params: {
 
   try {
     if (existingSupabaseNormalized) {
+      supabasePersistedEmails.add(cleanEmail);
       let normalized = existingSupabaseNormalized;
 
-      if (!normalized.isPremiumActive && defaultMemoryUser.isPremiumActive) {
+      const memUpdatedMs = Date.parse(defaultMemoryUser.updatedAt || "") || 0;
+      const dbUpdatedMs = Date.parse(normalized.updatedAt || "") || 0;
+      const shouldPromoteMemoryPremium =
+        defaultMemoryUser.isPremiumActive &&
+        (!normalized.isPremiumActive ||
+          (Boolean(defaultMemoryUser.expiresAtMs) &&
+            (!normalized.expiresAtMs ||
+              defaultMemoryUser.expiresAtMs! > normalized.expiresAtMs) &&
+            memUpdatedMs > dbUpdatedMs));
+
+      if (shouldPromoteMemoryPremium) {
         const promotedExpiresIso =
           defaultMemoryUser.expiresAt || new Date(nowMs + 30 * DAY_MS).toISOString();
         const promoted = await writeSupabasePremiumWithFallback({
@@ -2448,7 +2716,7 @@ export async function syncRegisteredUserAccount(params: {
           )}`,
           method: "PATCH",
           headers,
-          body: { name: providedName, updated_at: effectiveStampIso },
+          body: { name: providedName, full_name: providedName, updated_at: effectiveStampIso },
         }).catch(() => null);
         normalized = { ...normalized, name: providedName };
       }
@@ -2480,6 +2748,9 @@ export async function syncRegisteredUserAccount(params: {
       });
       const finalUser = promoted.user || defaultMemoryUser;
       fallbackAdminUsersMap.set(cleanEmail, finalUser);
+      if (promoted.ok) {
+        supabasePersistedEmails.add(cleanEmail);
+      }
       return {
         ok: true,
         action: "created",
@@ -2492,8 +2763,10 @@ export async function syncRegisteredUserAccount(params: {
       {
         [sb.emailCol]: cleanEmail,
         name: cleanName,
+        full_name: cleanName,
         status: "Free / Trial",
         subscription_status: "free_trial",
+        account_status: "free_trial",
         is_premium: false,
         is_blocked: false,
         created_at: effectiveStampIso,
@@ -2502,6 +2775,7 @@ export async function syncRegisteredUserAccount(params: {
       {
         [sb.emailCol]: cleanEmail,
         name: cleanName,
+        full_name: cleanName,
         status: "free_trial",
         subscription_status: "free",
         is_premium: false,
@@ -2520,16 +2794,52 @@ export async function syncRegisteredUserAccount(params: {
         [sb.emailCol]: cleanEmail,
         name: cleanName,
       },
+      {
+        [sb.emailCol]: cleanEmail,
+      },
     ];
 
     for (const insertBody of freeInsertVariants) {
-      const insertRes = await resilientSupabaseWrite({
-        url: `${sb.baseUrl}/rest/v1/${sb.tableName}`,
+      let insertRes = await resilientSupabaseWrite({
+        url: `${sb.baseUrl}/rest/v1/${sb.tableName}?on_conflict=${sb.emailCol}`,
         method: "POST",
-        headers,
+        headers: {
+          ...headers,
+          Prefer: "resolution=merge-duplicates,return=representation",
+        },
         body: insertBody,
         requiredKeys: [sb.emailCol],
+        fkContext: {
+          baseUrl: sb.baseUrl,
+          serviceKey: sb.serviceKey,
+          email: cleanEmail,
+          name: cleanName,
+        },
       });
+
+      if (!insertRes.ok && (insertRes.status === 400 || insertRes.status === 409)) {
+        const errText = await insertRes.clone().text().catch(() => "");
+        const lowerErr = errText.toLowerCase();
+        if (
+          errText.includes("42P10") ||
+          lowerErr.includes("no unique") ||
+          lowerErr.includes("on conflict")
+        ) {
+          insertRes = await resilientSupabaseWrite({
+            url: `${sb.baseUrl}/rest/v1/${sb.tableName}`,
+            method: "POST",
+            headers,
+            body: insertBody,
+            requiredKeys: [sb.emailCol],
+            fkContext: {
+              baseUrl: sb.baseUrl,
+              serviceKey: sb.serviceKey,
+              email: cleanEmail,
+              name: cleanName,
+            },
+          });
+        }
+      }
 
       if (insertRes.ok) {
         const createdRows = (await insertRes.json().catch(() => [])) as Array<Record<string, unknown>>;
@@ -2538,6 +2848,7 @@ export async function syncRegisteredUserAccount(params: {
             ? normalizeSupabaseRow(createdRows[0], sb.emailCol, nowMs) || defaultMemoryUser
             : defaultMemoryUser;
         fallbackAdminUsersMap.set(cleanEmail, normalized);
+        supabasePersistedEmails.add(cleanEmail);
         return {
           ok: true,
           action: "created",
@@ -2625,14 +2936,13 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
     Accept: "application/json",
   };
 
-  const queryCandidates = [
-    `${sb.baseUrl}/rest/v1/${sb.tableName}?select=*&order=updated_at.desc.nullslast&limit=200`,
-    `${sb.baseUrl}/rest/v1/${sb.tableName}?select=*&order=created_at.desc.nullslast&limit=200`,
-    `${sb.baseUrl}/rest/v1/${sb.tableName}?select=*&limit=200`,
-  ];
+  const tableCandidates = Array.from(
+    new Set([sb.tableName, "users", "profiles", "subscribers", "members"])
+  );
 
   let supabaseError: string | undefined;
   let fetchedSuccess = false;
+  let activeTableName = sb.tableName;
 
   const tombstoneSet = new Set<string>(fallbackBlockedEmails);
   try {
@@ -2668,113 +2978,213 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
 
   const dbPresentEmails = new Set<string>();
 
-  for (const candidateUrl of queryCandidates) {
-    try {
-      const res = await fetchWithTimeout(candidateUrl, { method: "GET", headers });
-      if (!res.ok) {
-        const errText = await res.text().catch(() => "");
-        supabaseError = `HTTP ${res.status}: ${errText.slice(0, 140)}`;
-        continue;
-      }
-      const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
-      if (Array.isArray(rows)) {
-        for (const row of rows) {
-          const rawEmailVal = row[sb.emailCol] ?? row.email;
-          const maybeTombstone = extractBlockedEmailFromTombstone(rawEmailVal);
-          if (maybeTombstone) {
-            tombstoneSet.add(maybeTombstone);
-            fallbackBlockedEmails.add(maybeTombstone);
-            continue;
-          }
-          const maybeReset = extractResetMarkerFromRow(rawEmailVal, row);
-          if (maybeReset) {
-            if (maybeReset.resetAtMs > 0) {
-              setAccountResetCutoffMs(maybeReset.email, maybeReset.resetAtMs);
-            }
-            continue;
-          }
+  for (const candidateTable of tableCandidates) {
+    const queryCandidates = [
+      `${sb.baseUrl}/rest/v1/${candidateTable}?select=*&order=updated_at.desc.nullslast&limit=1000`,
+      `${sb.baseUrl}/rest/v1/${candidateTable}?select=*&order=created_at.desc.nullslast&limit=1000`,
+      `${sb.baseUrl}/rest/v1/${candidateTable}?select=*&limit=1000`,
+    ];
 
-          const normalized = normalizeSupabaseRow(row, sb.emailCol, nowMs);
-          if (!normalized) {
-            continue;
-          }
+    let tableMissing = false;
 
-          dbPresentEmails.add(normalized.email);
-          const isBlocked = normalized.isBlocked || tombstoneSet.has(normalized.email);
-
-          if (isBlocked) {
-            const blockedEntry: AdminManagedUser = {
-              ...normalized,
-              status: "Diblokir",
-              rawStatus: "blocked",
-              isBlocked: true,
-              isPremiumActive: false,
-              remainingDays: 0,
-              planLabel: "Diblokir",
-            };
-            byEmail.set(normalized.email, blockedEntry);
-            fallbackAdminUsersMap.set(normalized.email, blockedEntry);
-            fallbackBlockedEmails.add(normalized.email);
-            continue;
-          }
-
-          const existingMem = byEmail.get(normalized.email);
-          const memUpdatedMs = existingMem ? Date.parse(existingMem.updatedAt || "") || 0 : 0;
-          const dbUpdatedMs = Date.parse(normalized.updatedAt || "") || 0;
-
+    for (const candidateUrl of queryCandidates) {
+      try {
+        const res = await fetchWithTimeout(candidateUrl, { method: "GET", headers });
+        if (!res.ok) {
+          const errText = await res.text().catch(() => "");
+          supabaseError = `HTTP ${res.status}: ${errText.slice(0, 140)}`;
           if (
-            existingMem &&
-            !existingMem.isBlocked &&
-            existingMem.isPremiumActive &&
-            !normalized.isPremiumActive &&
-            memUpdatedMs > dbUpdatedMs
+            res.status === 404 ||
+            errText.includes("PGRST205") ||
+            errText.toLowerCase().includes("could not find the table")
           ) {
-            byEmail.set(normalized.email, existingMem);
-            continue;
+            tableMissing = true;
+            break;
           }
-
-          const cutoffMs = getAccountResetCutoffMsFromMemory(normalized.email);
-          const paymentMem = getLatestVerifiedPaymentForEmail(normalized.email, nowMs, cutoffMs);
-          if (!normalized.isPremiumActive && paymentMem) {
-            const payExpiresMs =
-              paymentMem.expiresAt ?? nowMs + (paymentMem.durationDays || 30) * DAY_MS;
-            const promoted: AdminManagedUser = {
-              ...normalized,
-              status: "Premium Active",
-              rawStatus: "Premium Active",
-              isPremiumActive: true,
-              isBlocked: false,
-              planLabel: getMayarPlan(paymentMem.planId).label,
-              activatedAt: toIsoOrNull(paymentMem.paidAt) || normalized.activatedAt,
-              expiresAt: toIsoOrNull(payExpiresMs),
-              expiresAtMs: payExpiresMs,
-              remainingDays: Math.max(1, Math.ceil((payExpiresMs - nowMs) / DAY_MS)),
-            };
-            byEmail.set(normalized.email, promoted);
-            fallbackAdminUsersMap.set(normalized.email, promoted);
-            continue;
-          }
-
-          byEmail.set(normalized.email, normalized);
-          fallbackAdminUsersMap.set(normalized.email, normalized);
+          continue;
         }
-        fetchedSuccess = true;
-        supabaseError = undefined;
-        break;
+        const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
+        if (Array.isArray(rows)) {
+          activeTableName = candidateTable;
+          for (const row of rows) {
+            const rawEmailVal = row[sb.emailCol] ?? row.email ?? row.user_email ?? row.email_address;
+            const maybeTombstone = extractBlockedEmailFromTombstone(rawEmailVal);
+            if (maybeTombstone) {
+              tombstoneSet.add(maybeTombstone);
+              fallbackBlockedEmails.add(maybeTombstone);
+              continue;
+            }
+            const maybeReset = extractResetMarkerFromRow(rawEmailVal, row);
+            if (maybeReset) {
+              if (maybeReset.resetAtMs > 0) {
+                setAccountResetCutoffMs(maybeReset.email, maybeReset.resetAtMs);
+              }
+              continue;
+            }
+
+            const normalized = normalizeSupabaseRow(row, sb.emailCol, nowMs);
+            if (!normalized) {
+              continue;
+            }
+
+            dbPresentEmails.add(normalized.email);
+            supabasePersistedEmails.add(normalized.email);
+            const isBlocked = normalized.isBlocked || tombstoneSet.has(normalized.email);
+
+            if (isBlocked) {
+              const blockedEntry: AdminManagedUser = {
+                ...normalized,
+                status: "Diblokir",
+                rawStatus: "blocked",
+                isBlocked: true,
+                isPremiumActive: false,
+                remainingDays: 0,
+                planLabel: "Diblokir",
+              };
+              byEmail.set(normalized.email, blockedEntry);
+              fallbackAdminUsersMap.set(normalized.email, blockedEntry);
+              fallbackBlockedEmails.add(normalized.email);
+              continue;
+            }
+
+            const existingMem = byEmail.get(normalized.email);
+            const memUpdatedMs = existingMem ? Date.parse(existingMem.updatedAt || "") || 0 : 0;
+            const dbUpdatedMs = Date.parse(normalized.updatedAt || "") || 0;
+
+            if (
+              existingMem &&
+              !existingMem.isBlocked &&
+              existingMem.isPremiumActive &&
+              !normalized.isPremiumActive &&
+              memUpdatedMs > dbUpdatedMs
+            ) {
+              byEmail.set(normalized.email, existingMem);
+              continue;
+            }
+
+            const cutoffMs = getAccountResetCutoffMsFromMemory(normalized.email);
+            const paymentMem = getLatestVerifiedPaymentForEmail(normalized.email, nowMs, cutoffMs);
+            if (!normalized.isPremiumActive && paymentMem) {
+              const payExpiresMs =
+                paymentMem.expiresAt ?? nowMs + (paymentMem.durationDays || 30) * DAY_MS;
+              const promoted: AdminManagedUser = {
+                ...normalized,
+                status: "Premium Active",
+                rawStatus: "Premium Active",
+                isPremiumActive: true,
+                isBlocked: false,
+                planLabel: getMayarPlan(paymentMem.planId).label,
+                activatedAt: toIsoOrNull(paymentMem.paidAt) || normalized.activatedAt,
+                expiresAt: toIsoOrNull(payExpiresMs),
+                expiresAtMs: payExpiresMs,
+                remainingDays: Math.max(1, Math.ceil((payExpiresMs - nowMs) / DAY_MS)),
+              };
+              byEmail.set(normalized.email, promoted);
+              fallbackAdminUsersMap.set(normalized.email, promoted);
+              continue;
+            }
+
+            byEmail.set(normalized.email, normalized);
+            fallbackAdminUsersMap.set(normalized.email, normalized);
+          }
+          fetchedSuccess = true;
+          supabaseError = undefined;
+          break;
+        }
+      } catch (err) {
+        supabaseError = err instanceof Error ? err.message : String(err);
       }
-    } catch (err) {
-      supabaseError = err instanceof Error ? err.message : String(err);
+    }
+
+    // Stop only when we found actual user rows; if the configured table exists but has 0 rows,
+    // still probe alternative table names (profiles/subscribers/members) in case records live there.
+    if (fetchedSuccess && dbPresentEmails.size > 0) {
+      break;
+    }
+    if (!tableMissing && !fetchedSuccess) {
+      // Configured table failed with auth/network error; don't probe other table names needlessly
+      break;
     }
   }
 
-  // If Supabase query succeeded, prune stale memory entries that were deleted from Supabase
-  if (fetchedSuccess) {
+  // Fallback discovery from Supabase Auth Admin API when service_role key is active
+  if (sb.keyRole !== "anon") {
+    try {
+      const authRes = await fetchWithTimeout(
+        `${sb.baseUrl}/auth/v1/admin/users?page=1&per_page=500`,
+        { method: "GET", headers }
+      );
+      if (authRes.ok) {
+        const authData = (await authRes.json().catch(() => null)) as {
+          users?: Array<{
+            id?: string;
+            email?: string;
+            created_at?: string;
+            updated_at?: string;
+            user_metadata?: Record<string, unknown>;
+          }>;
+        } | null;
+        for (const authUser of authData?.users || []) {
+          const authEmail =
+            typeof authUser.email === "string" ? authUser.email.trim().toLowerCase() : "";
+          if (!authEmail || isReservedInternalEmail(authEmail)) continue;
+          const cutoffMs = getAccountResetCutoffMsFromMemory(authEmail);
+          const createdMs = parseTimestampMs(authUser.created_at) || 0;
+          if (cutoffMs > 0 && (!createdMs || createdMs <= cutoffMs)) {
+            continue;
+          }
+          if (byEmail.has(authEmail)) continue;
+
+          const meta = authUser.user_metadata || {};
+          const metaName =
+            typeof meta.full_name === "string" && meta.full_name.trim()
+              ? meta.full_name.trim()
+              : typeof meta.name === "string" && meta.name.trim()
+                ? meta.name.trim()
+                : authEmail.split("@")[0] || "Pengguna Superlingo";
+          const isBlocked = tombstoneSet.has(authEmail);
+          const authEntry: AdminManagedUser = {
+            id: authUser.id || `usr-${authEmail}`,
+            email: authEmail,
+            name: metaName.slice(0, 100),
+            status: isBlocked ? "Diblokir" : "Free / Trial",
+            rawStatus: isBlocked ? "blocked" : "Free / Trial",
+            isPremiumActive: false,
+            isBlocked,
+            planLabel: isBlocked ? "Diblokir" : "Free / Trial",
+            activatedAt: null,
+            expiresAt: null,
+            expiresAtMs: null,
+            remainingDays: 0,
+            createdAt: toIsoOrNull(createdMs),
+            updatedAt: toIsoOrNull(parseTimestampMs(authUser.updated_at)) || toIsoOrNull(createdMs),
+          };
+          byEmail.set(authEmail, authEntry);
+          dbPresentEmails.add(authEmail);
+        }
+      }
+    } catch {
+      // ignore Supabase Auth fallback error if auth admin endpoint is disabled
+    }
+  }
+
+  // Only prune entries that were previously confirmed in Supabase (or explicitly deleted via resetCutoffMs),
+  // NEVER wipe newly created/activated memory entries that failed/pending persistence to Supabase.
+  if (fetchedSuccess && activeTableName === sb.tableName) {
     for (const memEmail of Array.from(byEmail.keys())) {
-      if (!dbPresentEmails.has(memEmail) && !tombstoneSet.has(memEmail)) {
+      const wasDeleted = getAccountResetCutoffMsFromMemory(memEmail) > 0;
+      const wasPreviouslyInDb = supabasePersistedEmails.has(memEmail);
+      if (!dbPresentEmails.has(memEmail) && !tombstoneSet.has(memEmail) && (wasPreviouslyInDb || wasDeleted)) {
         byEmail.delete(memEmail);
         fallbackAdminUsersMap.delete(memEmail);
+        supabasePersistedEmails.delete(memEmail);
       }
     }
+  }
+
+  if (fetchedSuccess && dbPresentEmails.size === 0 && sb.keyRole === "anon") {
+    supabaseError =
+      "Kunci Supabase saat ini ber-role 'anon'. Pastikan SUPABASE_SERVICE_ROLE_KEY (service_role) dikonfigurasi di server/Worker agar daftar pengguna tidak terblokir RLS.";
   }
 
   // Ensure any blocked user from tombstone is visible even if their main row was deleted previously
@@ -2871,7 +3281,21 @@ export async function activateUserPremiumByAdmin(params: {
       if (lookupRes.ok) {
         const rows = (await lookupRes.json().catch(() => [])) as Array<Record<string, unknown>>;
         if (Array.isArray(rows) && rows.length > 0) {
-          existingUser = normalizeSupabaseRow(rows[0], sb.emailCol, nowMs) || existingUser;
+          const dbUser = normalizeSupabaseRow(rows[0], sb.emailCol, nowMs);
+          if (dbUser) {
+            const memUpdatedMs = existingUser ? Date.parse(existingUser.updatedAt || "") || 0 : 0;
+            const dbUpdatedMs = Date.parse(dbUser.updatedAt || "") || 0;
+            if (
+              !(
+                existingUser &&
+                existingUser.isPremiumActive &&
+                !dbUser.isPremiumActive &&
+                memUpdatedMs > dbUpdatedMs
+              )
+            ) {
+              existingUser = dbUser;
+            }
+          }
         }
       }
     } catch {
