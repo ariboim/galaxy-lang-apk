@@ -1,6 +1,7 @@
 import {
   isUserBlockedInStore,
   readOwnFirestoreSubscriptionStatus,
+  readSupabaseAuthPremiumByEmail,
   type AdminEnv,
 } from "./admin.ts";
 import {
@@ -325,6 +326,14 @@ async function checkUserPremiumStatus(params: {
           if (isSupabaseUserRowPremiumActive(rows[0], nowMs)) {
             return true;
           }
+        }
+      } else {
+        const authUser = await readSupabaseAuthPremiumByEmail(
+          params.env,
+          params.cleanEmail
+        );
+        if (authUser && !authUser.isBlocked && authUser.isPremiumActive) {
+          return true;
         }
       }
     } catch {
