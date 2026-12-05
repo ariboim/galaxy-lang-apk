@@ -1018,15 +1018,40 @@ function normalizeStoredSubscriber(raw: unknown): StoredPushSubscriber | null {
   };
 }
 
+function parseSubscriptionValue(raw: unknown): WebPushSubscriptionInput | null {
+  if (!raw) return null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("{")) return null;
+    try {
+      return sanitizeWebPushSubscription(JSON.parse(trimmed));
+    } catch {
+      return null;
+    }
+  }
+  return sanitizeWebPushSubscription(raw);
+}
+
 function mapSupabasePushRowToSubscriber(
   row: Record<string, unknown>
 ): StoredPushSubscriber | null {
-  const uid = typeof row.user_id === "string" ? row.user_id.trim() : "";
-  if (!uid) return null;
   const email =
     typeof row.email === "string" ? row.email.trim().toLowerCase() : "";
-  const displayName = sanitizeDisplayName(row.display_name, email);
-  const isPremium = Boolean(row.is_premium);
+  const uidRaw =
+    typeof row.user_id === "string"
+      ? row.user_id
+      : typeof row.uid === "string"
+        ? row.uid
+        : email || (row.id !== undefined && row.id !== null ? String(row.id) : "");
+  const uid = uidRaw.trim();
+  if (!uid) return null;
+
+  const displayName = sanitizeDisplayName(
+    row.display_name ?? row.name,
+    email
+  );
+  const isPremium =
+    typeof row.is_premium === "boolean" ? row.is_premium : true;
   let devices: StoredPushDevice[] = [];
   if (Array.isArray(row.devices)) {
     const parsed = normalizeStoredSubscriber({
@@ -1038,18 +1063,33 @@ function mapSupabasePushRowToSubscriber(
     });
     if (parsed) devices = parsed.devices;
   } else {
-    const sub = sanitizeWebPushSubscription(row.subscription);
-    const fcm = sanitizeFcmToken(row.fcm_token);
+    let sub = parseSubscriptionValue(row.subscription ?? row.push_subscription);
+    if (!sub && typeof row.endpoint === "string") {
+      sub = sanitizeWebPushSubscription({
+        endpoint: row.endpoint,
+        keys:
+          row.keys && typeof row.keys === "object"
+            ? row.keys
+            : {
+                p256dh: row.p256dh,
+                auth: row.auth,
+              },
+      });
+    }
+    const fcm = sanitizeFcmToken(row.fcm_token ?? row.token);
     if (sub || fcm) {
+      const updatedMs =
+        typeof row.updated_at_ms === "number" && row.updated_at_ms > 0
+          ? row.updated_at_ms
+          : typeof row.created_at === "string"
+            ? Date.parse(row.created_at) || Date.now()
+            : Date.now();
       devices = [
         {
           deviceId: sub?.endpoint || fcm || "default",
           ...(sub ? { subscription: sub } : {}),
           ...(fcm ? { fcmToken: fcm } : {}),
-          updatedAtMs:
-            typeof row.updated_at_ms === "number"
-              ? row.updated_at_ms
-              : Date.now(),
+          updatedAtMs: updatedMs,
         },
       ];
     }
@@ -1181,37 +1221,54 @@ async function saveSubscriberToStore(
         }
       } else {
         const latest = subscriber.devices[0];
-        const upRes = await fetchWithTimeout(
-          `${sb.baseUrl}/rest/v1/push_subscriptions?on_conflict=user_id`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              apikey: sb.serviceKey,
-              Authorization: `Bearer ${sb.serviceKey}`,
-              Accept: "application/json",
-              Prefer: "resolution=merge-duplicates,return=representation",
-            },
-            body: JSON.stringify({
-              user_id: subscriber.uid,
-              email: subscriber.email,
-              display_name: subscriber.displayName,
-              is_premium: subscriber.isPremium,
-              fcm_token: latest?.fcmToken || null,
-              subscription: latest?.subscription || null,
-              devices: subscriber.devices,
-              updated_at_ms: subscriber.updatedAtMs,
-              updated_at: new Date(subscriber.updatedAtMs).toISOString(),
-            }),
+        const basePayload: Record<string, unknown> = {
+          user_id: subscriber.uid,
+          email: subscriber.email,
+          display_name: subscriber.displayName,
+          is_premium: subscriber.isPremium,
+          fcm_token: latest?.fcmToken || null,
+          subscription: latest?.subscription || null,
+          endpoint: latest?.subscription?.endpoint || null,
+          devices: subscriber.devices,
+          updated_at_ms: subscriber.updatedAtMs,
+          updated_at: new Date(subscriber.updatedAtMs).toISOString(),
+        };
+        let curPayload = { ...basePayload };
+        let upRes: Response | null = null;
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+          upRes = await fetchWithTimeout(
+            `${sb.baseUrl}/rest/v1/push_subscriptions?on_conflict=user_id`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                apikey: sb.serviceKey,
+                Authorization: `Bearer ${sb.serviceKey}`,
+                Accept: "application/json",
+                Prefer: "resolution=merge-duplicates,return=representation",
+              },
+              body: JSON.stringify(curPayload),
+            }
+          );
+          if (upRes.ok) {
+            pushSubTableProbeStatus = "available";
+            return "supabase";
           }
-        );
-        if (upRes.ok) {
-          pushSubTableProbeStatus = "available";
-          return "supabase";
-        }
-        const errText = await upRes.text().catch(() => "");
-        if (isMissingTableResponse(upRes.status, errText)) {
-          markPushSubsTableMissing();
+          const errText = await upRes.clone().text().catch(() => "");
+          if (isMissingTableResponse(upRes.status, errText)) {
+            markPushSubsTableMissing();
+            break;
+          }
+          if (upRes.status !== 400) break;
+          let removed = false;
+          for (const key of Object.keys(curPayload)) {
+            if (key === "user_id") continue;
+            if (errText.includes(key)) {
+              delete curPayload[key];
+              removed = true;
+            }
+          }
+          if (!removed) break;
         }
       }
     } catch {
@@ -1262,6 +1319,7 @@ export function getPublicNotificationConfig(env: NotificationEnv): {
   firebaseVapidKey: string;
   webPushConfigured: boolean;
   fcmConfigured: boolean;
+  webhookConfigured: boolean;
 } {
   const vapidPublicKey = readEnvStr(env, "WEB_PUSH_VAPID_PUBLIC_KEY");
   const vapidPrivateKey = readEnvStr(env, "WEB_PUSH_VAPID_PRIVATE_KEY");
@@ -1271,12 +1329,14 @@ export function getPublicNotificationConfig(env: NotificationEnv): {
       readEnvStr(env, "FIREBASE_PRIVATE_KEY")) ||
       readEnvStr(env, "FCM_SERVER_KEY")
   );
+  const webhookConfigured = Boolean(readEnvStr(env, "SUPABASE_WEBHOOK_SECRET"));
   return {
     ok: true,
     vapidPublicKey,
     firebaseVapidKey,
     webPushConfigured: Boolean(vapidPublicKey && vapidPrivateKey),
     fcmConfigured,
+    webhookConfigured,
   };
 }
 
@@ -1858,6 +1918,14 @@ export async function getAdminNotificationTestStatus(
   config: ReturnType<typeof getPublicNotificationConfig>;
   registeredUserCount: number;
   registeredDeviceCount: number;
+  storageMode: "supabase" | "memory";
+  subscribers: Array<{
+    uid: string;
+    email: string;
+    displayName: string;
+    isPremium: boolean;
+    deviceCount: number;
+  }>;
   logs: AdminNotifTestLogEntry[];
 }> {
   const loaded = await loadAllPushSubscribers(env);
@@ -1867,13 +1935,55 @@ export async function getAdminNotificationTestStatus(
     config: getPublicNotificationConfig(env),
     registeredUserCount: loaded.subscribers.length,
     registeredDeviceCount: deviceCount,
+    storageMode: loaded.storageMode,
+    subscribers: loaded.subscribers.slice(0, 50).map((s) => ({
+      uid: s.uid,
+      email: s.email,
+      displayName: s.displayName,
+      isPremium: s.isPremium,
+      deviceCount: s.devices.length,
+    })),
     logs: [...adminNotifTestLogs],
   };
+}
+
+function withHardTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} melewati batas waktu (${Math.round(timeoutMs / 1000)} detik).`));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function translateSkippedReason(reason: unknown): string {
+  switch (reason) {
+    case "push_not_configured":
+      return "Secret x-webhook-secret cocok, tetapi kredensial Web Push (WEB_PUSH_VAPID_PUBLIC_KEY & WEB_PUSH_VAPID_PRIVATE_KEY) atau FCM server key belum dikonfigurasi.";
+    case "no_subscribers":
+      return "Secret x-webhook-secret cocok, tetapi belum ada data subscription aktif di tabel push_subscriptions.";
+    case "no_eligible_recipients":
+      return "Secret x-webhook-secret cocok, tetapi belum ada subscriber Premium dengan perangkat aktif yang memenuhi syarat.";
+    case "recipient_actively_viewing_dm":
+      return "Penerima sedang aktif membuka room DM tersebut (anti-spam aktif).";
+    default:
+      return "Tidak ada perangkat aktif yang dapat dikirimi notifikasi.";
+  }
 }
 
 export async function runAdminNotificationTest(params: {
   env: NotificationEnv;
   mode: ClubChannelType;
+  targetScope?: "target" | "active_subscriptions" | "webhook_pipeline";
   targetUserId?: string;
   targetToken?: string;
   targetSubscription?: unknown;
@@ -1884,6 +1994,13 @@ export async function runAdminNotificationTest(params: {
   const cleanTargetUserId = (params.targetUserId || "").trim();
   const cleanTargetToken = (params.targetToken || "").trim();
   const directSub = sanitizeWebPushSubscription(params.targetSubscription);
+  const scope =
+    params.targetScope === "webhook_pipeline" ||
+    params.targetScope === "active_subscriptions"
+      ? params.targetScope
+      : cleanTargetUserId || cleanTargetToken || directSub
+        ? "target"
+        : "active_subscriptions";
 
   let parsedTokenAsSub: WebPushSubscriptionInput | null = null;
   let parsedTokenAsFcm: string | null = null;
@@ -1900,28 +2017,17 @@ export async function runAdminNotificationTest(params: {
     }
   }
 
-  if (!cleanTargetUserId && !directSub && !parsedTokenAsSub && !parsedTokenAsFcm) {
-    return {
-      status: 400,
-      body: {
-        ok: false,
-        error:
-          "Masukkan target user_id (atau email terdaftar) atau token FCM / JSON PushSubscription untuk menguji notifikasi secara terisolasi.",
-      },
-    };
-  }
-
   const nowMs = Date.now();
   const mode: ClubChannelType = params.mode === "dm" ? "dm" : "group";
   const senderName = sanitizeDisplayName(
-    params.senderName || (mode === "dm" ? "Alya (Demo)" : "Raka (Demo)")
+    params.senderName || (mode === "dm" ? "Admin Test (DM)" : "Superlingo Admin")
   );
   const content =
     typeof params.messageContent === "string" && params.messageContent.trim()
       ? params.messageContent.trim().slice(0, 220)
       : mode === "dm"
-        ? "Halo! Mau latihan percakapan bahasa Inggris bareng hari ini?"
-        : "Selamat datang di Superlingo Club! Topik hari ini seru banget.";
+        ? "Uji coba notifikasi Private Chat dari Dashboard Admin."
+        : "Uji coba Push Notification dari Dashboard Admin Superlingo.";
 
   const mockMessage: ClubMessage = {
     id: `test_${nowMs}_${crypto.randomUUID().slice(0, 6)}`,
@@ -1941,7 +2047,147 @@ export async function runAdminNotificationTest(params: {
 
   const payload = buildClubMessageNotificationPayload(mockMessage, true);
   const config = getPublicNotificationConfig(params.env);
+  const serverConfigured = config.webPushConfigured || config.fcmConfigured;
 
+  // Path 1: End-to-end Webhook pipeline simulation using server SUPABASE_WEBHOOK_SECRET
+  if (scope === "webhook_pipeline") {
+    const webhookSecret = readEnvStr(params.env, "SUPABASE_WEBHOOK_SECRET");
+    if (!webhookSecret) {
+      const failEntry: AdminNotifTestLogEntry = {
+        id: mockMessage.id,
+        timestampIso: new Date(nowMs).toISOString(),
+        mode,
+        target: "Webhook /api/notifications/webhook",
+        transport: "none",
+        status: "Gagal",
+        detail:
+          "SUPABASE_WEBHOOK_SECRET belum dikonfigurasi di environment server Cloudflare / .env.",
+      };
+      appendAdminNotifLog(failEntry);
+      return {
+        status: 200,
+        body: {
+          ok: false,
+          dispatchedCount: 0,
+          serverConfigured,
+          webhookConfigured: false,
+          canLocalPreview: Boolean(params.allowLocalPreviewFallback) && !serverConfigured,
+          entry: failEntry,
+          previewPayload: payload,
+          logs: [...adminNotifTestLogs],
+        },
+      };
+    }
+
+    try {
+      const loadedSubs = await loadAllPushSubscribers(params.env);
+      const dmTargetSub =
+        mode === "dm"
+          ? loadedSubs.subscribers.find(
+              (s) =>
+                (cleanTargetUserId &&
+                  (s.uid === cleanTargetUserId ||
+                    s.email === cleanTargetUserId.toLowerCase())) ||
+                (!cleanTargetUserId && s.devices.length > 0)
+            )
+          : undefined;
+
+      const whRes = await withHardTimeout(
+        handleSupabaseNotificationWebhook({
+          env: params.env,
+          secretHeader: webhookSecret,
+          body: {
+            type: "INSERT",
+            table: mode === "dm" ? "private_messages" : "group_messages",
+            record: {
+              id: mockMessage.id,
+              sender_uid: "__admin_webhook_test__",
+              sender_name: senderName,
+              content,
+              channel_type: mode,
+              ...(mode === "dm" && dmTargetSub ? { recipient_uid: dmTargetSub.uid } : {}),
+              created_at_ms: nowMs,
+              created_at: new Date(nowMs).toISOString(),
+            },
+          },
+        }),
+        9500,
+        "Pengujian webhook notifikasi"
+      );
+
+      const whBody = whRes.body as Record<string, unknown>;
+      const deliveredCount = Number(whBody.deliveredCount || 0);
+      const attemptedCount = Number(whBody.attemptedCount || 0);
+      const ok = whRes.status >= 200 && whRes.status < 300 && deliveredCount > 0;
+      const detail = ok
+        ? `Webhook /api/notifications/webhook terverifikasi (x-webhook-secret) & berhasil mengirim ke ${deliveredCount}/${attemptedCount} perangkat aktif.`
+        : typeof whBody.error === "string"
+          ? whBody.error
+          : whBody.skippedReason
+            ? translateSkippedReason(whBody.skippedReason)
+            : `Webhook merespons HTTP ${whRes.status}, 0 dari ${attemptedCount} perangkat berhasil menerima push.`;
+
+      const entry: AdminNotifTestLogEntry = {
+        id: mockMessage.id,
+        timestampIso: new Date(nowMs).toISOString(),
+        mode,
+        target: dmTargetSub
+          ? `Webhook -> ${dmTargetSub.email || dmTargetSub.uid}`
+          : "Webhook -> push_subscriptions",
+        transport: config.webPushConfigured
+          ? "webpush"
+          : config.fcmConfigured
+            ? "fcm"
+            : "none",
+        status: ok ? "Sukses" : "Gagal",
+        detail,
+      };
+      appendAdminNotifLog(entry);
+
+      return {
+        status: 200,
+        body: {
+          ok,
+          dispatchedCount: deliveredCount,
+          attemptedCount,
+          serverConfigured,
+          webhookConfigured: true,
+          canLocalPreview:
+            !ok && Boolean(params.allowLocalPreviewFallback) && !serverConfigured,
+          entry,
+          previewPayload: payload,
+          logs: [...adminNotifTestLogs],
+        },
+      };
+    } catch (err) {
+      const detail =
+        err instanceof Error ? err.message : "Pengujian jalur webhook gagal atau timeout.";
+      const entry: AdminNotifTestLogEntry = {
+        id: mockMessage.id,
+        timestampIso: new Date(nowMs).toISOString(),
+        mode,
+        target: "Webhook /api/notifications/webhook",
+        transport: "none",
+        status: "Gagal",
+        detail,
+      };
+      appendAdminNotifLog(entry);
+      return {
+        status: 200,
+        body: {
+          ok: false,
+          dispatchedCount: 0,
+          serverConfigured,
+          webhookConfigured: true,
+          entry,
+          previewPayload: payload,
+          logs: [...adminNotifTestLogs],
+        },
+      };
+    }
+  }
+
+  // Path 2: Direct target (subscription / FCM token / user_id) OR all active push_subscriptions
   const targetDevices: StoredPushDevice[] = [];
   let targetLabel = "";
 
@@ -1983,7 +2229,7 @@ export async function runAdminNotificationTest(params: {
         target: targetLabel,
         transport: "none",
         status: "Gagal",
-        detail: `Tidak ditemukan token FCM atau Web Push Subscription tersimpan untuk ${cleanTargetUserId}. Aktifkan izin notifikasi di perangkat target terlebih dahulu atau tempel token secara manual.`,
+        detail: `Tidak ditemukan token FCM atau Web Push Subscription tersimpan untuk ${cleanTargetUserId}. Aktifkan izin notifikasi di perangkat target terlebih dahulu atau kosongkan target untuk menguji semua perangkat aktif.`,
       };
       appendAdminNotifLog(failEntry);
       return {
@@ -1991,6 +2237,8 @@ export async function runAdminNotificationTest(params: {
         body: {
           ok: false,
           error: failEntry.detail,
+          serverConfigured,
+          webhookConfigured: config.webhookConfigured,
           entry: failEntry,
           previewPayload: payload,
           logs: [...adminNotifTestLogs],
@@ -1998,36 +2246,91 @@ export async function runAdminNotificationTest(params: {
       };
     }
     targetDevices.push(...match.devices);
+  } else {
+    // Active subscriptions from Supabase push_subscriptions (or internal fallback)
+    const loaded = await loadAllPushSubscribers(params.env);
+    const allDevices: StoredPushDevice[] = [];
+    for (const sub of loaded.subscribers) {
+      for (const dev of sub.devices) {
+        allDevices.push(dev);
+        if (allDevices.length >= 25) break;
+      }
+      if (allDevices.length >= 25) break;
+    }
+    targetLabel = `push_subscriptions (${loaded.subscribers.length} akun, ${allDevices.length} perangkat)`;
+    if (allDevices.length === 0) {
+      const failEntry: AdminNotifTestLogEntry = {
+        id: mockMessage.id,
+        timestampIso: new Date(nowMs).toISOString(),
+        mode,
+        target: "push_subscriptions (kosong)",
+        transport: "none",
+        status: "Gagal",
+        detail:
+          "Belum ada data subscription aktif di tabel push_subscriptions. Aktifkan notifikasi di salah satu akun user atau klik 'Gunakan Perangkat Ini'.",
+      };
+      appendAdminNotifLog(failEntry);
+      return {
+        status: 200,
+        body: {
+          ok: false,
+          dispatchedCount: 0,
+          attemptedCount: 0,
+          serverConfigured,
+          webhookConfigured: config.webhookConfigured,
+          canLocalPreview: Boolean(params.allowLocalPreviewFallback) && !serverConfigured,
+          entry: failEntry,
+          previewPayload: payload,
+          logs: [...adminNotifTestLogs],
+        },
+      };
+    }
+    targetDevices.push(...allDevices);
   }
 
   let succeeded = 0;
   let lastTransport: AdminNotifTestLogEntry["transport"] = "none";
   const details: string[] = [];
 
-  for (const device of targetDevices) {
-    if (device.subscription) {
-      lastTransport = "webpush";
-      const res = await sendWebPushNotification({
-        env: params.env,
-        subscription: device.subscription,
-        payload,
-      });
-      details.push(res.detail);
-      if (res.ok) succeeded += 1;
-    }
-    if (device.fcmToken && succeeded === 0) {
-      lastTransport = "fcm";
-      const res = await sendFcmNotification({
-        env: params.env,
-        token: device.fcmToken,
-        payload,
-      });
-      details.push(res.detail);
-      if (res.ok) succeeded += 1;
-    }
+  try {
+    await withHardTimeout(
+      (async () => {
+        for (const device of targetDevices) {
+          let devOk = false;
+          if (device.subscription) {
+            lastTransport = "webpush";
+            const res = await sendWebPushNotification({
+              env: params.env,
+              subscription: device.subscription,
+              payload,
+            });
+            details.push(res.detail);
+            if (res.ok) {
+              succeeded += 1;
+              devOk = true;
+            }
+          }
+          if (device.fcmToken && !devOk) {
+            lastTransport = "fcm";
+            const res = await sendFcmNotification({
+              env: params.env,
+              token: device.fcmToken,
+              payload,
+            });
+            details.push(res.detail);
+            if (res.ok) succeeded += 1;
+          }
+        }
+      })(),
+      9500,
+      "Pengiriman test push notification"
+    );
+  } catch (err) {
+    const timeoutMsg =
+      err instanceof Error ? err.message : "Pengiriman notifikasi melebihi batas waktu.";
+    details.unshift(timeoutMsg);
   }
 
-  const serverConfigured = config.webPushConfigured || config.fcmConfigured;
   const canLocalPreview =
     succeeded === 0 && Boolean(params.allowLocalPreviewFallback) && !serverConfigured;
 
@@ -2050,11 +2353,13 @@ export async function runAdminNotificationTest(params: {
   }
 
   return {
-    status: succeeded > 0 ? 200 : 200,
+    status: 200,
     body: {
       ok: succeeded > 0,
       dispatchedCount: succeeded,
+      attemptedCount: targetDevices.length,
       serverConfigured,
+      webhookConfigured: config.webhookConfigured,
       canLocalPreview,
       entry,
       previewPayload: payload,

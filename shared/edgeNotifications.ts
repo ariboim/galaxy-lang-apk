@@ -269,9 +269,17 @@ export async function handleAdminNotifTest(
       return jsonResponse(200, { ok: true, logs }, request);
     }
 
+    const targetScope =
+      body.targetScope === "webhook_pipeline" ||
+      body.targetScope === "active_subscriptions" ||
+      body.targetScope === "target"
+        ? body.targetScope
+        : undefined;
+
     const result = await runAdminNotificationTest({
       env,
       mode: body.mode === "dm" ? "dm" : "group",
+      targetScope,
       targetUserId: typeof body.targetUserId === "string" ? body.targetUserId : undefined,
       targetToken: typeof body.targetToken === "string" ? body.targetToken : undefined,
       targetSubscription: body.targetSubscription,

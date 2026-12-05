@@ -17,24 +17,35 @@ import {
   Mail,
   RefreshCw,
   Search,
+  Send,
   ShieldCheck,
+  Smartphone,
   Trash2,
   Unlock,
   UserCheck,
   Users,
   X,
+  XCircle,
 } from "lucide-react";
+import {
+  captureCurrentBrowserPushTarget,
+  triggerLocalSwPreviewNotification,
+} from "../services/notificationService";
 import {
   ADMIN_SYNC_PING_STORAGE_KEY,
   activateUserPremiumViaAdmin,
   blockUserViaAdmin,
   changeAdminPasswordViaApi,
   deleteUserViaAdmin,
+  fetchAdminNotifTestStatus,
   fetchAdminUsers,
   loginAdminSession,
+  recordAdminNotifLocalPreview,
+  triggerAdminNotifTest,
   unblockUserViaAdmin,
+  type AdminNotifTestStatusPayload,
 } from "../services/userAccountService";
-import type { AdminDurationDays, AdminManagedUser } from "../types";
+import type { AdminDurationDays, AdminManagedUser, ClubChannelType } from "../types";
 import { AppFooter } from "./AppFooter";
 
 interface AdminDashboardPageProps {
@@ -362,6 +373,23 @@ export function AdminDashboardPage({
   const [quickDuration, setQuickDuration] = useState<AdminDurationDays>(30);
   const [quickActivating, setQuickActivating] = useState(false);
 
+  // Admin Push Notification test state (Admin-only)
+  const [notifStatus, setNotifStatus] = useState<AdminNotifTestStatusPayload | null>(null);
+  const [notifStatusLoading, setNotifStatusLoading] = useState(false);
+  const [notifTestScope, setNotifTestScope] = useState<
+    "webhook_pipeline" | "active_subscriptions" | "target" | "current_device"
+  >("webhook_pipeline");
+  const [notifTestChannel, setNotifTestChannel] = useState<ClubChannelType>("group");
+  const [notifTargetInput, setNotifTargetInput] = useState("");
+  const [notifMessageInput, setNotifMessageInput] = useState("");
+  const [notifTesting, setNotifTesting] = useState(false);
+  const [notifTestResult, setNotifTestResult] = useState<{
+    status: "sending" | "success" | "error";
+    title: string;
+    detail: string;
+    checkedAt?: string;
+  } | null>(null);
+
   // Change password modal state
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [currentPasswordInput, setCurrentPasswordInput] = useState("");
@@ -480,11 +508,25 @@ export function AdminDashboardPage({
     [adminToken]
   );
 
+  const loadNotifStatus = useCallback(async () => {
+    if (!adminToken) return;
+    setNotifStatusLoading(true);
+    try {
+      const status = await fetchAdminNotifTestStatus(adminToken);
+      setNotifStatus(status);
+    } catch {
+      // keep existing status safely without interrupting user list sync
+    } finally {
+      setNotifStatusLoading(false);
+    }
+  }, [adminToken]);
+
   // Real-time auto-refresh on login, every 3s while visible, on tab focus/online, BroadcastChannel, and storage ping
   useEffect(() => {
     if (!adminToken) return;
 
     void loadUsers({ silent: false, force: true });
+    void loadNotifStatus();
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === "visible") {
@@ -589,6 +631,168 @@ export function AdminDashboardPage({
     setBlockingEmail(null);
     setUnblockingEmail(null);
     setDeletingEmail(null);
+    setNotifStatus(null);
+    setNotifTestResult(null);
+    setNotifTesting(false);
+  };
+
+  const handleRunPushNotificationTest = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!adminToken || notifTesting) return;
+
+    const cleanTarget = notifTargetInput.trim();
+    if (notifTestScope === "target" && !cleanTarget) {
+      setNotifTestResult({
+        status: "error",
+        title: "Target Belum Diisi",
+        detail: "Masukkan user_id atau email terdaftar untuk target uji coba, atau pilih mode Webhook / Subscription Aktif.",
+      });
+      return;
+    }
+
+    setNotifTesting(true);
+    setNotifTestResult({
+      status: "sending",
+      title: "Sedang Mengirim...",
+      detail:
+        notifTestScope === "webhook_pipeline"
+          ? "Menjalankan pengujian melalui jalur webhook (/api/notifications/webhook) & push_subscriptions (batas waktu 12 detik)..."
+          : "Mengirim push notification ke perangkat terdaftar (batas waktu 12 detik)...",
+    });
+
+    try {
+      let targetSubscription: unknown = undefined;
+      let targetToken: string | undefined = undefined;
+      let resolvedScope: "target" | "active_subscriptions" | "webhook_pipeline" =
+        notifTestScope === "current_device" ? "target" : notifTestScope;
+
+      if (notifTestScope === "current_device") {
+        const captured = await captureCurrentBrowserPushTarget();
+        if (captured.permission !== "granted") {
+          setNotifTestResult({
+            status: "error",
+            title: "Izin Notifikasi Belum Aktif",
+            detail: captured.message,
+            checkedAt: new Date().toISOString(),
+          });
+          return;
+        }
+        if (captured.subscription) {
+          targetSubscription = captured.subscription;
+        } else if (captured.tokenDisplay) {
+          targetToken = captured.tokenDisplay;
+        }
+      }
+
+      const isBrowserOnlyWithoutServerTarget =
+        notifTestScope === "current_device" && !targetSubscription && !targetToken;
+
+      const res = isBrowserOnlyWithoutServerTarget
+        ? {
+            ok: false,
+            dispatchedCount: 0,
+            serverConfigured: Boolean(
+              notifStatus?.config.webPushConfigured || notifStatus?.config.fcmConfigured
+            ),
+            canLocalPreview: true,
+            previewPayload: {
+              title:
+                notifTestChannel === "dm"
+                  ? "Admin Test (DM) (via Club)"
+                  : "Superlingo Club",
+              body:
+                notifMessageInput.trim() ||
+                "Uji coba Push Notification dari Dashboard Admin Superlingo.",
+              tag: `superlingo-admin-test-${Date.now()}`,
+              url: "/?tab=dashboard&club=group",
+              channelType: notifTestChannel,
+              messageId: `local_${Date.now()}`,
+              isTest: true,
+            },
+            logs: notifStatus?.logs || [],
+          }
+        : await triggerAdminNotifTest(adminToken, {
+            mode: notifTestChannel,
+            targetScope: resolvedScope,
+            targetUserId: notifTestScope === "target" ? cleanTarget : undefined,
+            targetToken,
+            targetSubscription,
+            senderName:
+              notifTestChannel === "dm" ? "Admin Test (DM)" : "Superlingo Admin",
+            messageContent: notifMessageInput.trim() || undefined,
+            allowLocalPreviewFallback: notifTestScope === "current_device",
+          });
+
+      if (res.ok) {
+        const msg =
+          res.entry?.detail ||
+          `Push notification berhasil terkirim ke ${res.dispatchedCount} perangkat aktif.`;
+        setNotifTestResult({
+          status: "success",
+          title: "Berhasil Terkirim",
+          detail: msg,
+          checkedAt: new Date().toISOString(),
+        });
+        showToast("success", "Test Push Notification Berhasil", msg);
+        void loadNotifStatus();
+        return;
+      }
+
+      if (
+        (res.canLocalPreview || isBrowserOnlyWithoutServerTarget) &&
+        res.previewPayload
+      ) {
+        const preview = await triggerLocalSwPreviewNotification(res.previewPayload);
+        await recordAdminNotifLocalPreview(adminToken, {
+          mode: notifTestChannel,
+          target: "Browser Admin",
+          previewOk: preview.ok,
+          detail: preview.detail,
+        }).catch(() => {});
+        setNotifTestResult({
+          status: preview.ok ? "success" : "error",
+          title: preview.ok
+            ? "Berhasil (Pratinjau Service Worker Lokal)"
+            : "Gagal Menampilkan Pratinjau",
+          detail: preview.detail,
+          checkedAt: new Date().toISOString(),
+        });
+        void loadNotifStatus();
+        return;
+      }
+
+      const failReason =
+        res.entry?.detail ||
+        "Gagal mengirim push notification. Periksa konfigurasi VAPID/FCM, SUPABASE_WEBHOOK_SECRET, atau tabel push_subscriptions.";
+      setNotifTestResult({
+        status: "error",
+        title: "Pengiriman Gagal",
+        detail: failReason,
+        checkedAt: new Date().toISOString(),
+      });
+      void loadNotifStatus();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Terjadi kesalahan atau timeout saat menguji notifikasi push.";
+      if (
+        msg.toLowerCase().includes("sesi admin") ||
+        msg.toLowerCase().includes("kedaluwarsa")
+      ) {
+        setAdminToken(null);
+        setLoginError("Sesi admin telah berakhir. Silakan login kembali.");
+      } else {
+        setNotifTestResult({
+          status: "error",
+          title: "Gagal / Timeout",
+          detail: msg,
+          checkedAt: new Date().toISOString(),
+        });
+      }
+    } finally {
+      setNotifTesting(false);
+    }
   };
 
   const openChangePasswordModal = () => {
@@ -1570,6 +1774,237 @@ export function AdminDashboardPage({
               <span>Aktifkan Premium</span>
             </button>
           </form>
+        </section>
+
+        {/* Admin-Only Push Notification Test */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-sky-700">
+                <BellRing className="w-4 h-4 shrink-0" />
+                <span>Uji Sistem Push Notification (Khusus Admin)</span>
+              </div>
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                Test Push Notification
+              </h2>
+              <p className="text-xs text-slate-500">
+                Uji pengiriman melalui <code className="font-mono font-semibold">/api/notifications/webhook</code> (<code className="font-mono">x-webhook-secret</code>) dan subscription aktif di <code className="font-mono font-semibold">push_subscriptions</code>.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+              <span
+                className={`px-2.5 py-1 rounded-lg border ${
+                  notifStatus?.config.webhookConfigured
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-amber-200 bg-amber-50 text-amber-800"
+                }`}
+              >
+                Webhook Secret: {notifStatus?.config.webhookConfigured ? "Siap" : "Belum Set"}
+              </span>
+              <span
+                className={`px-2.5 py-1 rounded-lg border ${
+                  notifStatus?.config.webPushConfigured || notifStatus?.config.fcmConfigured
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-amber-200 bg-amber-50 text-amber-800"
+                }`}
+              >
+                VAPID / FCM:{" "}
+                {notifStatus?.config.webPushConfigured || notifStatus?.config.fcmConfigured
+                  ? "Siap"
+                  : "Belum Set"}
+              </span>
+              <span className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 tabular-nums">
+                {notifStatusLoading
+                  ? "Memuat..."
+                  : `${notifStatus?.registeredDeviceCount ?? 0} Perangkat Aktif`}
+              </span>
+              {onOpenNotifTest && (
+                <button
+                  type="button"
+                  onClick={onOpenNotifTest}
+                  className="px-2.5 py-1 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 cursor-pointer"
+                >
+                  Konsol &amp; Log Lengkap
+                </button>
+              )}
+            </div>
+          </div>
+
+          <form onSubmit={handleRunPushNotificationTest} className="space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <div className="space-y-1">
+                <label
+                  htmlFor="admin-notif-scope"
+                  className="block text-[11px] font-bold text-slate-600"
+                >
+                  Mekanisme / Target Uji
+                </label>
+                <select
+                  id="admin-notif-scope"
+                  value={notifTestScope}
+                  onChange={(e) =>
+                    setNotifTestScope(
+                      e.target.value as
+                        | "webhook_pipeline"
+                        | "active_subscriptions"
+                        | "target"
+                        | "current_device"
+                    )
+                  }
+                  disabled={notifTesting}
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-sky-500 focus:outline-none text-xs font-bold text-slate-800"
+                >
+                  <option value="webhook_pipeline">
+                    Jalur Webhook + push_subscriptions
+                  </option>
+                  <option value="active_subscriptions">
+                    Semua Subscription Aktif (push_subscriptions)
+                  </option>
+                  <option value="target">
+                    Target user_id / Email Tertentu
+                  </option>
+                  <option value="current_device">
+                    Perangkat Browser Admin Ini
+                  </option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="admin-notif-channel"
+                  className="block text-[11px] font-bold text-slate-600"
+                >
+                  Tipe Notifikasi Chat
+                </label>
+                <select
+                  id="admin-notif-channel"
+                  value={notifTestChannel}
+                  onChange={(e) =>
+                    setNotifTestChannel(e.target.value === "dm" ? "dm" : "group")
+                  }
+                  disabled={notifTesting}
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-sky-500 focus:outline-none text-xs font-bold text-slate-800"
+                >
+                  <option value="group">Grup Chat (Superlingo Club)</option>
+                  <option value="dm">Private Chat (1-on-1 DM)</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="admin-notif-message"
+                  className="block text-[11px] font-bold text-slate-600"
+                >
+                  Pesan Uji Coba (Opsional)
+                </label>
+                <input
+                  id="admin-notif-message"
+                  type="text"
+                  value={notifMessageInput}
+                  onChange={(e) => setNotifMessageInput(e.target.value)}
+                  disabled={notifTesting}
+                  placeholder="Kosongkan untuk teks uji standar"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-sky-500 focus:outline-none text-xs sm:text-sm text-slate-900"
+                />
+              </div>
+            </div>
+
+            {notifTestScope === "target" && (
+              <div className="space-y-1">
+                <label
+                  htmlFor="admin-notif-target"
+                  className="block text-[11px] font-bold text-slate-600"
+                >
+                  Target user_id atau Email Terdaftar di push_subscriptions
+                </label>
+                <input
+                  id="admin-notif-target"
+                  type="text"
+                  list="admin-push-subscribers-list"
+                  value={notifTargetInput}
+                  onChange={(e) => setNotifTargetInput(e.target.value)}
+                  disabled={notifTesting}
+                  placeholder="Masukkan uid Firebase atau email (contoh: user@gmail.com)"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-sky-500 focus:outline-none text-xs sm:text-sm text-slate-900"
+                />
+                {notifStatus?.subscribers && notifStatus.subscribers.length > 0 && (
+                  <datalist id="admin-push-subscribers-list">
+                    {notifStatus.subscribers.map((sub) => (
+                      <option
+                        key={sub.uid}
+                        value={sub.email || sub.uid}
+                      >
+                        {`${sub.displayName} (${sub.deviceCount} perangkat)`}
+                      </option>
+                    ))}
+                  </datalist>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-0.5">
+              <p className="text-[11px] text-slate-500">
+                {notifTestScope === "current_device" ? (
+                  <span className="inline-flex items-center gap-1">
+                    <Smartphone className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                    <span>Menguji notifikasi langsung ke browser admin yang sedang dipakai.</span>
+                  </span>
+                ) : (
+                  <span>
+                    Menggunakan timeout otomatis 12 detik agar dashboard tetap responsif.
+                  </span>
+                )}
+              </p>
+
+              <button
+                type="submit"
+                disabled={notifTesting}
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
+              >
+                {notifTesting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
+                <span>
+                  {notifTesting ? "Sedang Mengirim..." : "Test Push Notification"}
+                </span>
+              </button>
+            </div>
+          </form>
+
+          {notifTestResult && (
+            <div
+              role="status"
+              className={`rounded-xl border p-3.5 text-xs flex items-start gap-2.5 ${
+                notifTestResult.status === "success"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                  : notifTestResult.status === "sending"
+                    ? "border-sky-200 bg-sky-50 text-sky-900"
+                    : "border-rose-200 bg-rose-50 text-rose-900"
+              }`}
+            >
+              {notifTestResult.status === "success" ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              ) : notifTestResult.status === "sending" ? (
+                <Loader2 className="w-4 h-4 text-sky-600 shrink-0 mt-0.5 animate-spin" />
+              ) : (
+                <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-extrabold">{notifTestResult.title}</span>
+                  {notifTestResult.checkedAt && (
+                    <span className="text-[11px] opacity-75 tabular-nums">
+                      ({formatDateTimeId(notifTestResult.checkedAt)})
+                    </span>
+                  )}
+                </div>
+                <p className="leading-relaxed">{notifTestResult.detail}</p>
+              </div>
+            </div>
+          )}
         </section>
 
         {usersError && (

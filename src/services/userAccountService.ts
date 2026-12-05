@@ -1639,16 +1639,27 @@ export interface AdminNotifTestStatusPayload {
     firebaseVapidKey: string;
     webPushConfigured: boolean;
     fcmConfigured: boolean;
+    webhookConfigured?: boolean;
   };
   registeredUserCount: number;
   registeredDeviceCount: number;
+  storageMode?: "supabase" | "memory";
+  subscribers?: Array<{
+    uid: string;
+    email: string;
+    displayName: string;
+    isPremium: boolean;
+    deviceCount: number;
+  }>;
   logs: import("../types").AdminNotifTestLogEntry[];
 }
 
 export interface AdminNotifTestDispatchPayload {
   ok: boolean;
   dispatchedCount: number;
+  attemptedCount?: number;
   serverConfigured: boolean;
+  webhookConfigured?: boolean;
   canLocalPreview?: boolean;
   entry?: import("../types").AdminNotifTestLogEntry;
   previewPayload?: {
@@ -1668,17 +1679,42 @@ export interface AdminNotifTestDispatchPayload {
   logs: import("../types").AdminNotifTestLogEntry[];
 }
 
+async function fetchAdminWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 12000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(
+        `Waktu habis (timeout ${Math.round(timeoutMs / 1000)} detik). Periksa koneksi atau endpoint notifikasi.`
+      );
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function fetchAdminNotifTestStatus(
   token: string
 ): Promise<AdminNotifTestStatusPayload> {
-  const res = await fetch(buildApiUrl(`/api/admin/notif-test?_t=${Date.now()}`), {
-    method: "GET",
-    cache: "no-store",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${token}`,
+  const res = await fetchAdminWithTimeout(
+    buildApiUrl(`/api/admin/notif-test?_t=${Date.now()}`),
+    {
+      method: "GET",
+      cache: "no-store",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+      },
     },
-  });
+    10000
+  );
   return parseSafeAdminJson<AdminNotifTestStatusPayload>(res);
 }
 
@@ -1686,6 +1722,7 @@ export async function triggerAdminNotifTest(
   token: string,
   payload: {
     mode: "group" | "dm";
+    targetScope?: "target" | "active_subscriptions" | "webhook_pipeline";
     targetUserId?: string;
     targetToken?: string;
     targetSubscription?: unknown;
@@ -1694,15 +1731,19 @@ export async function triggerAdminNotifTest(
     allowLocalPreviewFallback?: boolean;
   }
 ): Promise<AdminNotifTestDispatchPayload> {
-  const res = await fetch(buildApiUrl("/api/admin/notif-test"), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      Authorization: `Bearer ${token}`,
+  const res = await fetchAdminWithTimeout(
+    buildApiUrl("/api/admin/notif-test"),
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
     },
-    body: JSON.stringify(payload),
-  });
+    12000
+  );
   return parseSafeAdminJson<AdminNotifTestDispatchPayload>(res);
 }
 
@@ -1715,18 +1756,22 @@ export async function recordAdminNotifLocalPreview(
     detail: string;
   }
 ): Promise<{ ok: boolean; logs: import("../types").AdminNotifTestLogEntry[] }> {
-  const res = await fetch(buildApiUrl("/api/admin/notif-test"), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      Authorization: `Bearer ${token}`,
+  const res = await fetchAdminWithTimeout(
+    buildApiUrl("/api/admin/notif-test"),
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        action: "record-local-preview",
+        ...payload,
+      }),
     },
-    body: JSON.stringify({
-      action: "record-local-preview",
-      ...payload,
-    }),
-  });
+    8000
+  );
   return parseSafeAdminJson<{
     ok: boolean;
     logs: import("../types").AdminNotifTestLogEntry[];
