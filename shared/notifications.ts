@@ -1,3 +1,4 @@
+import firebaseConfig from "../firebase-applet-config.json";
 import {
   constantTimeEqual,
   isSafeOutboundWebhookUrl,
@@ -695,7 +696,9 @@ export async function sendFcmNotification(params: {
   }
 
   const projectId =
-    readEnvStr(params.env, "FIREBASE_PROJECT_ID") || "gen-lang-client-0468097028";
+    readEnvStr(params.env, "FIREBASE_PROJECT_ID") ||
+    firebaseConfig.projectId ||
+    "gen-lang-client-0567877745";
   const fcmClientEmail = readEnvStr(params.env, "FIREBASE_CLIENT_EMAIL");
   const fcmPrivateKey = readEnvStr(params.env, "FIREBASE_PRIVATE_KEY");
   const legacyServerKey = readEnvStr(params.env, "FCM_SERVER_KEY");

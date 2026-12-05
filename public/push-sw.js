@@ -1,6 +1,16 @@
 /* eslint-disable no-restricted-globals */
 // Superlingo Web Push & FCM Background Notification Service Worker
 
+const SUPERLINGO_FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyBubK4ecZSp6gUUU1VSmUtGk87jRukXNRI',
+  authDomain: 'gen-lang-client-0567877745.firebaseapp.com',
+  projectId: 'gen-lang-client-0567877745',
+  storageBucket: 'gen-lang-client-0567877745.firebasestorage.app',
+  messagingSenderId: '677193685613',
+  appId: '1:677193685613:web:3a31f597085caf020dbd64',
+};
+self.__SUPERLINGO_FIREBASE_CONFIG__ = SUPERLINGO_FIREBASE_CONFIG;
+
 self.addEventListener('push', function (event) {
   let raw = {};
   try {
