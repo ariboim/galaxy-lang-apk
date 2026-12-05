@@ -72,6 +72,7 @@ import {
   isPushSupportedInBrowser,
   syncExistingPushSubscriptionSilently,
 } from "../services/notificationService";
+import { playClubMessageSound } from "../utils/notificationSound";
 
 interface SuperlingoClubViewProps {
   activeLanguage: LanguageItem;
@@ -274,6 +275,11 @@ export function SuperlingoClubView({
   const avatarVersionsRef = useRef<Record<string, number>>({});
   const attemptedThreadAvatarUidsRef = useRef<Set<string>>(new Set());
   const lastConsumedDeepLinkNonceRef = useRef<number>(0);
+  const seenMessageIdsRef = useRef<Set<string>>(new Set());
+  const groupHistoryReadyRef = useRef(false);
+  const dmReadyPeerUidRef = useRef<string | null>(null);
+  const selfUidRef = useRef<string>("");
+  const blockedSetRef = useRef<Set<string>>(new Set());
 
   const virtualKeyboard = useMemo(
     () => getVirtualKeyboardConfig(practiceLang.code),
@@ -284,6 +290,57 @@ export function SuperlingoClubView({
   const onlineUidSet = useMemo(
     () => new Set(onlineMembers.map((m) => m.uid)),
     [onlineMembers]
+  );
+
+  useEffect(() => {
+    selfUidRef.current = selfUid;
+  }, [selfUid]);
+
+  useEffect(() => {
+    blockedSetRef.current = blockedSet;
+  }, [blockedSet]);
+
+  const recordSeenMessages = useCallback((messages: ClubMessage[] | undefined) => {
+    if (!messages || messages.length === 0) return;
+    for (const m of messages) {
+      if (m?.id) {
+        seenMessageIdsRef.current.add(m.id);
+      }
+    }
+  }, []);
+
+  const handleIncomingDeltaMessages = useCallback(
+    (
+      messages: ClubMessage[] | undefined,
+      expectedChannel: ClubChannelType,
+      expectedPeerUid?: string
+    ) => {
+      if (!messages || messages.length === 0) return;
+      const roomReady =
+        expectedChannel === "group"
+          ? groupHistoryReadyRef.current
+          : Boolean(expectedPeerUid && dmReadyPeerUidRef.current === expectedPeerUid);
+
+      let hasNewFromOther = false;
+      for (const m of messages) {
+        if (!m?.id) continue;
+        const alreadySeen = seenMessageIdsRef.current.has(m.id);
+        seenMessageIdsRef.current.add(m.id);
+        if (
+          roomReady &&
+          !alreadySeen &&
+          m.senderUid &&
+          m.senderUid !== selfUidRef.current &&
+          !blockedSetRef.current.has(m.senderUid)
+        ) {
+          hasNewFromOther = true;
+        }
+      }
+      if (hasNewFromOther) {
+        playClubMessageSound();
+      }
+    },
+    []
   );
 
   const openAvatarViewer = useCallback(
@@ -369,6 +426,8 @@ export function SuperlingoClubView({
       setDailyTopic(data.dailyTopic);
       setOnlineMembers(data.onlineMembers || []);
       setOnlineCount(data.onlineCount || data.onlineMembers?.length || 1);
+      recordSeenMessages(data.messages);
+      groupHistoryReadyRef.current = true;
       setGroupMessages(data.messages || []);
       setGroupHasMore(Boolean(data.hasMore));
       setDmThreads(data.dmThreads || []);
@@ -524,14 +583,16 @@ export function SuperlingoClubView({
 
     const runHeartbeat = () => {
       if (document.visibilityState !== "visible") return;
+      const reqChannel = channelType;
+      const reqPeerUid = reqChannel === "dm" ? activeDmPeer?.uid : undefined;
       const afterMs =
-        channelType === "dm"
+        reqChannel === "dm"
           ? lastDmCreatedAtRef.current
           : lastGroupCreatedAtRef.current;
       void sendClubHeartbeat({
         langCode: practiceLangCode,
-        channelType,
-        peerUid: channelType === "dm" ? activeDmPeer?.uid : undefined,
+        channelType: reqChannel,
+        peerUid: reqPeerUid,
         afterMs: afterMs > 0 ? afterMs : undefined,
       })
         .then((res) => {
@@ -540,7 +601,8 @@ export function SuperlingoClubView({
           setDmThreads(res.dmThreads || []);
           setBlockedUids(res.blockedUids || []);
           if (res.newMessages && res.newMessages.length > 0) {
-            if (channelType === "dm") {
+            handleIncomingDeltaMessages(res.newMessages, reqChannel, reqPeerUid);
+            if (reqChannel === "dm") {
               setDmMessages((prev) =>
                 mergeUniqueMessages(prev, res.newMessages, "append")
               );
@@ -569,6 +631,7 @@ export function SuperlingoClubView({
     activeDmPeer?.uid,
     bootstrapError,
     channelType,
+    handleIncomingDeltaMessages,
     loadingBootstrap,
     practiceLangCode,
   ]);
@@ -580,19 +643,22 @@ export function SuperlingoClubView({
 
     const timer = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
+      const reqChannel = channelType;
+      const reqPeerUid = reqChannel === "dm" ? activeDmPeer?.uid : undefined;
       const afterMs =
-        channelType === "dm"
+        reqChannel === "dm"
           ? lastDmCreatedAtRef.current
           : lastGroupCreatedAtRef.current;
       void fetchClubMessages({
-        channelType,
-        peerUid: channelType === "dm" ? activeDmPeer?.uid : undefined,
+        channelType: reqChannel,
+        peerUid: reqPeerUid,
         afterMs: afterMs > 0 ? afterMs : undefined,
         limit: 25,
       })
         .then((res) => {
           if (res.messages && res.messages.length > 0) {
-            if (channelType === "dm") {
+            handleIncomingDeltaMessages(res.messages, reqChannel, reqPeerUid);
+            if (reqChannel === "dm") {
               setDmMessages((prev) =>
                 mergeUniqueMessages(prev, res.messages, "append")
               );
@@ -607,7 +673,13 @@ export function SuperlingoClubView({
     }, DELTA_POLL_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
-  }, [activeDmPeer?.uid, bootstrapError, channelType, loadingBootstrap]);
+  }, [
+    activeDmPeer?.uid,
+    bootstrapError,
+    channelType,
+    handleIncomingDeltaMessages,
+    loadingBootstrap,
+  ]);
 
   const activeTranslateTarget = useMemo(() => {
     if (translateTargetLang === "id") return "id";
@@ -697,6 +769,7 @@ export function SuperlingoClubView({
       setDmMessages([]);
       setDmHasMore(false);
       setLoadingDmRoom(true);
+      dmReadyPeerUidRef.current = null;
       forceScrollNextRef.current = true;
       try {
         const res = await fetchClubMessages({
@@ -704,6 +777,8 @@ export function SuperlingoClubView({
           peerUid: peer.uid,
           limit: 25,
         });
+        recordSeenMessages(res.messages);
+        dmReadyPeerUidRef.current = peer.uid;
         setDmMessages(res.messages || []);
         setDmHasMore(Boolean(res.hasMore));
       } catch (err) {
@@ -797,6 +872,7 @@ export function SuperlingoClubView({
         beforeMs: oldest.createdAtMs,
         limit: 25,
       });
+      recordSeenMessages(res.messages);
       if (channelType === "dm") {
         setDmMessages((prev) => mergeUniqueMessages(prev, res.messages, "prepend"));
         setDmHasMore(Boolean(res.hasMore));
@@ -855,6 +931,7 @@ export function SuperlingoClubView({
         langCode: practiceLangCode,
         content: cleanText,
       });
+      recordSeenMessages([created]);
       if (channelType === "dm") {
         setDmMessages((prev) => mergeUniqueMessages(prev, [created], "append"));
       } else {

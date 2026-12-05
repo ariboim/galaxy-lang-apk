@@ -33,6 +33,7 @@ import {
   type AdminNotifTestStatusPayload,
 } from "../services/userAccountService";
 import type { AdminNotifTestLogEntry, ClubChannelType } from "../types";
+import { playClubMessageSound } from "../utils/notificationSound";
 import { AppFooter } from "./AppFooter";
 
 interface AdminNotifTestPageProps {
@@ -163,6 +164,7 @@ export function AdminNotifTestPage({
     if (!adminToken || runningMode) return;
     setRunningMode(mode);
     setFeedback(null);
+    playClubMessageSound();
 
     try {
       const trimmedUserId = targetUserId.trim();

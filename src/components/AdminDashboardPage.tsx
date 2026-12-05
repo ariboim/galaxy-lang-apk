@@ -46,6 +46,7 @@ import {
   type AdminNotifTestStatusPayload,
 } from "../services/userAccountService";
 import type { AdminDurationDays, AdminManagedUser, ClubChannelType } from "../types";
+import { playClubMessageSound } from "../utils/notificationSound";
 import { AppFooter } from "./AppFooter";
 
 interface AdminDashboardPageProps {
@@ -651,6 +652,7 @@ export function AdminDashboardPage({
     }
 
     setNotifTesting(true);
+    playClubMessageSound();
     setNotifTestResult({
       status: "sending",
       title: "Sedang Mengirim...",
