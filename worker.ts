@@ -29,6 +29,12 @@ import { onRequest as onClubCheckSentenceRequest } from "./functions/api/club/ch
 import { onRequest as onClubTranslateRequest } from "./functions/api/club/translate";
 import { onRequest as onClubAvatarsRequest } from "./functions/api/club/avatars";
 import { onRequest as onProfileAvatarRequest } from "./functions/api/profile/avatar";
+import { onRequest as onNotifConfigRequest } from "./functions/api/notifications/config";
+import { onRequest as onNotifSubscribeRequest } from "./functions/api/notifications/subscribe";
+import { onRequest as onNotifUnsubscribeRequest } from "./functions/api/notifications/unsubscribe";
+import { onRequest as onNotifStatusRequest } from "./functions/api/notifications/status";
+import { onRequest as onNotifWebhookRequest } from "./functions/api/notifications/webhook";
+import { onRequest as onAdminNotifTestRequest } from "./functions/api/admin/notif-test";
 import { onRequest as onFirebaseAuthProxyRequest } from "./functions/__/auth/[[path]]";
 import { onRequest as onFirebaseInitProxyRequest } from "./functions/__/firebase/[[path]]";
 
@@ -68,6 +74,14 @@ interface WorkerEnv {
   GROQ_API_KEY?: string | { get?: () => Promise<string> };
   GROQ_KEY?: string | { get?: () => Promise<string> };
   GROQ_MODEL?: string;
+  WEB_PUSH_VAPID_PUBLIC_KEY?: string;
+  WEB_PUSH_VAPID_PRIVATE_KEY?: string;
+  WEB_PUSH_SUBJECT?: string;
+  VITE_FIREBASE_VAPID_KEY?: string;
+  FCM_SERVER_KEY?: string;
+  FIREBASE_CLIENT_EMAIL?: string;
+  FIREBASE_PRIVATE_KEY?: string;
+  SUPABASE_WEBHOOK_SECRET?: string;
   [key: string]: unknown;
 }
 
@@ -198,7 +212,7 @@ export default {
       }
 
       if (pathname === "/api/club/messages") {
-        return await onClubMessagesRequest({ request, env });
+        return await onClubMessagesRequest({ request, env, waitUntil });
       }
 
       if (pathname === "/api/club/moderate") {
@@ -219,6 +233,30 @@ export default {
 
       if (pathname === "/api/profile/avatar") {
         return await onProfileAvatarRequest({ request, env });
+      }
+
+      if (pathname === "/api/notifications/config") {
+        return await onNotifConfigRequest({ request, env });
+      }
+
+      if (pathname === "/api/notifications/subscribe") {
+        return await onNotifSubscribeRequest({ request, env });
+      }
+
+      if (pathname === "/api/notifications/unsubscribe") {
+        return await onNotifUnsubscribeRequest({ request, env });
+      }
+
+      if (pathname === "/api/notifications/status") {
+        return await onNotifStatusRequest({ request, env });
+      }
+
+      if (pathname === "/api/notifications/webhook") {
+        return await onNotifWebhookRequest({ request, env, waitUntil });
+      }
+
+      if (pathname === "/api/admin/notif-test") {
+        return await onAdminNotifTestRequest({ request, env });
       }
 
       if (pathname.startsWith("/__/auth/")) {

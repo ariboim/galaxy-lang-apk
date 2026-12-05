@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Ban,
+  BellRing,
   CalendarPlus,
   CheckCircle2,
   Clock,
@@ -37,6 +38,10 @@ import type { AdminDurationDays, AdminManagedUser } from "../types";
 import { AppFooter } from "./AppFooter";
 
 interface AdminDashboardPageProps {
+  externalAdminToken?: string | null;
+  externalAdminUsername?: string;
+  onAdminAuthChange?: (token: string | null, username: string) => void;
+  onOpenNotifTest?: () => void;
   onNavigateHome: () => void;
 }
 
@@ -285,9 +290,46 @@ function previewExpiryText(user: AdminManagedUser, days: AdminDurationDays): str
     : `Mulai hari ini -> ${formatted}`;
 }
 
-export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) {
-  const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [adminUsername, setAdminUsername] = useState<string>("");
+export function AdminDashboardPage({
+  externalAdminToken,
+  externalAdminUsername,
+  onAdminAuthChange,
+  onOpenNotifTest,
+  onNavigateHome,
+}: AdminDashboardPageProps) {
+  const [internalAdminToken, setInternalAdminToken] = useState<string | null>(
+    externalAdminToken ?? null
+  );
+  const [internalAdminUsername, setInternalAdminUsername] = useState<string>(
+    externalAdminUsername ?? ""
+  );
+
+  const adminToken =
+    externalAdminToken !== undefined ? externalAdminToken : internalAdminToken;
+  const adminUsername =
+    externalAdminToken !== undefined
+      ? externalAdminUsername || internalAdminUsername
+      : internalAdminUsername;
+
+  const setAdminToken = useCallback(
+    (nextToken: string | null) => {
+      setInternalAdminToken(nextToken);
+      if (onAdminAuthChange) {
+        onAdminAuthChange(
+          nextToken,
+          nextToken ? externalAdminUsername || internalAdminUsername : ""
+        );
+      }
+    },
+    [externalAdminUsername, internalAdminUsername, onAdminAuthChange]
+  );
+
+  const setAdminUsername = useCallback(
+    (nextUsername: string) => {
+      setInternalAdminUsername(nextUsername);
+    },
+    []
+  );
 
   // Login form state
   const [loginUsername, setLoginUsername] = useState("");
@@ -507,8 +549,11 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
     setLoggingIn(true);
     try {
       const session = await loginAdminSession(cleanUser, loginPassword);
-      setAdminUsername(session.username);
-      setAdminToken(session.token);
+      setInternalAdminUsername(session.username);
+      setInternalAdminToken(session.token);
+      if (onAdminAuthChange) {
+        onAdminAuthChange(session.token, session.username);
+      }
       setLoginPassword("");
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : "Login admin gagal.");
@@ -523,8 +568,11 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
       fetchAbortRef.current = null;
     }
     clearAdminSessionSnapshot();
-    setAdminToken(null);
-    setAdminUsername("");
+    setInternalAdminToken(null);
+    setInternalAdminUsername("");
+    if (onAdminAuthChange) {
+      onAdminAuthChange(null, "");
+    }
     setLoginUsername("");
     setLoginPassword("");
     setUsers([]);
@@ -1046,6 +1094,17 @@ export function AdminDashboardPage({ onNavigateHome }: AdminDashboardPageProps) 
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenNotifTest && (
+              <button
+                type="button"
+                onClick={onOpenNotifTest}
+                className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-xs font-bold text-sky-800 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <BellRing className="w-3.5 h-3.5 text-sky-700" />
+                <span className="hidden sm:inline">Uji Notifikasi</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={openChangePasswordModal}

@@ -292,6 +292,8 @@ export interface ClubOnlineMember {
   lastSeenAtMs: number;
   isSelf?: boolean;
   avatarVersion?: number;
+  activeChannelType?: ClubChannelType;
+  activePeerUid?: string;
 }
 
 export interface ClubMessage {
@@ -367,4 +369,38 @@ export interface ClubBootstrapResponse {
   storageMode: "supabase" | "memory";
 }
 
+export interface ClubDeepLinkTarget {
+  channelType: ClubChannelType;
+  peerUid?: string;
+  peerName?: string;
+  peerLangCode?: string;
+  nonce: number;
+}
+
+export interface NotificationConfigResponse {
+  ok: boolean;
+  vapidPublicKey: string;
+  firebaseVapidKey: string;
+  webPushConfigured: boolean;
+  fcmConfigured: boolean;
+}
+
+export interface NotificationStatusResponse {
+  ok: boolean;
+  subscribed: boolean;
+  deviceCount: number;
+  hasWebPush: boolean;
+  hasFcmToken: boolean;
+  storageMode?: "supabase" | "memory";
+}
+
+export interface AdminNotifTestLogEntry {
+  id: string;
+  timestampIso: string;
+  mode: ClubChannelType;
+  target: string;
+  transport: "webpush" | "fcm" | "local_preview" | "none";
+  status: "Sukses" | "Gagal";
+  detail: string;
+}
 

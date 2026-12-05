@@ -24,6 +24,7 @@ export default defineConfig(() => {
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
           'superlingo-logo.png',
+          'push-sw.js',
         ],
         manifest: {
           id: '/',
@@ -88,6 +89,7 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
+          importScripts: ['/push-sw.js'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//, /^\/__\//],
           runtimeCaching: [

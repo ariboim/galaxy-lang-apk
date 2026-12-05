@@ -23,6 +23,7 @@ import {
 export interface EdgeClubContext {
   request: Request;
   env: ClubEnv;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 function jsonResponse(
@@ -231,6 +232,7 @@ export async function handleClubMessages(
         typeof body.recipientName === "string" ? body.recipientName : undefined,
       langCode: typeof body.langCode === "string" ? body.langCode : undefined,
       content: body.content,
+      waitUntil: context.waitUntil,
     });
     return jsonResponse(result.status, result.body, request);
   } catch (err) {

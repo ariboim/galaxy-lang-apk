@@ -83,6 +83,7 @@ export function getAuthRedirectCallbackUrl(): string {
 }
 
 const app = getApps().length > 0 ? getApps()[0] : initializeApp(resolvedFirebaseConfig);
+export const firebaseApp = app;
 
 export const auth = getAuth(app);
 auth.useDeviceLanguage();

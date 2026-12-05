@@ -12,6 +12,8 @@ import {
   ArrowDown,
   ArrowLeft,
   Ban,
+  Bell,
+  BellOff,
   Check,
   ChevronDown,
   ChevronUp,
@@ -46,6 +48,7 @@ import type {
   ClubBlockedPeer,
   ClubChannelType,
   ClubDailyTopic,
+  ClubDeepLinkTarget,
   ClubDirectThreadSummary,
   ClubMessage,
   ClubOnlineMember,
@@ -62,12 +65,21 @@ import {
   applyVirtualKeyInsertion,
   TutorVirtualKeyboard,
 } from "./TutorVirtualKeyboard";
+import {
+  enableUserPushNotifications,
+  fetchUserNotificationStatus,
+  getBrowserNotificationPermission,
+  isPushSupportedInBrowser,
+  syncExistingPushSubscriptionSilently,
+} from "../services/notificationService";
 
 interface SuperlingoClubViewProps {
   activeLanguage: LanguageItem;
   userName?: string;
   userEmail?: string;
   userPhotoDataUrl?: string;
+  initialDeepLink?: ClubDeepLinkTarget | null;
+  onDeepLinkConsumed?: () => void;
   onBack: () => void;
 }
 
@@ -149,6 +161,8 @@ export function SuperlingoClubView({
   userName,
   userEmail,
   userPhotoDataUrl,
+  initialDeepLink = null,
+  onDeepLinkConsumed,
   onBack,
 }: SuperlingoClubViewProps) {
   const [practiceLangCode, setPracticeLangCode] = useState<string>(
@@ -243,6 +257,14 @@ export function SuperlingoClubView({
   } | null>(null);
 
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [notifPermission, setNotifPermission] = useState<
+    NotificationPermission | "unsupported"
+  >(() => getBrowserNotificationPermission());
+  const [notifSubscribed, setNotifSubscribed] = useState(false);
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [notifBannerDismissed, setNotifBannerDismissed] = useState(false);
+  const [notifBannerMessage, setNotifBannerMessage] = useState<string | null>(null);
+
   const feedRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const isNearBottomRef = useRef(true);
@@ -251,6 +273,7 @@ export function SuperlingoClubView({
   const lastDmCreatedAtRef = useRef<number>(0);
   const avatarVersionsRef = useRef<Record<string, number>>({});
   const attemptedThreadAvatarUidsRef = useRef<Set<string>>(new Set());
+  const lastConsumedDeepLinkNonceRef = useRef<number>(0);
 
   const virtualKeyboard = useMemo(
     () => getVirtualKeyboardConfig(practiceLang.code),
@@ -657,45 +680,108 @@ export function SuperlingoClubView({
     }
   };
 
-  const handleOpenDmWithPeer = async (peer: {
-    uid: string;
-    name: string;
-    langCode: string;
-  }) => {
-    if (!peer.uid || peer.uid === selfUid) return;
-    if (blockedSet.has(peer.uid)) {
-      setComposerFeedback({
-        tone: "error",
-        text: "Buka blokir pengguna terlebih dahulu untuk memulai chat privat.",
-      });
-      return;
+  const handleOpenDmWithPeer = useCallback(
+    async (peer: { uid: string; name: string; langCode: string }) => {
+      if (!peer.uid || peer.uid === selfUid) return;
+      if (blockedSet.has(peer.uid)) {
+        setComposerFeedback({
+          tone: "error",
+          text: "Buka blokir pengguna terlebih dahulu untuk memulai chat privat.",
+        });
+        return;
+      }
+      setMembersModalOpen(false);
+      setActivePeerMenu(null);
+      setChannelType("dm");
+      setActiveDmPeer(peer);
+      setDmMessages([]);
+      setDmHasMore(false);
+      setLoadingDmRoom(true);
+      forceScrollNextRef.current = true;
+      try {
+        const res = await fetchClubMessages({
+          channelType: "dm",
+          peerUid: peer.uid,
+          limit: 25,
+        });
+        setDmMessages(res.messages || []);
+        setDmHasMore(Boolean(res.hasMore));
+      } catch (err) {
+        setComposerFeedback({
+          tone: "error",
+          text:
+            err instanceof Error ? err.message : "Gagal membuka chat privat.",
+        });
+      } finally {
+        setLoadingDmRoom(false);
+      }
+    },
+    [blockedSet, selfUid]
+  );
+
+  useEffect(() => {
+    if (!isPushSupportedInBrowser()) return;
+    let active = true;
+    const perm = getBrowserNotificationPermission();
+    setNotifPermission(perm);
+    if (perm === "granted") {
+      void syncExistingPushSubscriptionSilently();
     }
-    setMembersModalOpen(false);
-    setActivePeerMenu(null);
-    setChannelType("dm");
-    setActiveDmPeer(peer);
-    setDmMessages([]);
-    setDmHasMore(false);
-    setLoadingDmRoom(true);
-    forceScrollNextRef.current = true;
+    void fetchUserNotificationStatus().then((status) => {
+      if (active && status) {
+        setNotifSubscribed(Boolean(status.subscribed));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleEnableClubNotifications = async () => {
+    if (notifBusy) return;
+    setNotifBusy(true);
+    setNotifBannerMessage(null);
     try {
-      const res = await fetchClubMessages({
-        channelType: "dm",
-        peerUid: peer.uid,
-        limit: 25,
-      });
-      setDmMessages(res.messages || []);
-      setDmHasMore(Boolean(res.hasMore));
-    } catch (err) {
-      setComposerFeedback({
-        tone: "error",
-        text:
-          err instanceof Error ? err.message : "Gagal membuka chat privat.",
-      });
+      const res = await enableUserPushNotifications({ requestPermission: true });
+      setNotifPermission(res.permission);
+      setNotifSubscribed(Boolean(res.subscribedOnServer));
+      setNotifBannerMessage(res.message);
+      if (res.ok && res.subscribedOnServer) {
+        window.setTimeout(() => setNotifBannerDismissed(true), 2500);
+      }
     } finally {
-      setLoadingDmRoom(false);
+      setNotifBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (!initialDeepLink || loadingBootstrap || bootstrapError || !selfUid) {
+      return;
+    }
+    if (lastConsumedDeepLinkNonceRef.current === initialDeepLink.nonce) {
+      return;
+    }
+    lastConsumedDeepLinkNonceRef.current = initialDeepLink.nonce;
+
+    if (initialDeepLink.channelType === "dm" && initialDeepLink.peerUid) {
+      void handleOpenDmWithPeer({
+        uid: initialDeepLink.peerUid,
+        name: initialDeepLink.peerName || "Member",
+        langCode: initialDeepLink.peerLangCode || "en",
+      });
+    } else {
+      setActiveDmPeer(null);
+      setChannelType("group");
+    }
+    onDeepLinkConsumed?.();
+  }, [
+    bootstrapError,
+    handleOpenDmWithPeer,
+    initialDeepLink,
+    loadingBootstrap,
+    onDeepLinkConsumed,
+    selfUid,
+  ]);
 
   const handleLoadOlderMessages = async () => {
     const oldest = currentMessages[0];
@@ -1144,6 +1230,48 @@ export function SuperlingoClubView({
           )}
         </button>
       </div>
+
+      {/* Compact Push Notification Prompt (Visible if supported and not yet active/dismissed) */}
+      {isPushSupportedInBrowser() &&
+        !notifBannerDismissed &&
+        !(notifPermission === "granted" && notifSubscribed && !notifBannerMessage) && (
+          <div className="shrink-0 px-2.5 sm:px-4 py-2 bg-emerald-50/80 border-b border-emerald-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              {notifPermission === "denied" ? (
+                <BellOff className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+              ) : (
+                <Bell className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+              )}
+              <p className="text-[11px] font-semibold text-slate-700 truncate">
+                {notifBannerMessage ||
+                  (notifPermission === "denied"
+                    ? "Izin notifikasi diblokir browser — buka pengaturan situs untuk menyalakan."
+                    : "Nyalakan notifikasi agar tidak ketinggalan chat baru di Club.")}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {notifPermission !== "denied" && (
+                <button
+                  type="button"
+                  disabled={notifBusy}
+                  onClick={() => void handleEnableClubNotifications()}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {notifBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                  <span>Aktifkan Notifikasi</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setNotifBannerDismissed(true)}
+                aria-label="Tutup banner notifikasi"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-white/80 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Main Content Body */}
       {loadingBootstrap ? (

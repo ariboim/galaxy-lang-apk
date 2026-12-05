@@ -1631,4 +1631,107 @@ export async function changeAdminPasswordViaApi(
   }>(res);
 }
 
+export interface AdminNotifTestStatusPayload {
+  ok: boolean;
+  config: {
+    ok: boolean;
+    vapidPublicKey: string;
+    firebaseVapidKey: string;
+    webPushConfigured: boolean;
+    fcmConfigured: boolean;
+  };
+  registeredUserCount: number;
+  registeredDeviceCount: number;
+  logs: import("../types").AdminNotifTestLogEntry[];
+}
+
+export interface AdminNotifTestDispatchPayload {
+  ok: boolean;
+  dispatchedCount: number;
+  serverConfigured: boolean;
+  canLocalPreview?: boolean;
+  entry?: import("../types").AdminNotifTestLogEntry;
+  previewPayload?: {
+    title: string;
+    body: string;
+    tag: string;
+    url: string;
+    channelType: "group" | "dm";
+    messageId: string;
+    senderUid?: string;
+    senderName?: string;
+    peerUid?: string;
+    peerName?: string;
+    peerLang?: string;
+    isTest?: boolean;
+  };
+  logs: import("../types").AdminNotifTestLogEntry[];
+}
+
+export async function fetchAdminNotifTestStatus(
+  token: string
+): Promise<AdminNotifTestStatusPayload> {
+  const res = await fetch(buildApiUrl(`/api/admin/notif-test?_t=${Date.now()}`), {
+    method: "GET",
+    cache: "no-store",
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  return parseSafeAdminJson<AdminNotifTestStatusPayload>(res);
+}
+
+export async function triggerAdminNotifTest(
+  token: string,
+  payload: {
+    mode: "group" | "dm";
+    targetUserId?: string;
+    targetToken?: string;
+    targetSubscription?: unknown;
+    senderName?: string;
+    messageContent?: string;
+    allowLocalPreviewFallback?: boolean;
+  }
+): Promise<AdminNotifTestDispatchPayload> {
+  const res = await fetch(buildApiUrl("/api/admin/notif-test"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  return parseSafeAdminJson<AdminNotifTestDispatchPayload>(res);
+}
+
+export async function recordAdminNotifLocalPreview(
+  token: string,
+  payload: {
+    mode: "group" | "dm";
+    target: string;
+    previewOk: boolean;
+    detail: string;
+  }
+): Promise<{ ok: boolean; logs: import("../types").AdminNotifTestLogEntry[] }> {
+  const res = await fetch(buildApiUrl("/api/admin/notif-test"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      action: "record-local-preview",
+      ...payload,
+    }),
+  });
+  return parseSafeAdminJson<{
+    ok: boolean;
+    logs: import("../types").AdminNotifTestLogEntry[];
+  }>(res);
+}
+
+
 

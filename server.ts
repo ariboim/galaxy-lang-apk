@@ -62,6 +62,17 @@ import {
   type ClubCallerIdentity,
   type ClubEnv,
 } from "./shared/club.ts";
+import {
+  getAdminNotificationTestStatus,
+  getPublicNotificationConfig,
+  getUserNotificationStatus,
+  handleSupabaseNotificationWebhook,
+  recordAdminLocalPreviewLog,
+  removeUserNotificationSubscription,
+  runAdminNotificationTest,
+  upsertUserNotificationSubscription,
+  type NotificationEnv,
+} from "./shared/notifications.ts";
 
 const firebaseAdminApp =
   getApps().length > 0
@@ -702,7 +713,7 @@ async function startServer() {
     }
   }
 
-  function getServerTutorEnv(): AdminEnv & GroqTutorEnv & ClubEnv {
+  function getServerTutorEnv(): AdminEnv & GroqTutorEnv & ClubEnv & NotificationEnv {
     return {
       SUPABASE_URL: process.env.SUPABASE_URL,
       SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
@@ -715,6 +726,15 @@ async function startServer() {
       GROQ_KEY: process.env.GROQ_KEY,
       GROQ_MODEL: process.env.GROQ_MODEL,
       FIREBASE_PROJECT_ID: process.env.FIREBASE_PROJECT_ID,
+      WEB_PUSH_VAPID_PUBLIC_KEY: process.env.WEB_PUSH_VAPID_PUBLIC_KEY,
+      WEB_PUSH_VAPID_PRIVATE_KEY: process.env.WEB_PUSH_VAPID_PRIVATE_KEY,
+      WEB_PUSH_SUBJECT: process.env.WEB_PUSH_SUBJECT,
+      VITE_FIREBASE_VAPID_KEY: process.env.VITE_FIREBASE_VAPID_KEY,
+      FCM_SERVER_KEY: process.env.FCM_SERVER_KEY,
+      FIREBASE_CLIENT_EMAIL: process.env.FIREBASE_CLIENT_EMAIL,
+      FIREBASE_PRIVATE_KEY: process.env.FIREBASE_PRIVATE_KEY,
+      SUPABASE_WEBHOOK_SECRET: process.env.SUPABASE_WEBHOOK_SECRET,
+      APP_URL: process.env.APP_URL,
     };
   }
 
@@ -1266,6 +1286,129 @@ async function startServer() {
           error instanceof Error
             ? error.message
             : "Gagal memuat foto profil member Club.",
+      });
+    }
+  });
+
+  app.get("/api/notifications/config", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json(getPublicNotificationConfig(getServerTutorEnv()));
+  });
+
+  app.get("/api/notifications/status", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const result = await getUserNotificationStatus({
+        env: getServerTutorEnv(),
+        caller,
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal memeriksa status notifikasi.",
+      });
+    }
+  });
+
+  app.post("/api/notifications/subscribe", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await upsertUserNotificationSubscription({
+        env: getServerTutorEnv(),
+        caller,
+        subscription: body.subscription,
+        fcmToken: body.fcmToken,
+        deviceLabel: body.deviceLabel,
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal menyimpan langganan notifikasi.",
+      });
+    }
+  });
+
+  app.post("/api/notifications/unsubscribe", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await removeUserNotificationSubscription({
+        env: getServerTutorEnv(),
+        caller,
+        endpoint: body.endpoint,
+        fcmToken: body.fcmToken,
+        removeAll: Boolean(body.removeAll),
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal menonaktifkan notifikasi.",
+      });
+    }
+  });
+
+  app.delete("/api/notifications/unsubscribe", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await removeUserNotificationSubscription({
+        env: getServerTutorEnv(),
+        caller,
+        endpoint: body.endpoint,
+        fcmToken: body.fcmToken,
+        removeAll: Boolean(body.removeAll),
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal menonaktifkan notifikasi.",
+      });
+    }
+  });
+
+  app.post("/api/notifications/webhook", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const secretHeader =
+        (typeof req.headers["x-supabase-webhook-secret"] === "string"
+          ? req.headers["x-supabase-webhook-secret"]
+          : typeof req.headers["x-webhook-secret"] === "string"
+            ? req.headers["x-webhook-secret"]
+            : "") || "";
+      const result = await handleSupabaseNotificationWebhook({
+        env: getServerTutorEnv(),
+        secretHeader,
+        body: ((req.body ?? {}) as Record<string, unknown>),
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal memproses webhook notifikasi.",
       });
     }
   });
@@ -1935,7 +2078,7 @@ Include:
     }
   });
 
-  const getServerAdminEnv = (): AdminEnv => ({
+  const getServerAdminEnv = (): AdminEnv & NotificationEnv => ({
     ADMIN_USERNAME: process.env.ADMIN_USERNAME,
     ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
     ADMIN_PASSWORD_HASH: process.env.ADMIN_PASSWORD_HASH,
@@ -1947,6 +2090,16 @@ Include:
     SUPABASE_USERS_TABLE: process.env.SUPABASE_USERS_TABLE,
     SUPABASE_EMAIL_COLUMN: process.env.SUPABASE_EMAIL_COLUMN,
     SUPABASE_ACTIVE_STATUS: process.env.SUPABASE_ACTIVE_STATUS,
+    FIREBASE_PROJECT_ID: process.env.FIREBASE_PROJECT_ID,
+    WEB_PUSH_VAPID_PUBLIC_KEY: process.env.WEB_PUSH_VAPID_PUBLIC_KEY,
+    WEB_PUSH_VAPID_PRIVATE_KEY: process.env.WEB_PUSH_VAPID_PRIVATE_KEY,
+    WEB_PUSH_SUBJECT: process.env.WEB_PUSH_SUBJECT,
+    VITE_FIREBASE_VAPID_KEY: process.env.VITE_FIREBASE_VAPID_KEY,
+    FCM_SERVER_KEY: process.env.FCM_SERVER_KEY,
+    FIREBASE_CLIENT_EMAIL: process.env.FIREBASE_CLIENT_EMAIL,
+    FIREBASE_PRIVATE_KEY: process.env.FIREBASE_PRIVATE_KEY,
+    SUPABASE_WEBHOOK_SECRET: process.env.SUPABASE_WEBHOOK_SECRET,
+    APP_URL: process.env.APP_URL,
   });
 
   app.post("/api/users/register-sync", async (req, res) => {
@@ -2353,6 +2506,87 @@ Include:
       res.status(400).json({
         ok: false,
         error: err instanceof Error ? err.message : "Gagal menghapus akun pengguna.",
+      });
+    }
+  });
+
+  app.get("/api/admin/notif-test", async (req, res) => {
+    const authHeader =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const token = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const env = getServerAdminEnv();
+    const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+    if (!adminSession) {
+      res.status(401).json({
+        ok: false,
+        error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang.",
+      });
+      return;
+    }
+
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const status = await getAdminNotificationTestStatus(env);
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal memuat status uji notifikasi.",
+      });
+    }
+  });
+
+  app.post("/api/admin/notif-test", async (req, res) => {
+    const authHeader =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const token = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const env = getServerAdminEnv();
+    const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+    if (!adminSession) {
+      res.status(401).json({
+        ok: false,
+        error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang.",
+      });
+      return;
+    }
+
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (body.action === "record-local-preview") {
+        const logs = recordAdminLocalPreviewLog({
+          mode: body.mode === "dm" ? "dm" : "group",
+          target: typeof body.target === "string" ? body.target : "Browser Admin",
+          ok: Boolean(body.previewOk),
+          detail:
+            typeof body.detail === "string"
+              ? body.detail
+              : "Pratinjau Service Worker lokal ditampilkan.",
+        });
+        res.json({ ok: true, logs });
+        return;
+      }
+
+      const result = await runAdminNotificationTest({
+        env,
+        mode: body.mode === "dm" ? "dm" : "group",
+        targetUserId: typeof body.targetUserId === "string" ? body.targetUserId : undefined,
+        targetToken: typeof body.targetToken === "string" ? body.targetToken : undefined,
+        targetSubscription: body.targetSubscription,
+        senderName: typeof body.senderName === "string" ? body.senderName : undefined,
+        messageContent:
+          typeof body.messageContent === "string" ? body.messageContent : undefined,
+        allowLocalPreviewFallback: Boolean(body.allowLocalPreviewFallback),
+      });
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal menjalankan simulasi notifikasi.",
       });
     }
   });

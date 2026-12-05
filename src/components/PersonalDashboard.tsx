@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "r
 import {
   ArrowRight,
   Award,
+  Bell,
+  BellOff,
   BookOpenCheck,
   Camera,
   Check,
@@ -42,6 +44,14 @@ import {
   ProtectedAvatarViewerModal,
   ProtectedProfileAvatar,
 } from "./ProtectedProfileAvatar";
+import {
+  disableUserPushNotifications,
+  enableUserPushNotifications,
+  fetchUserNotificationStatus,
+  getBrowserNotificationPermission,
+  isPushSupportedInBrowser,
+  syncExistingPushSubscriptionSilently,
+} from "../services/notificationService";
 
 interface PersonalDashboardProps {
   profile: UserProfileDoc | null;
@@ -128,12 +138,37 @@ export function PersonalDashboard({
   const [backendFallbackPhoto, setBackendFallbackPhoto] = useState<string>("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [notifPermission, setNotifPermission] = useState<
+    NotificationPermission | "unsupported"
+  >(() => getBrowserNotificationPermission());
+  const [notifSubscribed, setNotifSubscribed] = useState(false);
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
+
   const profileUid = profile?.uid || "";
   const profilePhoto = profile?.photoDataUrl || "";
 
   useEffect(() => {
     setLocalPhotoOverride(null);
   }, [profileUid, profilePhoto]);
+
+  useEffect(() => {
+    if (!profileUid) return;
+    let active = true;
+    const perm = getBrowserNotificationPermission();
+    setNotifPermission(perm);
+    if (perm === "granted") {
+      void syncExistingPushSubscriptionSilently();
+    }
+    void fetchUserNotificationStatus().then((status) => {
+      if (active && status) {
+        setNotifSubscribed(Boolean(status.subscribed));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [profileUid]);
 
   useEffect(() => {
     if (!profileUid || profilePhoto) {
@@ -149,6 +184,30 @@ export function PersonalDashboard({
       active = false;
     };
   }, [profilePhoto, profileUid]);
+
+  const handleToggleClubNotifications = async () => {
+    if (notifBusy) return;
+    setNotifBusy(true);
+    setNotifFeedback(null);
+    try {
+      if (notifPermission === "granted" && notifSubscribed) {
+        const removed = await disableUserPushNotifications();
+        if (removed) {
+          setNotifSubscribed(false);
+          setNotifFeedback("Notifikasi push di perangkat ini dinonaktifkan.");
+        } else {
+          setNotifFeedback("Gagal menonaktifkan notifikasi saat ini.");
+        }
+      } else {
+        const res = await enableUserPushNotifications({ requestPermission: true });
+        setNotifPermission(res.permission);
+        setNotifSubscribed(Boolean(res.subscribedOnServer));
+        setNotifFeedback(res.message);
+      }
+    } finally {
+      setNotifBusy(false);
+    }
+  };
 
   if (loading || !profile) {
     return (
@@ -753,6 +812,60 @@ export function PersonalDashboard({
             )}
           </div>
         </div>
+
+        {effectiveTier !== "Free" && isPushSupportedInBrowser() && (
+          <div className="mt-4 pt-3.5 border-t border-emerald-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2 min-w-0">
+              {notifPermission === "denied" ? (
+                <BellOff className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              ) : (
+                <Bell className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-slate-800">
+                  {notifPermission === "granted" && notifSubscribed
+                    ? "Notifikasi Pesan Baru Aktif"
+                    : notifPermission === "denied"
+                      ? "Izin Notifikasi Diblokir Browser"
+                      : "Aktifkan Notifikasi Pesan Baru"}
+                </p>
+                <p className="text-[11px] text-slate-600 leading-snug">
+                  {notifFeedback
+                    ? notifFeedback
+                    : notifPermission === "denied"
+                      ? "Izinkan notifikasi dari pengaturan browser agar tahu saat ada chat baru di Club."
+                      : "Terima pemberitahuan langsung saat ada pesan baru di Room Rame-Rame atau Chat Privat."}
+                </p>
+              </div>
+            </div>
+
+            {notifPermission !== "denied" && (
+              <button
+                type="button"
+                disabled={notifBusy}
+                onClick={() => void handleToggleClubNotifications()}
+                className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 ${
+                  notifPermission === "granted" && notifSubscribed
+                    ? "border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-800"
+                    : "bg-slate-900 hover:bg-slate-800 text-white"
+                }`}
+              >
+                {notifBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : notifPermission === "granted" && notifSubscribed ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Bell className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {notifPermission === "granted" && notifSubscribed
+                    ? "Notifikasi Aktif"
+                    : "Aktifkan Notifikasi"}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Profile Photo Upload & Privacy Management Modal */}

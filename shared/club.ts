@@ -6,6 +6,7 @@ import {
 } from "./groqTutor.ts";
 import { type AdminEnv } from "./admin.ts";
 import { isSafeOutboundWebhookUrl, resolveSupabaseApiKey } from "./mayar.ts";
+import { dispatchClubMessageNotificationsNow, type NotificationEnv } from "./notifications.ts";
 import { getTutorQuotaStatus } from "./tutorQuota.ts";
 import type {
   ClubBlockedPeer,
@@ -19,7 +20,7 @@ import type {
   ClubTranslationResult,
 } from "../src/types.ts";
 
-export interface ClubEnv extends AdminEnv, GroqTutorEnv {
+export interface ClubEnv extends AdminEnv, GroqTutorEnv, NotificationEnv {
   FIREBASE_PROJECT_ID?: string;
   [key: string]: unknown;
 }
@@ -754,26 +755,43 @@ async function upsertAndListPresence(params: {
         Prefer: "resolution=merge-duplicates,return=representation",
       };
       if (params.member) {
-        const upRes = await fetchWithTimeout(
+        const presenceRow: Record<string, unknown> = {
+          uid: params.member.uid,
+          email: params.member.email,
+          display_name: params.member.displayName,
+          lang_code: params.member.langCode,
+          is_premium: true,
+          active_channel_type: params.member.activeChannelType || "group",
+          active_peer_uid: params.member.activePeerUid || null,
+          last_seen_at_ms: nowMs,
+          updated_at: new Date(nowMs).toISOString(),
+        };
+        let upRes = await fetchWithTimeout(
           `${sb.baseUrl}/rest/v1/club_presence?on_conflict=uid`,
           {
             method: "POST",
             headers,
-            body: JSON.stringify({
-              uid: params.member.uid,
-              email: params.member.email,
-              display_name: params.member.displayName,
-              lang_code: params.member.langCode,
-              is_premium: true,
-              last_seen_at_ms: nowMs,
-              updated_at: new Date(nowMs).toISOString(),
-            }),
+            body: JSON.stringify(presenceRow),
           }
         );
         if (!upRes.ok) {
           const errText = await upRes.text().catch(() => "");
           if (isMissingTableResponse(upRes.status, errText)) {
             markDedicatedTablesMissing();
+          } else if (
+            upRes.status === 400 &&
+            (errText.includes("active_channel_type") || errText.includes("active_peer_uid"))
+          ) {
+            delete presenceRow.active_channel_type;
+            delete presenceRow.active_peer_uid;
+            upRes = await fetchWithTimeout(
+              `${sb.baseUrl}/rest/v1/club_presence?on_conflict=uid`,
+              {
+                method: "POST",
+                headers,
+                body: JSON.stringify(presenceRow),
+              }
+            );
           }
         }
       }
@@ -798,8 +816,18 @@ async function upsertAndListPresence(params: {
             .filter((r) => typeof r.uid === "string" && r.uid)
             .map((r) => {
               const lang = getClubLanguageInfo(String(r.lang_code || "en"));
+              const uid = String(r.uid);
+              const memFallback = memoryPresence.get(uid);
+              const activeChannelType: ClubChannelType | undefined =
+                r.active_channel_type === "dm" || r.active_channel_type === "group"
+                  ? r.active_channel_type
+                  : memFallback?.activeChannelType;
+              const activePeerUid =
+                typeof r.active_peer_uid === "string" && r.active_peer_uid
+                  ? r.active_peer_uid
+                  : memFallback?.activePeerUid;
               return {
-                uid: String(r.uid),
+                uid,
                 email: String(r.email || ""),
                 displayName: sanitizeClubDisplayName(r.display_name, String(r.email || "")),
                 langCode: lang.code,
@@ -807,6 +835,8 @@ async function upsertAndListPresence(params: {
                 langName: lang.name,
                 isPremium: true,
                 lastSeenAtMs: Number(r.last_seen_at_ms) || nowMs,
+                activeChannelType,
+                activePeerUid,
               };
             });
           return {
@@ -1239,6 +1269,8 @@ export async function getClubBootstrap(params: {
         langName: lang.name,
         isPremium: true,
         lastSeenAtMs: Date.now(),
+        activeChannelType: "group",
+        activePeerUid: undefined,
       },
     }),
     loadModerationSnapshot(params.env),
@@ -1361,6 +1393,9 @@ export async function postClubHeartbeat(params: {
         langName: lang.name,
         isPremium: true,
         lastSeenAtMs: Date.now(),
+        activeChannelType: channelType,
+        activePeerUid:
+          channelType === "dm" && params.peerUid ? params.peerUid.trim() : undefined,
       },
     }),
     loadModerationSnapshot(params.env),
@@ -1462,14 +1497,38 @@ export async function getClubMessages(params: {
   }
 
   const roomId = channelType === "dm" ? buildDmRoomId(access.uid, peerUid) : "global";
-  const res = await loadMessagesFromStore({
-    env: params.env,
-    channelType,
-    roomId,
-    beforeMs: params.beforeMs,
-    afterMs: params.afterMs,
-    limit: params.limit || CLUB_DEFAULT_PAGE_SIZE,
-  });
+  const shouldMarkActiveDm = channelType === "dm" && !params.beforeMs;
+  const existingMem = memoryPresence.get(access.uid);
+  const lang = getClubLanguageInfo(existingMem?.langCode || "en");
+
+  const [res] = await Promise.all([
+    loadMessagesFromStore({
+      env: params.env,
+      channelType,
+      roomId,
+      beforeMs: params.beforeMs,
+      afterMs: params.afterMs,
+      limit: params.limit || CLUB_DEFAULT_PAGE_SIZE,
+    }),
+    shouldMarkActiveDm
+      ? upsertAndListPresence({
+          env: params.env,
+          selfUid: access.uid,
+          member: {
+            uid: access.uid,
+            email: access.email,
+            displayName: access.displayName,
+            langCode: lang.code,
+            langFlag: lang.flag,
+            langName: lang.name,
+            isPremium: true,
+            lastSeenAtMs: Date.now(),
+            activeChannelType: "dm",
+            activePeerUid: peerUid,
+          },
+        }).catch(() => null)
+      : Promise.resolve(null),
+  ]);
 
   const visibleMessagesBase = res.messages.filter((m) => !mutualBlocked.has(m.senderUid));
   const avatarVersions = await loadAvatarVersionsFromStore({
@@ -1502,6 +1561,7 @@ export async function postClubMessage(params: {
   recipientName?: string;
   langCode?: string;
   content: unknown;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }): Promise<{ status: number; body: Record<string, unknown> }> {
   const access = await verifyClubMemberAccess({ env: params.env, caller: params.caller });
   if (!access.ok) {
@@ -1549,6 +1609,7 @@ export async function postClubMessage(params: {
 
   const channelType: ClubChannelType = params.channelType === "dm" ? "dm" : "group";
   const recipientUid = (params.recipientUid || "").trim();
+  let moderationSnapshot: ClubFallbackModerationSnapshot | null = null;
   if (channelType === "dm") {
     if (!recipientUid || recipientUid === access.uid) {
       return {
@@ -1557,6 +1618,7 @@ export async function postClubMessage(params: {
       };
     }
     const modRes = await loadModerationSnapshot(params.env);
+    moderationSnapshot = modRes.snapshot;
     const mutualBlocked = getMutualBlockedSet(modRes.snapshot.blocks, access.uid);
     if (mutualBlocked.has(recipientUid)) {
       return {
@@ -1676,6 +1738,29 @@ export async function postClubMessage(params: {
       group: memoryMessages.group,
       dm: memoryMessages.dm,
     });
+  }
+
+  // Dispatch push notifications asynchronously so message sending stays fast & free-tier safe
+  const dispatchNotifyTask = async () => {
+    const [modSnap, presenceSnap] = await Promise.all([
+      moderationSnapshot
+        ? Promise.resolve({ snapshot: moderationSnapshot })
+        : loadModerationSnapshot(params.env),
+      channelType === "dm"
+        ? upsertAndListPresence({ env: params.env, selfUid: access.uid })
+        : Promise.resolve({ members: Array.from(memoryPresence.values()) }),
+    ]);
+    await dispatchClubMessageNotificationsNow({
+      env: params.env,
+      message: msg,
+      onlineMembers: presenceSnap.members,
+      blocks: modSnap.snapshot.blocks,
+    });
+  };
+  if (typeof params.waitUntil === "function") {
+    params.waitUntil(dispatchNotifyTask().catch(() => {}));
+  } else {
+    void dispatchNotifyTask().catch(() => {});
   }
 
   return {

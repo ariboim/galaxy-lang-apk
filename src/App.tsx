@@ -17,6 +17,7 @@ import {
   Zap,
 } from "lucide-react";
 import { AdminDashboardPage } from "./components/AdminDashboardPage";
+import { AdminNotifTestPage } from "./components/AdminNotifTestPage";
 import { AppFooter } from "./components/AppFooter";
 import { AuthSection } from "./components/AuthSection";
 import { BasicFoundationModal } from "./components/BasicFoundationModal";
@@ -71,8 +72,10 @@ import {
   waitForPendingAuthOperation,
 } from "./services/userAccountService";
 import { fetchClubSummary } from "./services/clubService";
+import { syncExistingPushSubscriptionSilently } from "./services/notificationService";
 import type {
   AppTab,
+  ClubDeepLinkTarget,
   DifficultyLevel,
   GalaxyPass,
   JourneyNode,
@@ -103,6 +106,35 @@ function isUpgradeOrPricingLocation(): boolean {
   } catch {
     return false;
   }
+}
+
+function parseClubDeepLinkFromLocation(): ClubDeepLinkTarget | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const clubParam = (params.get("club") || "").trim().toLowerCase();
+    if (clubParam === "dm") {
+      const peerUid = (params.get("peerUid") || "").trim();
+      const peerName = (params.get("peerName") || "Member").trim();
+      const peerLang = (params.get("peerLang") || "en").trim();
+      return {
+        channelType: "dm",
+        peerUid: peerUid || undefined,
+        peerName,
+        peerLangCode: peerLang,
+        nonce: Date.now(),
+      };
+    }
+    if (clubParam === "group") {
+      return {
+        channelType: "group",
+        nonce: Date.now(),
+      };
+    }
+  } catch {
+    // ignore URL parse error
+  }
+  return null;
 }
 
 export default function App() {
@@ -173,13 +205,41 @@ export default function App() {
     }
   });
 
+  const [isAdminNotifTestRoute, setIsAdminNotifTestRoute] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      const normalizedPath = window.location.pathname.replace(/\/+$/, "") || "/";
+      const pageParam = (new URLSearchParams(window.location.search).get("page") || "").toLowerCase();
+      return normalizedPath === "/admin/notif-test" || pageParam === "admin-notif-test";
+    } catch {
+      return false;
+    }
+  });
+
+  const [adminAuth, setAdminAuth] = useState<{
+    token: string | null;
+    username: string;
+  }>({ token: null, username: "" });
+
+  const handleAdminAuthChange = useCallback(
+    (token: string | null, username: string) => {
+      setAdminAuth({ token, username });
+    },
+    []
+  );
+
   const [activeTab, setActiveTab] = useState<AppTab>(() => {
     try {
       const normalizedPath = window.location.pathname.replace(/\/+$/, "") || "/";
       if (normalizedPath === "/dashboard") {
         return "dashboard";
       }
-      const param = new URLSearchParams(window.location.search).get("tab");
+      const params = new URLSearchParams(window.location.search);
+      const param = params.get("tab");
+      const clubParam = params.get("club");
+      if (clubParam === "group" || clubParam === "dm") {
+        return "dashboard";
+      }
       if (
         param === "journey" ||
         param === "speak" ||
@@ -199,6 +259,7 @@ export default function App() {
     setIsPaymentSuccessRoute(false);
     setIsPaymentConfirmationRoute(false);
     setIsAdminRoute(false);
+    setIsAdminNotifTestRoute(false);
     setActiveTab(tab);
     if (typeof window !== "undefined") {
       try {
@@ -210,10 +271,14 @@ export default function App() {
   }, []);
 
   const openSpecialRoute = useCallback(
-    (route: "payment-success" | "konfirmasi-pembayaran" | "admin", query?: string) => {
+    (
+      route: "payment-success" | "konfirmasi-pembayaran" | "admin" | "admin/notif-test",
+      query?: string
+    ) => {
       setIsPaymentSuccessRoute(route === "payment-success");
       setIsPaymentConfirmationRoute(route === "konfirmasi-pembayaran");
       setIsAdminRoute(route === "admin");
+      setIsAdminNotifTestRoute(route === "admin/notif-test");
       if (typeof window !== "undefined") {
         try {
           const targetPath = `/${route}${query ? (query.startsWith("?") ? query : `?${query}`) : ""}`;
@@ -231,8 +296,16 @@ export default function App() {
       const normalizedPath = window.location.pathname.replace(/\/+$/, "") || "/";
       const params = new URLSearchParams(window.location.search);
       const pageParam = (params.get("page") || "").toLowerCase();
+      if (normalizedPath === "/admin/notif-test" || pageParam === "admin-notif-test") {
+        setIsAdminNotifTestRoute(true);
+        setIsAdminRoute(false);
+        setIsPaymentSuccessRoute(false);
+        setIsPaymentConfirmationRoute(false);
+        return;
+      }
       if (normalizedPath === "/admin" || pageParam === "admin") {
         setIsAdminRoute(true);
+        setIsAdminNotifTestRoute(false);
         setIsPaymentSuccessRoute(false);
         setIsPaymentConfirmationRoute(false);
         return;
@@ -241,23 +314,33 @@ export default function App() {
         setIsPaymentConfirmationRoute(true);
         setIsPaymentSuccessRoute(false);
         setIsAdminRoute(false);
+        setIsAdminNotifTestRoute(false);
         return;
       }
       if (normalizedPath === "/payment-success" || pageParam === "payment-success") {
         setIsPaymentSuccessRoute(true);
         setIsPaymentConfirmationRoute(false);
         setIsAdminRoute(false);
+        setIsAdminNotifTestRoute(false);
         return;
       }
       setIsPaymentSuccessRoute(false);
       setIsPaymentConfirmationRoute(false);
       setIsAdminRoute(false);
+      setIsAdminNotifTestRoute(false);
       if (isUpgradeOrPricingLocation()) {
         setCheckoutOpen(true);
         return;
       }
       setCheckoutOpen(false);
       if (normalizedPath === "/dashboard") {
+        setActiveTab("dashboard");
+        return;
+      }
+      const deepLink = parseClubDeepLinkFromLocation();
+      if (deepLink) {
+        setClubDeepLink(deepLink);
+        setClubViewOpen(true);
         setActiveTab("dashboard");
         return;
       }
@@ -306,6 +389,7 @@ export default function App() {
     if (
       hasActivePass ||
       isAdminRoute ||
+      isAdminNotifTestRoute ||
       isPaymentSuccessRoute ||
       isPaymentConfirmationRoute ||
       checkoutOpen
@@ -318,6 +402,7 @@ export default function App() {
   }, [
     checkoutOpen,
     hasActivePass,
+    isAdminNotifTestRoute,
     isAdminRoute,
     isPaymentConfirmationRoute,
     isPaymentSuccessRoute,
@@ -364,7 +449,12 @@ export default function App() {
   }, [checkoutOpen, hasActivePass]);
   const [activeLessonNode, setActiveLessonNode] = useState<JourneyNode | null>(null);
   const [funGameOpen, setFunGameOpen] = useState(false);
-  const [clubViewOpen, setClubViewOpen] = useState(false);
+  const [clubDeepLink, setClubDeepLink] = useState<ClubDeepLinkTarget | null>(() =>
+    parseClubDeepLinkFromLocation()
+  );
+  const [clubViewOpen, setClubViewOpen] = useState<boolean>(() =>
+    Boolean(parseClubDeepLinkFromLocation())
+  );
   const [clubOnlineCount, setClubOnlineCount] = useState<number | null>(null);
   const [clubSummaryLoading, setClubSummaryLoading] = useState(false);
   const [activeSectionQuiz, setActiveSectionQuiz] = useState<number | null>(null);
@@ -1450,6 +1540,56 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+      return;
+    }
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as
+        | {
+            type?: string;
+            channelType?: string;
+            peerUid?: string;
+            peerName?: string;
+            peerLang?: string;
+          }
+        | undefined;
+      if (!data || data.type !== "SUPERLINGO_NAVIGATE_CLUB") return;
+
+      setIsAdminRoute(false);
+      setIsAdminNotifTestRoute(false);
+      setIsPaymentSuccessRoute(false);
+      setIsPaymentConfirmationRoute(false);
+      setCheckoutOpen(false);
+      setActiveTab("dashboard");
+      setClubViewOpen(true);
+      setClubDeepLink({
+        channelType: data.channelType === "dm" ? "dm" : "group",
+        peerUid: typeof data.peerUid === "string" ? data.peerUid : undefined,
+        peerName: typeof data.peerName === "string" ? data.peerName : undefined,
+        peerLangCode: typeof data.peerLang === "string" ? data.peerLang : undefined,
+        nonce: Date.now(),
+      });
+    };
+    navigator.serviceWorker.addEventListener("message", handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener("message", handleSwMessage);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (clubDeepLink && hasActivePass && isVerifiedAuthenticated) {
+      setActiveTab("dashboard");
+      setClubViewOpen(true);
+    }
+  }, [clubDeepLink, hasActivePass, isVerifiedAuthenticated]);
+
+  useEffect(() => {
+    if (isVerifiedAuthenticated && hasActivePass) {
+      void syncExistingPushSubscriptionSilently();
+    }
+  }, [hasActivePass, isVerifiedAuthenticated]);
+
+  useEffect(() => {
     if (activeTab !== "dashboard" || !hasActivePass) {
       setClubViewOpen(false);
     }
@@ -1493,10 +1633,30 @@ export default function App() {
     authUser?.displayName?.split(/\s+/)[0] ||
     (hasActivePass ? "PREMIUM" : "Akun");
 
+  if (isAdminNotifTestRoute) {
+    return (
+      <ErrorBoundary>
+        <AdminNotifTestPage
+          adminToken={adminAuth.token}
+          adminUsername={adminAuth.username}
+          onAuthChange={handleAdminAuthChange}
+          onBackToAdmin={() => openSpecialRoute("admin")}
+          onNavigateHome={() => navigateAppRoute("/", "journey")}
+        />
+      </ErrorBoundary>
+    );
+  }
+
   if (isAdminRoute) {
     return (
       <ErrorBoundary>
-        <AdminDashboardPage onNavigateHome={() => navigateAppRoute("/", "journey")} />
+        <AdminDashboardPage
+          externalAdminToken={adminAuth.token}
+          externalAdminUsername={adminAuth.username}
+          onAdminAuthChange={handleAdminAuthChange}
+          onOpenNotifTest={() => openSpecialRoute("admin/notif-test")}
+          onNavigateHome={() => navigateAppRoute("/", "journey")}
+        />
       </ErrorBoundary>
     );
   }
@@ -1943,7 +2103,12 @@ export default function App() {
                         userProfile?.email || authUser?.email || undefined
                       }
                       userPhotoDataUrl={userProfile?.photoDataUrl}
-                      onBack={() => setClubViewOpen(false)}
+                      initialDeepLink={clubDeepLink}
+                      onDeepLinkConsumed={() => setClubDeepLink(null)}
+                      onBack={() => {
+                        setClubViewOpen(false);
+                        setClubDeepLink(null);
+                      }}
                     />
                   ) : (
                     <PersonalDashboard
@@ -2214,6 +2379,7 @@ export default function App() {
             !hasActivePass &&
             !checkoutOpen &&
             !isAdminRoute &&
+            !isAdminNotifTestRoute &&
             !isPaymentSuccessRoute &&
             !isPaymentConfirmationRoute
           }
