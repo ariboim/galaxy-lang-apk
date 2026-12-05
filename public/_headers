@@ -21,3 +21,11 @@
 /superlingo-logo.png
   Content-Type: image/png
   Cache-Control: public, max-age=31536000, immutable
+
+/pwa-192x192.png
+  Content-Type: image/png
+  Cache-Control: public, max-age=86400
+
+/pwa-512x512.png
+  Content-Type: image/png
+  Cache-Control: public, max-age=86400

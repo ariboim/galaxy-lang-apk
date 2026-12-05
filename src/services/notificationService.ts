@@ -445,8 +445,8 @@ export async function triggerLocalSwPreviewNotification(
   try {
     const options: NotificationOptions & { renotify?: boolean } = {
       body: payload.body,
-      icon: "/pwa-192.png",
-      badge: "/pwa-192.png",
+      icon: "/pwa-192x192.png",
+      badge: "/pwa-192x192.png",
       tag: payload.tag,
       renotify: true,
       data: payload,
