@@ -48,6 +48,7 @@ import {
 } from "./shared/tutorQuota.ts";
 import {
   checkClubSentenceWithCache,
+  deleteClubMessage,
   getClubAvatarsForMember,
   getClubBootstrap,
   getClubMessages,
@@ -254,7 +255,7 @@ async function startServer() {
             host === "127.0.0.1");
         if (isAllowed) {
           res.setHeader("Access-Control-Allow-Origin", `${parsed.protocol}//${parsed.host}`);
-          res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+          res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
           res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
           res.setHeader("Vary", "Origin");
         }
@@ -1183,6 +1184,37 @@ async function startServer() {
           error instanceof Error
             ? error.message
             : "Gagal mengirim pesan Superlingo Club.",
+      });
+    }
+  });
+
+  app.delete("/api/club/messages", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const queryMessageId =
+        typeof req.query.messageId === "string" ? req.query.messageId.trim() : "";
+      const bodyMessageId =
+        typeof body.messageId === "string" ? body.messageId.trim() : "";
+      const queryChannel =
+        typeof req.query.channelType === "string" ? req.query.channelType : "";
+      const resolvedChannel =
+        queryChannel === "dm" || body.channelType === "dm" ? "dm" : "group";
+      const result = await deleteClubMessage({
+        env: getServerTutorEnv(),
+        caller,
+        messageId: queryMessageId || bodyMessageId,
+        channelType: resolvedChannel,
+      });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal menghapus pesan Superlingo Club.",
       });
     }
   });

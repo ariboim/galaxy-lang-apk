@@ -1773,6 +1773,195 @@ export async function postClubMessage(params: {
   };
 }
 
+export async function deleteClubMessage(params: {
+  env: ClubEnv;
+  caller: ClubCallerIdentity | null;
+  messageId: unknown;
+  channelType?: ClubChannelType;
+}): Promise<{ status: number; body: Record<string, unknown> }> {
+  const access = await verifyClubMemberAccess({ env: params.env, caller: params.caller });
+  if (!access.ok) {
+    return {
+      status: access.status,
+      body: {
+        ok: false,
+        blocked: access.blocked,
+        premiumRequired: access.premiumRequired,
+        error: access.error,
+      },
+    };
+  }
+
+  const cleanMessageId =
+    typeof params.messageId === "string" ? params.messageId.trim() : "";
+  if (!cleanMessageId || !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanMessageId)) {
+    return {
+      status: 400,
+      body: { ok: false, error: "ID pesan tidak valid." },
+    };
+  }
+
+  const sb = getSupabaseConfig(params.env);
+  let deletedFromDedicatedTable = false;
+  let resolvedChannelType: ClubChannelType =
+    params.channelType === "dm" ? "dm" : "group";
+
+  if (shouldTryDedicatedTables(sb)) {
+    try {
+      const lookupRes = await fetchWithTimeout(
+        `${sb.baseUrl}/rest/v1/club_messages?id=eq.${encodeURIComponent(
+          cleanMessageId
+        )}&select=id,channel_type,sender_uid&limit=1`,
+        {
+          method: "GET",
+          headers: {
+            apikey: sb.serviceKey,
+            Authorization: `Bearer ${sb.serviceKey}`,
+            Accept: "application/json",
+          },
+        }
+      );
+
+      if (lookupRes.ok) {
+        dedicatedTablesProbeStatus = "available";
+        const rows = (await lookupRes.json().catch(() => [])) as Array<
+          Record<string, unknown>
+        >;
+        if (Array.isArray(rows) && rows[0]) {
+          const row = rows[0];
+          const ownerUid =
+            typeof row.sender_uid === "string" ? row.sender_uid.trim() : "";
+          if (!ownerUid || ownerUid !== access.uid) {
+            return {
+              status: 403,
+              body: {
+                ok: false,
+                error: "Anda hanya dapat menghapus pesan milik Anda sendiri.",
+              },
+            };
+          }
+          resolvedChannelType = row.channel_type === "dm" ? "dm" : "group";
+
+          const delRes = await fetchWithTimeout(
+            `${sb.baseUrl}/rest/v1/club_messages?id=eq.${encodeURIComponent(
+              cleanMessageId
+            )}&sender_uid=eq.${encodeURIComponent(access.uid)}`,
+            {
+              method: "DELETE",
+              headers: {
+                apikey: sb.serviceKey,
+                Authorization: `Bearer ${sb.serviceKey}`,
+                Accept: "application/json",
+                Prefer: "return=representation",
+              },
+            }
+          );
+          if (!delRes.ok) {
+            const errText = await delRes.text().catch(() => "");
+            if (isMissingTableResponse(delRes.status, errText)) {
+              markDedicatedTablesMissing();
+            } else {
+              return {
+                status: 500,
+                body: {
+                  ok: false,
+                  error: "Gagal menghapus pesan dari database.",
+                },
+              };
+            }
+          } else {
+            deletedFromDedicatedTable = true;
+          }
+        }
+      } else {
+        const errText = await lookupRes.text().catch(() => "");
+        if (isMissingTableResponse(lookupRes.status, errText)) {
+          markDedicatedTablesMissing();
+        }
+      }
+    } catch {
+      // fall through cleanly to fallback store check
+    }
+  }
+
+  if (sb.configured) {
+    const existing = await readInternalMarkerJson<Partial<ClubFallbackMessagesSnapshot>>(
+      sb,
+      CLUB_MESSAGES_MARKER_EMAIL
+    );
+    if (existing.data) {
+      if (Array.isArray(existing.data.group)) {
+        memoryMessages.group = existing.data.group;
+      }
+      if (Array.isArray(existing.data.dm)) {
+        memoryMessages.dm = existing.data.dm;
+      }
+    }
+  }
+
+  const groupMatch = memoryMessages.group.find((m) => m.id === cleanMessageId);
+  const dmMatch = memoryMessages.dm.find((m) => m.id === cleanMessageId);
+  const memoryMatch = groupMatch || dmMatch;
+
+  if (memoryMatch && memoryMatch.senderUid !== access.uid) {
+    return {
+      status: 403,
+      body: {
+        ok: false,
+        error: "Anda hanya dapat menghapus pesan milik Anda sendiri.",
+      },
+    };
+  }
+
+  let deletedFromMemoryOrMarker = false;
+  let storageMode: "supabase" | "memory" = deletedFromDedicatedTable
+    ? "supabase"
+    : "memory";
+
+  if (memoryMatch) {
+    resolvedChannelType = memoryMatch.channelType;
+    memoryMessages.group = memoryMessages.group.filter(
+      (m) => m.id !== cleanMessageId
+    );
+    memoryMessages.dm = memoryMessages.dm.filter((m) => m.id !== cleanMessageId);
+    deletedFromMemoryOrMarker = true;
+
+    if (sb.configured) {
+      const markerMode = await writeInternalMarkerJson(
+        sb,
+        CLUB_MESSAGES_MARKER_EMAIL,
+        {
+          group: memoryMessages.group,
+          dm: memoryMessages.dm,
+        }
+      );
+      if (markerMode === "supabase") {
+        storageMode = "supabase";
+      }
+    }
+  }
+
+  if (!deletedFromDedicatedTable && !deletedFromMemoryOrMarker) {
+    return {
+      status: 404,
+      body: {
+        ok: false,
+        error: "Pesan tidak ditemukan atau sudah dihapus.",
+      },
+    };
+  }
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      messageId: cleanMessageId,
+      channelType: resolvedChannelType,
+      storageMode,
+    },
+  };
+}
+
 export async function moderateClubPeer(params: {
   env: ClubEnv;
   caller: ClubCallerIdentity | null;

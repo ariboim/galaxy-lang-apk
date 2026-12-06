@@ -1,6 +1,7 @@
 import firebaseConfig from "../firebase-applet-config.json";
 import {
   checkClubSentenceWithCache,
+  deleteClubMessage,
   getClubAvatarsForMember,
   getClubBootstrap,
   getClubMessages,
@@ -197,12 +198,13 @@ export async function handleClubMessages(
   context: EdgeClubContext
 ): Promise<Response> {
   const { request, env } = context;
-  const rejected = handlePreflightOrMethod(request, ["GET", "POST"]);
+  const rejected = handlePreflightOrMethod(request, ["GET", "POST", "DELETE"]);
   if (rejected) return rejected;
 
   try {
     const caller = await resolveEdgeClubCaller(request, env);
-    if (request.method.toUpperCase() === "GET") {
+    const method = request.method.toUpperCase();
+    if (method === "GET") {
       const url = new URL(request.url);
       const channelType = url.searchParams.get("channelType") === "dm" ? "dm" : "group";
       const peerUid = (url.searchParams.get("peerUid") || "").trim() || undefined;
@@ -217,6 +219,26 @@ export async function handleClubMessages(
         beforeMs: Number.isFinite(beforeRaw) && beforeRaw > 0 ? beforeRaw : undefined,
         afterMs: Number.isFinite(afterRaw) && afterRaw > 0 ? afterRaw : undefined,
         limit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : undefined,
+      });
+      return jsonResponse(result.status, result.body, request);
+    }
+
+    if (method === "DELETE") {
+      const url = new URL(request.url);
+      const body = await parseJsonBody(request).catch(
+        (): Record<string, unknown> => ({})
+      );
+      const queryMessageId = (url.searchParams.get("messageId") || "").trim();
+      const bodyMessageId =
+        typeof body.messageId === "string" ? body.messageId.trim() : "";
+      const queryChannel = url.searchParams.get("channelType");
+      const resolvedChannel =
+        queryChannel === "dm" || body.channelType === "dm" ? "dm" : "group";
+      const result = await deleteClubMessage({
+        env,
+        caller,
+        messageId: queryMessageId || bodyMessageId,
+        channelType: resolvedChannel,
       });
       return jsonResponse(result.status, result.body, request);
     }

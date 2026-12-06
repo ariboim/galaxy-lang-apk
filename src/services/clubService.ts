@@ -370,6 +370,44 @@ export async function sendClubMessage(params: {
   return data.message;
 }
 
+export async function deleteClubMessage(params: {
+  messageId: string;
+  channelType?: ClubChannelType;
+}): Promise<{ ok: true; messageId: string; channelType: ClubChannelType }> {
+  const cleanId = params.messageId.trim();
+  const channelType: ClubChannelType = params.channelType === "dm" ? "dm" : "group";
+  if (!cleanId) {
+    throw new Error("ID pesan tidak valid.");
+  }
+  const headers = await getBearerHeaders();
+  const qs = new URLSearchParams({
+    messageId: cleanId,
+    channelType,
+  });
+  const res = await fetch(buildApiUrl(`/api/club/messages?${qs.toString()}`), {
+    method: "DELETE",
+    headers,
+    body: JSON.stringify({
+      messageId: cleanId,
+      channelType,
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    messageId?: string;
+    channelType?: ClubChannelType;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || "Gagal menghapus pesan.");
+  }
+  return {
+    ok: true,
+    messageId: data.messageId || cleanId,
+    channelType: data.channelType === "dm" ? "dm" : channelType,
+  };
+}
+
 export async function moderateClubUser(params: {
   action: "block" | "unblock" | "report";
   targetUid: string;

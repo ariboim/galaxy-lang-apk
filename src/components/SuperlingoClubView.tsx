@@ -28,6 +28,7 @@ import {
   Send,
   ShieldAlert,
   Sparkles,
+  Trash2,
   Users,
   X,
 } from "lucide-react";
@@ -35,6 +36,7 @@ import { LANGUAGES } from "../data/languages";
 import { getVirtualKeyboardConfig } from "../data/virtualKeyboards";
 import {
   checkClubSentence,
+  deleteClubMessage,
   fetchClubAvatars,
   fetchClubBootstrap,
   fetchClubMessages,
@@ -248,6 +250,12 @@ export function SuperlingoClubView({
     uid: string;
     name: string;
   } | null>(null);
+  const [deleteMessageTarget, setDeleteMessageTarget] = useState<{
+    id: string;
+    channelType: ClubChannelType;
+    preview: string;
+  } | null>(null);
+  const [deletingMessageId, setDeletingMessageId] = useState<string | null>(null);
 
   const [avatarsByUid, setAvatarsByUid] = useState<Record<string, string>>({});
   const [viewerTarget, setViewerTarget] = useState<{
@@ -276,6 +284,7 @@ export function SuperlingoClubView({
   const attemptedThreadAvatarUidsRef = useRef<Set<string>>(new Set());
   const lastConsumedDeepLinkNonceRef = useRef<number>(0);
   const seenMessageIdsRef = useRef<Set<string>>(new Set());
+  const deletedMessageIdsRef = useRef<Set<string>>(new Set());
   const groupHistoryReadyRef = useRef(false);
   const dmReadyPeerUidRef = useRef<string | null>(null);
   const selfUidRef = useRef<string>("");
@@ -601,15 +610,20 @@ export function SuperlingoClubView({
           setDmThreads(res.dmThreads || []);
           setBlockedUids(res.blockedUids || []);
           if (res.newMessages && res.newMessages.length > 0) {
-            handleIncomingDeltaMessages(res.newMessages, reqChannel, reqPeerUid);
-            if (reqChannel === "dm") {
-              setDmMessages((prev) =>
-                mergeUniqueMessages(prev, res.newMessages, "append")
-              );
-            } else {
-              setGroupMessages((prev) =>
-                mergeUniqueMessages(prev, res.newMessages, "append")
-              );
+            const nonDeleted = res.newMessages.filter(
+              (m) => m?.id && !deletedMessageIdsRef.current.has(m.id)
+            );
+            if (nonDeleted.length > 0) {
+              handleIncomingDeltaMessages(nonDeleted, reqChannel, reqPeerUid);
+              if (reqChannel === "dm") {
+                setDmMessages((prev) =>
+                  mergeUniqueMessages(prev, nonDeleted, "append")
+                );
+              } else {
+                setGroupMessages((prev) =>
+                  mergeUniqueMessages(prev, nonDeleted, "append")
+                );
+              }
             }
           }
         })
@@ -657,15 +671,20 @@ export function SuperlingoClubView({
       })
         .then((res) => {
           if (res.messages && res.messages.length > 0) {
-            handleIncomingDeltaMessages(res.messages, reqChannel, reqPeerUid);
-            if (reqChannel === "dm") {
-              setDmMessages((prev) =>
-                mergeUniqueMessages(prev, res.messages, "append")
-              );
-            } else {
-              setGroupMessages((prev) =>
-                mergeUniqueMessages(prev, res.messages, "append")
-              );
+            const nonDeleted = res.messages.filter(
+              (m) => m?.id && !deletedMessageIdsRef.current.has(m.id)
+            );
+            if (nonDeleted.length > 0) {
+              handleIncomingDeltaMessages(nonDeleted, reqChannel, reqPeerUid);
+              if (reqChannel === "dm") {
+                setDmMessages((prev) =>
+                  mergeUniqueMessages(prev, nonDeleted, "append")
+                );
+              } else {
+                setGroupMessages((prev) =>
+                  mergeUniqueMessages(prev, nonDeleted, "append")
+                );
+              }
             }
           }
         })
@@ -1122,6 +1141,37 @@ export function SuperlingoClubView({
       });
     } finally {
       setModeratingBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteMessage = async () => {
+    if (!deleteMessageTarget || deletingMessageId) return;
+    const target = deleteMessageTarget;
+    setDeletingMessageId(target.id);
+    try {
+      await deleteClubMessage({
+        messageId: target.id,
+        channelType: target.channelType,
+      });
+      deletedMessageIdsRef.current.add(target.id);
+      if (target.channelType === "dm") {
+        setDmMessages((prev) => prev.filter((m) => m.id !== target.id));
+      } else {
+        setGroupMessages((prev) => prev.filter((m) => m.id !== target.id));
+      }
+      setDeleteMessageTarget(null);
+      setComposerFeedback({
+        tone: "info",
+        text: "Pesan Anda telah dihapus.",
+      });
+    } catch (err) {
+      setDeleteMessageTarget(null);
+      setComposerFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Gagal menghapus pesan.",
+      });
+    } finally {
+      setDeletingMessageId(null);
     }
   };
 
@@ -1766,6 +1816,28 @@ export function SuperlingoClubView({
                             >
                               {formatTimeClock(msg.createdAtMs)}
                             </span>
+                            {isSelf && channelType === "group" && (
+                              <button
+                                type="button"
+                                disabled={deletingMessageId === msg.id}
+                                onClick={() =>
+                                  setDeleteMessageTarget({
+                                    id: msg.id,
+                                    channelType: msg.channelType,
+                                    preview: msg.content,
+                                  })
+                                }
+                                title="Hapus pesan Anda"
+                                aria-label="Hapus pesan Anda"
+                                className="p-1 rounded-lg text-sky-100 hover:text-white hover:bg-white/20 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                              >
+                                {deletingMessageId === msg.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
                           </div>
 
                           {/* Plain-Text Safe Content with @Mention Highlight */}
@@ -1849,7 +1921,7 @@ export function SuperlingoClubView({
                 )}
               </div>
 
-              {showScrollToBottom && (
+              {showScrollToBottom && currentMessages.length > 0 && (
                 <button
                   type="button"
                   onClick={() => scrollFeedToBottom("smooth")}
@@ -2462,6 +2534,53 @@ export function SuperlingoClubView({
               >
                 {moderatingBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>Ya, Blokir</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Own Message Confirmation Modal */}
+      {deleteMessageTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => {
+            if (!deletingMessageId) setDeleteMessageTarget(null);
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl bg-white border border-slate-200 p-5 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h2 className="text-base font-extrabold text-slate-900">
+                Hapus pesan ini?
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Pesan Anda akan dihapus dari obrolan grup Superlingo Club dan tidak dapat dikembalikan.
+              </p>
+              <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 line-clamp-3 break-words">
+                {deleteMessageTarget.preview}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(deletingMessageId)}
+                onClick={() => setDeleteMessageTarget(null)}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingMessageId)}
+                onClick={() => void handleConfirmDeleteMessage()}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {deletingMessageId && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Ya, Hapus</span>
               </button>
             </div>
           </div>
