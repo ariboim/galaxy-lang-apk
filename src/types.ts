@@ -289,6 +289,7 @@ export interface ClubOnlineMember {
   langFlag: string;
   langName: string;
   isPremium: boolean;
+  isAdmin?: boolean;
   lastSeenAtMs: number;
   isSelf?: boolean;
   avatarVersion?: number;
@@ -303,6 +304,7 @@ export interface ClubMessage {
   senderUid: string;
   senderName: string;
   senderEmail?: string;
+  senderIsAdmin?: boolean;
   senderLangCode: string;
   senderAvatarVersion?: number;
   isPremium: boolean;

@@ -260,6 +260,34 @@ export function sanitizeClubDisplayName(rawName?: unknown, email?: string): stri
   return "Member";
 }
 
+const DEFAULT_CLUB_ADMIN_EMAILS = ["bca.ccpl@gmail.com"];
+
+function isClubAdminEmail(rawEmail: unknown, env?: ClubEnv): boolean {
+  try {
+    if (typeof rawEmail !== "string") return false;
+    const normalized = rawEmail.trim().toLowerCase();
+    if (!normalized || !normalized.includes("@")) return false;
+
+    const allowList = new Set<string>(DEFAULT_CLUB_ADMIN_EMAILS);
+    const envCandidates = [
+      env?.ADMIN_EMAIL,
+      env?.SUPERLINGO_ADMIN_EMAIL,
+      env?.CLUB_ADMIN_EMAILS,
+    ];
+    for (const candidate of envCandidates) {
+      if (typeof candidate === "string" && candidate.trim()) {
+        for (const item of candidate.split(",")) {
+          const clean = item.trim().toLowerCase();
+          if (clean) allowList.add(clean);
+        }
+      }
+    }
+    return allowList.has(normalized);
+  } catch {
+    return false;
+  }
+}
+
 export function extractMentions(content: string): string[] {
   const found = new Set<string>();
   const regex = /(?:^|\s)@([A-Za-z0-9_À-ž.-]{2,32})/g;
@@ -834,6 +862,7 @@ async function upsertAndListPresence(params: {
                 langFlag: lang.flag,
                 langName: lang.name,
                 isPremium: true,
+                isAdmin: isClubAdminEmail(r.email, params.env),
                 lastSeenAtMs: Number(r.last_seen_at_ms) || nowMs,
                 activeChannelType,
                 activePeerUid,
@@ -1003,7 +1032,10 @@ function getViewerBlockedPeers(blocks: ClubBlockRecord[], viewerUid: string): Cl
   return out;
 }
 
-function mapSupabaseMessageRow(r: Record<string, unknown>): ClubMessage | null {
+function mapSupabaseMessageRow(
+  r: Record<string, unknown>,
+  env?: ClubEnv
+): ClubMessage | null {
   const id = typeof r.id === "string" || typeof r.id === "number" ? String(r.id) : "";
   const content = typeof r.content === "string" ? r.content : "";
   const senderUid = typeof r.sender_uid === "string" ? r.sender_uid : "";
@@ -1012,12 +1044,15 @@ function mapSupabaseMessageRow(r: Record<string, unknown>): ClubMessage | null {
     typeof r.created_at_ms === "number"
       ? r.created_at_ms
       : Date.parse(String(r.created_at || "")) || Date.now();
+  const senderIsAdmin =
+    Boolean(r.sender_is_admin) || isClubAdminEmail(r.sender_email, env);
   return {
     id,
     channelType: r.channel_type === "dm" ? "dm" : "group",
     roomId: typeof r.room_id === "string" && r.room_id ? r.room_id : "global",
     senderUid,
     senderName: sanitizeClubDisplayName(r.sender_name, String(r.sender_email || "")),
+    senderIsAdmin,
     senderLangCode: getClubLanguageInfo(String(r.lang_code || "en")).code,
     isPremium: true,
     content,
@@ -1069,7 +1104,7 @@ async function loadMessagesFromStore(params: {
         dedicatedTablesProbeStatus = "available";
         const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
         const parsed = rows
-          .map(mapSupabaseMessageRow)
+          .map((r) => mapSupabaseMessageRow(r, params.env))
           .filter((m): m is ClubMessage => Boolean(m));
         const hasMore = parsed.length > safeLimit;
         const sliced = parsed.slice(0, safeLimit).reverse();
@@ -1108,7 +1143,10 @@ async function loadMessagesFromStore(params: {
   }
   filtered.sort((a, b) => a.createdAtMs - b.createdAtMs);
   const hasMore = filtered.length > safeLimit;
-  const sliced = filtered.slice(Math.max(0, filtered.length - safeLimit));
+  const sliced = filtered.slice(Math.max(0, filtered.length - safeLimit)).map((m) => ({
+    ...m,
+    senderIsAdmin: Boolean(m.senderIsAdmin || isClubAdminEmail(m.senderEmail, params.env)),
+  }));
   return {
     messages: sliced,
     hasMore,
@@ -1144,7 +1182,7 @@ async function listUserDmThreads(params: {
         dedicatedTablesProbeStatus = "available";
         const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
         dmMessages = rows
-          .map(mapSupabaseMessageRow)
+          .map((r) => mapSupabaseMessageRow(r, params.env))
           .filter((m): m is ClubMessage => Boolean(m));
       } else {
         const errText = await res.text().catch(() => "");
@@ -1268,6 +1306,7 @@ export async function getClubBootstrap(params: {
         langFlag: lang.flag,
         langName: lang.name,
         isPremium: true,
+        isAdmin: isClubAdminEmail(access.email, params.env),
         lastSeenAtMs: Date.now(),
         activeChannelType: "group",
         activePeerUid: undefined,
@@ -1288,7 +1327,11 @@ export async function getClubBootstrap(params: {
   );
   const visibleOnlineBase = presenceRes.members
     .filter((m) => m.uid === access.uid || !mutualBlocked.has(m.uid))
-    .map((m) => ({ ...m, email: m.isSelf ? m.email : "" }));
+    .map((m) => ({
+      ...m,
+      isAdmin: Boolean(m.isAdmin || isClubAdminEmail(m.email, params.env)),
+      email: m.isSelf ? m.email : "",
+    }));
   const dmThreads = await listUserDmThreads({
     env: params.env,
     viewerUid: access.uid,
@@ -1392,6 +1435,7 @@ export async function postClubHeartbeat(params: {
         langFlag: lang.flag,
         langName: lang.name,
         isPremium: true,
+        isAdmin: isClubAdminEmail(access.email, params.env),
         lastSeenAtMs: Date.now(),
         activeChannelType: channelType,
         activePeerUid:
@@ -1413,7 +1457,11 @@ export async function postClubHeartbeat(params: {
   const mutualBlocked = getMutualBlockedSet(modRes.snapshot.blocks, access.uid);
   const visibleOnlineBase = presenceRes.members
     .filter((m) => m.uid === access.uid || !mutualBlocked.has(m.uid))
-    .map((m) => ({ ...m, email: m.isSelf ? m.email : "" }));
+    .map((m) => ({
+      ...m,
+      isAdmin: Boolean(m.isAdmin || isClubAdminEmail(m.email, params.env)),
+      email: m.isSelf ? m.email : "",
+    }));
   const newMessagesBase = deltaRes.messages.filter((m) => !mutualBlocked.has(m.senderUid));
   const avatarVersionUids = Array.from(
     new Set([
@@ -1633,12 +1681,14 @@ export async function postClubMessage(params: {
 
   const lang = getClubLanguageInfo(params.langCode);
   const roomId = channelType === "dm" ? buildDmRoomId(access.uid, recipientUid) : "global";
+  const senderIsAdmin = isClubAdminEmail(access.email, params.env);
   const msg: ClubMessage = {
     id: `cm_${nowMs}_${crypto.randomUUID().slice(0, 8)}`,
     channelType,
     roomId,
     senderUid: access.uid,
     senderName: access.displayName,
+    senderIsAdmin,
     senderLangCode: lang.code,
     isPremium: true,
     content,

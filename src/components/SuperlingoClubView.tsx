@@ -107,6 +107,39 @@ function formatTimeClock(ms: number): string {
   }
 }
 
+const CLUB_ADMIN_EMAILS = new Set(["bca.ccpl@gmail.com"]);
+
+function isClubAdminEmail(rawEmail: unknown): boolean {
+  try {
+    if (typeof rawEmail !== "string") return false;
+    const normalized = rawEmail.trim().toLowerCase();
+    if (!normalized || !normalized.includes("@")) return false;
+    return CLUB_ADMIN_EMAILS.has(normalized);
+  } catch {
+    return false;
+  }
+}
+
+function isClubAdminMessage(
+  msg: ClubMessage | null | undefined,
+  isSelf: boolean,
+  selfEmail?: string,
+  onlineMember?: ClubOnlineMember
+): boolean {
+  try {
+    if (!msg) return false;
+    if (msg.senderIsAdmin === true) return true;
+    if (isClubAdminEmail(msg.senderEmail)) return true;
+    if (onlineMember?.isAdmin === true || isClubAdminEmail(onlineMember?.email)) {
+      return true;
+    }
+    if (isSelf && isClubAdminEmail(selfEmail)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function getLanguageDisplay(code: string): {
   code: string;
   flag: string;
@@ -298,6 +331,10 @@ export function SuperlingoClubView({
   const blockedSet = useMemo(() => new Set(blockedUids), [blockedUids]);
   const onlineUidSet = useMemo(
     () => new Set(onlineMembers.map((m) => m.uid)),
+    [onlineMembers]
+  );
+  const onlineMemberByUid = useMemo(
+    () => new Map(onlineMembers.map((m) => [m.uid, m])),
     [onlineMembers]
   );
 
@@ -1687,6 +1724,14 @@ export function SuperlingoClubView({
                 ) : (
                   currentMessages.map((msg) => {
                     const isSelf = msg.senderUid === selfUid;
+                    const isAdminSender =
+                      channelType === "group" &&
+                      isClubAdminMessage(
+                        msg,
+                        isSelf,
+                        userEmail,
+                        onlineMemberByUid.get(msg.senderUid)
+                      );
                     const langMeta = getLanguageDisplay(msg.senderLangCode);
                     const txKey = `${activeTranslateTarget}::${msg.id}`;
                     const translation = translationsByKey[txKey];
@@ -1724,24 +1769,42 @@ export function SuperlingoClubView({
                           <div className="flex flex-wrap items-center gap-1.5 mb-1">
                             {!isSelf ? (
                               <div className="inline-flex items-center gap-1.5 min-w-0">
-                                <ProtectedProfileAvatar
-                                  photoDataUrl={avatarsByUid[msg.senderUid]}
-                                  displayName={msg.senderName}
-                                  sizePx={26}
-                                  roundedClassName="rounded-lg"
-                                  fallbackClassName="bg-sky-100 text-sky-700"
-                                  textSizeClassName="text-[10px]"
-                                  showOnlineDot
-                                  isOnline={onlineUidSet.has(msg.senderUid)}
-                                  onlineDotClassName="w-2 h-2 -bottom-0.5 -right-0.5 border border-white"
-                                  onClick={() =>
-                                    openAvatarViewer({
-                                      uid: msg.senderUid,
-                                      name: msg.senderName,
-                                      langCode: msg.senderLangCode,
-                                    })
-                                  }
-                                />
+                                {isAdminSender ? (
+                                  <span className="relative inline-flex items-center justify-center w-[26px] h-[26px] rounded-lg bg-white border border-sky-200 shrink-0 select-none">
+                                    <img
+                                      src="/superlingo-logo.png"
+                                      alt="Admin Superlingo"
+                                      onContextMenu={(e) => e.preventDefault()}
+                                      onDragStart={(e) => e.preventDefault()}
+                                      className="w-full h-full object-contain rounded-lg p-[1px]"
+                                    />
+                                    {onlineUidSet.has(msg.senderUid) && (
+                                      <span
+                                        aria-label="Online"
+                                        className="absolute rounded-full bg-emerald-500 w-2 h-2 -bottom-0.5 -right-0.5 border border-white"
+                                      />
+                                    )}
+                                  </span>
+                                ) : (
+                                  <ProtectedProfileAvatar
+                                    photoDataUrl={avatarsByUid[msg.senderUid]}
+                                    displayName={msg.senderName}
+                                    sizePx={26}
+                                    roundedClassName="rounded-lg"
+                                    fallbackClassName="bg-sky-100 text-sky-700"
+                                    textSizeClassName="text-[10px]"
+                                    showOnlineDot
+                                    isOnline={onlineUidSet.has(msg.senderUid)}
+                                    onlineDotClassName="w-2 h-2 -bottom-0.5 -right-0.5 border border-white"
+                                    onClick={() =>
+                                      openAvatarViewer({
+                                        uid: msg.senderUid,
+                                        name: msg.senderName,
+                                        langCode: msg.senderLangCode,
+                                      })
+                                    }
+                                  />
+                                )}
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -1761,31 +1824,59 @@ export function SuperlingoClubView({
                               </div>
                             ) : (
                               <div className="inline-flex items-center gap-1.5">
-                                <ProtectedProfileAvatar
-                                  photoDataUrl={
-                                    avatarsByUid[selfUid] || userPhotoDataUrl
-                                  }
-                                  displayName={selfName}
-                                  sizePx={24}
-                                  roundedClassName="rounded-lg"
-                                  fallbackClassName="bg-white/25 text-white"
-                                  textSizeClassName="text-[10px]"
-                                  showOnlineDot
-                                  isOnline={true}
-                                  onlineDotClassName="w-2 h-2 -bottom-0.5 -right-0.5 border border-sky-500"
-                                  onClick={() =>
-                                    openAvatarViewer({
-                                      uid: selfUid,
-                                      name: selfName,
-                                      langCode: practiceLangCode,
-                                      isOnline: true,
-                                    })
-                                  }
-                                />
+                                {isAdminSender ? (
+                                  <span className="relative inline-flex items-center justify-center w-[24px] h-[24px] rounded-lg bg-white border border-white/70 shrink-0 select-none">
+                                    <img
+                                      src="/superlingo-logo.png"
+                                      alt="Admin Superlingo"
+                                      onContextMenu={(e) => e.preventDefault()}
+                                      onDragStart={(e) => e.preventDefault()}
+                                      className="w-full h-full object-contain rounded-lg p-[1px]"
+                                    />
+                                    <span
+                                      aria-label="Online"
+                                      className="absolute rounded-full bg-emerald-500 w-2 h-2 -bottom-0.5 -right-0.5 border border-sky-500"
+                                    />
+                                  </span>
+                                ) : (
+                                  <ProtectedProfileAvatar
+                                    photoDataUrl={
+                                      avatarsByUid[selfUid] || userPhotoDataUrl
+                                    }
+                                    displayName={selfName}
+                                    sizePx={24}
+                                    roundedClassName="rounded-lg"
+                                    fallbackClassName="bg-white/25 text-white"
+                                    textSizeClassName="text-[10px]"
+                                    showOnlineDot
+                                    isOnline={true}
+                                    onlineDotClassName="w-2 h-2 -bottom-0.5 -right-0.5 border border-sky-500"
+                                    onClick={() =>
+                                      openAvatarViewer({
+                                        uid: selfUid,
+                                        name: selfName,
+                                        langCode: practiceLangCode,
+                                        isOnline: true,
+                                      })
+                                    }
+                                  />
+                                )}
                                 <span className="text-xs font-extrabold text-sky-50">
                                   Anda
                                 </span>
                               </div>
+                            )}
+
+                            {isAdminSender && (
+                              <span
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wide shrink-0 ${
+                                  isSelf
+                                    ? "bg-amber-300 text-slate-950"
+                                    : "bg-amber-100 text-amber-900 border border-amber-300"
+                                }`}
+                              >
+                                ADMIN
+                              </span>
                             )}
 
                             <span
