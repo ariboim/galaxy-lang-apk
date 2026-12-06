@@ -2,6 +2,7 @@ import {
   createUserWithEmailAndPassword,
   getRedirectResult,
   GoogleAuthProvider,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
@@ -135,6 +136,27 @@ export function mapFirebaseAuthError(error: unknown): string {
   return code
     ? `Kendala autentikasi (${code}): ${msg || "Silakan coba lagi."}`
     : msg || "Terjadi kendala autentikasi. Silakan coba lagi.";
+}
+
+export function mapPasswordResetError(error: unknown): string {
+  const { code } = extractFirebaseErrorDetails(error);
+
+  if (code === "auth/invalid-email" || code === "auth/missing-email") {
+    return "Format email tidak valid. Masukkan alamat email akun yang benar.";
+  }
+  if (code === "auth/user-not-found") {
+    return "Email tersebut tidak ditemukan atau belum terdaftar di Superlingo.";
+  }
+  if (code === "auth/too-many-requests") {
+    return "Terlalu banyak permintaan reset password. Tunggu beberapa saat sebelum mencoba lagi.";
+  }
+  if (code === "auth/network-request-failed") {
+    return "Koneksi internet bermasalah. Periksa jaringan Anda lalu coba lagi.";
+  }
+  if (code === "auth/operation-not-allowed") {
+    return "Fitur reset password Email/Password belum diaktifkan di Firebase Console.";
+  }
+  return mapFirebaseAuthError(error);
 }
 
 function createGoogleAuthProvider(): GoogleAuthProvider {
@@ -499,6 +521,16 @@ export async function completeGoogleRedirectSignIn(): Promise<User | null> {
     });
     throw error;
   }
+}
+
+export async function requestPasswordResetEmail(email: string): Promise<void> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) {
+    const err = new Error("Masukkan alamat email akun Anda.") as Error & { code?: string };
+    err.code = "auth/missing-email";
+    throw err;
+  }
+  await sendPasswordResetEmail(auth, cleanEmail);
 }
 
 export async function logoutUserAccount(): Promise<void> {

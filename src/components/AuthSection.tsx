@@ -16,7 +16,9 @@ import {
   loginWithGoogleAccount,
   loginWithGoogleRedirect,
   mapFirebaseAuthError,
+  mapPasswordResetError,
   registerWithEmailPassword,
+  requestPasswordResetEmail,
 } from "../services/userAccountService";
 
 interface AuthSectionProps {
@@ -30,6 +32,7 @@ interface AuthSectionProps {
 type AuthMode = "login" | "signup";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const SHOW_GOOGLE_AUTH_OPTION = false;
 
 export function AuthSection({
   externalError = null,
@@ -45,6 +48,9 @@ export function AuthSection({
   const [showPassword, setShowPassword] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [resettingPassword, setResettingPassword] = useState(false);
+  const [showForgotPasswordBox, setShowForgotPasswordBox] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState("");
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [showGoogleRedirectAction, setShowGoogleRedirectAction] = useState(false);
 
@@ -58,8 +64,55 @@ export function AuthSection({
     setMode(nextMode);
     setErrorMessage(null);
     setInfoMessage(null);
+    setShowForgotPasswordBox(false);
     setShowGoogleRedirectAction(false);
     onClearExternalError?.();
+  };
+
+  const sendPasswordResetRequest = async (rawEmail: string) => {
+    const trimmed = rawEmail.trim();
+    if (!EMAIL_REGEX.test(trimmed)) {
+      setForgotEmail(trimmed);
+      setShowForgotPasswordBox(true);
+      setErrorMessage(
+        trimmed
+          ? "Format email tidak valid. Masukkan alamat email akun yang benar (contoh: nama@domain.com)."
+          : "Masukkan alamat email akun Anda untuk menerima tautan reset password."
+      );
+      return;
+    }
+
+    setErrorMessage(null);
+    setInfoMessage(null);
+    onClearExternalError?.();
+    setResettingPassword(true);
+    try {
+      await requestPasswordResetEmail(trimmed);
+      setEmail(trimmed);
+      setForgotEmail(trimmed);
+      setShowForgotPasswordBox(false);
+      setInfoMessage(
+        `Tautan reset password telah dikirim ke ${trimmed}. Silakan periksa kotak masuk (Inbox) atau folder Spam Anda.`
+      );
+    } catch (err) {
+      setErrorMessage(mapPasswordResetError(err));
+    } finally {
+      setResettingPassword(false);
+    }
+  };
+
+  const handleForgotPasswordClick = () => {
+    if (submitting || googleSubmitting || resettingPassword) return;
+    const trimmedEmail = email.trim();
+    if (EMAIL_REGEX.test(trimmedEmail)) {
+      void sendPasswordResetRequest(trimmedEmail);
+      return;
+    }
+    setErrorMessage(null);
+    setInfoMessage(null);
+    onClearExternalError?.();
+    setForgotEmail(trimmedEmail);
+    setShowForgotPasswordBox(true);
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -227,7 +280,7 @@ export function AuthSection({
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span className="leading-relaxed">{displayedError}</span>
           </div>
-          {showGoogleRedirectAction && !isInIframe && (
+          {SHOW_GOOGLE_AUTH_OPTION && showGoogleRedirectAction && !isInIframe && (
             <button
               type="button"
               onClick={handleGoogleRedirectLogin}
@@ -237,16 +290,19 @@ export function AuthSection({
               Coba Lanjutkan dengan Google (Mode Redirect Halaman Penuh)
             </button>
           )}
-          {showGoogleRedirectAction && isInIframe && typeof window !== "undefined" && (
-            <a
-              href={window.location.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="block w-full text-center min-h-[40px] px-3.5 py-2.5 rounded-xl border border-rose-300 bg-white hover:bg-rose-100/60 text-rose-800 text-xs font-bold transition-colors"
-            >
-              Buka di Tab Browser Penuh untuk Login Google
-            </a>
-          )}
+          {SHOW_GOOGLE_AUTH_OPTION &&
+            showGoogleRedirectAction &&
+            isInIframe &&
+            typeof window !== "undefined" && (
+              <a
+                href={window.location.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block w-full text-center min-h-[40px] px-3.5 py-2.5 rounded-xl border border-rose-300 bg-white hover:bg-rose-100/60 text-rose-800 text-xs font-bold transition-colors"
+              >
+                Buka di Tab Browser Penuh untuk Login Google
+              </a>
+            )}
         </div>
       )}
 
@@ -300,12 +356,25 @@ export function AuthSection({
         </div>
 
         <div className="space-y-1.5">
-          <label
-            htmlFor="superlingo-auth-password"
-            className="block text-xs font-bold text-slate-700"
-          >
-            Password
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="superlingo-auth-password"
+              className="block text-xs font-bold text-slate-700"
+            >
+              Password
+            </label>
+            {mode === "login" && (
+              <button
+                type="button"
+                onClick={handleForgotPasswordClick}
+                disabled={submitting || googleSubmitting || resettingPassword}
+                className="text-xs font-bold text-sky-600 hover:text-sky-700 disabled:opacity-60 cursor-pointer inline-flex items-center gap-1"
+              >
+                {resettingPassword && <Loader2 className="w-3 h-3 animate-spin" />}
+                <span>{resettingPassword ? "Mengirim..." : "Lupa Password?"}</span>
+              </button>
+            )}
+          </div>
           <div className="relative">
             <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -336,7 +405,7 @@ export function AuthSection({
 
         <button
           type="submit"
-          disabled={submitting || googleSubmitting}
+          disabled={submitting || googleSubmitting || resettingPassword}
           className="w-full min-h-[48px] px-5 py-3 rounded-2xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-sm font-extrabold border-b-4 border-sky-700 active:translate-y-0.5 transition-all inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
         >
           {submitting ? (
@@ -352,44 +421,104 @@ export function AuthSection({
         </button>
       </form>
 
-      <div className="relative flex items-center py-1">
-        <div className="flex-grow border-t border-slate-200" />
-        <span className="shrink mx-3 text-xs font-semibold text-slate-400">
-          atau lanjutkan dengan
-        </span>
-        <div className="flex-grow border-t border-slate-200" />
-      </div>
+      {mode === "login" && showForgotPasswordBox && (
+        <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4 space-y-3">
+          <div className="space-y-1">
+            <p className="text-xs font-extrabold text-slate-900">
+              Reset Password Akun
+            </p>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Masukkan alamat email akun Superlingo Anda, lalu kami akan mengirimkan tautan untuk mengatur ulang password.
+            </p>
+          </div>
+          <div className="relative">
+            <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              id="superlingo-reset-email"
+              type="email"
+              autoComplete="email"
+              value={forgotEmail}
+              onChange={(e) => setForgotEmail(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void sendPasswordResetRequest(forgotEmail);
+                }
+              }}
+              placeholder="nama@email.com"
+              maxLength={200}
+              className="w-full min-h-[42px] pl-10 pr-4 py-2 rounded-xl border border-slate-200 bg-white focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 text-sm text-slate-900 placeholder:text-slate-400"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void sendPasswordResetRequest(forgotEmail)}
+              disabled={resettingPassword || submitting}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {resettingPassword && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>
+                {resettingPassword ? "Mengirim Tautan..." : "Kirim Tautan Reset"}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowForgotPasswordBox(false);
+                setErrorMessage(null);
+              }}
+              disabled={resettingPassword}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-bold cursor-pointer"
+            >
+              Batal
+            </button>
+          </div>
+        </div>
+      )}
 
-      <button
-        type="button"
-        onClick={handleGoogleLogin}
-        disabled={submitting || googleSubmitting || checkingRedirect}
-        className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-800 text-sm font-bold inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap"
-      >
-        {googleSubmitting || checkingRedirect ? (
-          <Loader2 className="w-4 h-4 animate-spin text-slate-600" />
-        ) : (
-          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              fill="#4285F4"
-              d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-            />
-            <path
-              fill="#34A853"
-              d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-            />
-            <path
-              fill="#FBBC05"
-              d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-            />
-            <path
-              fill="#EA4335"
-              d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-            />
-          </svg>
-        )}
-        <span>Lanjutkan dengan Google</span>
-      </button>
+      {SHOW_GOOGLE_AUTH_OPTION && (
+        <>
+          <div className="relative flex items-center py-1">
+            <div className="flex-grow border-t border-slate-200" />
+            <span className="shrink mx-3 text-xs font-semibold text-slate-400">
+              atau lanjutkan dengan
+            </span>
+            <div className="flex-grow border-t border-slate-200" />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleGoogleLogin}
+            disabled={submitting || googleSubmitting || checkingRedirect}
+            className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-800 text-sm font-bold inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            {googleSubmitting || checkingRedirect ? (
+              <Loader2 className="w-4 h-4 animate-spin text-slate-600" />
+            ) : (
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                />
+              </svg>
+            )}
+            <span>Lanjutkan dengan Google</span>
+          </button>
+        </>
+      )}
     </section>
   );
 }
