@@ -134,7 +134,9 @@ export default {
           status: 200,
           headers: {
             "Content-Type": "application/xml; charset=utf-8",
-            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Cache-Control": "public, max-age=0, must-revalidate",
+            "Vary": "Host",
+            "X-Content-Type-Options": "nosniff",
           },
         });
       }
@@ -157,7 +159,9 @@ export default {
           status: 200,
           headers: {
             "Content-Type": "text/plain; charset=utf-8",
-            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Cache-Control": "public, max-age=0, must-revalidate",
+            "Vary": "Host",
+            "X-Content-Type-Options": "nosniff",
           },
         });
       }
