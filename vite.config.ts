@@ -91,7 +91,7 @@ export default defineConfig(() => {
           skipWaiting: true,
           importScripts: ['/push-sw.js'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//, /^\/__\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//, /^\/__\//, /^\/google[a-f0-9]+\.html$/],
           runtimeCaching: [
             {
               urlPattern: /\/assets\/aistudio\/.*/i,
