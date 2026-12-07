@@ -13,7 +13,9 @@
     "run_worker_first": [
       "/api/*",
       "/__/*",
-      "/google*.html"
+      "/google*.html",
+      "/sitemap.xml",
+      "/robots.txt"
     ]
   }
 }

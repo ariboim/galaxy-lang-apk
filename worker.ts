@@ -113,6 +113,55 @@ export default {
         });
       }
 
+      if (pathname === "/sitemap.xml") {
+        const siteBaseUrl =
+          url.hostname === "www.superlingo.my.id"
+            ? "https://www.superlingo.my.id"
+            : "https://superlingo.my.id";
+        const xml = [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+          "  <url>",
+          `    <loc>${siteBaseUrl}/</loc>`,
+          "    <lastmod>2026-12-07</lastmod>",
+          "    <changefreq>daily</changefreq>",
+          "    <priority>1.0</priority>",
+          "  </url>",
+          "</urlset>",
+          "",
+        ].join("\n");
+        return new Response(request.method.toUpperCase() === "HEAD" ? null : xml, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/xml; charset=utf-8",
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+          },
+        });
+      }
+
+      if (pathname === "/robots.txt") {
+        const siteBaseUrl =
+          url.hostname === "www.superlingo.my.id"
+            ? "https://www.superlingo.my.id"
+            : "https://superlingo.my.id";
+        const txt = [
+          "User-agent: *",
+          "Allow: /",
+          "Disallow: /api/",
+          "Disallow: /__/",
+          "",
+          `Sitemap: ${siteBaseUrl}/sitemap.xml`,
+          "",
+        ].join("\n");
+        return new Response(request.method.toUpperCase() === "HEAD" ? null : txt, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+          },
+        });
+      }
+
       if (pathname === "/api/mayar/verify-payment") {
         return await onVerifyPaymentRequest({
           request,
