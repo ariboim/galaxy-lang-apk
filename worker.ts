@@ -103,6 +103,16 @@ export default {
         : undefined;
 
     try {
+      if (pathname === "/google4ecda37272523497.html") {
+        return new Response("google-site-verification: google4ecda37272523497.html", {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+          },
+        });
+      }
+
       if (pathname === "/api/mayar/verify-payment") {
         return await onVerifyPaymentRequest({
           request,
