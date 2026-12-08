@@ -2,10 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Bookmark,
+  Briefcase,
   CheckCircle2,
+  Coffee,
   ExternalLink,
   Film,
+  Mail,
   Mic,
+  Music,
   Pause,
   Play,
   RotateCcw,
@@ -18,6 +22,7 @@ import {
   VIDEO_CATEGORIES,
   VIDEO_CATEGORY_META,
   VIDEO_LESSONS_CATALOG,
+  VIDEO_LEVELS,
   type VideoCategory,
   type VideoLessonItem,
   type VideoLevel,
@@ -93,6 +98,30 @@ function VideoSceneFallback({
   lesson: VideoLessonItem;
 }) {
   const variant = lesson.sceneVariant;
+  if (variant === "office-pitch") {
+    return (
+      <div className="w-full h-full bg-gradient-to-br from-sky-600 via-blue-600 to-indigo-700 flex flex-col items-center justify-center p-4 text-white">
+        <div className="w-12 h-12 rounded-2xl bg-white/20 flex items-center justify-center mb-2">
+          <Briefcase className="w-6 h-6" />
+        </div>
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-white/90">
+          Team Briefing
+        </span>
+      </div>
+    );
+  }
+  if (variant === "desk-email") {
+    return (
+      <div className="w-full h-full bg-gradient-to-br from-slate-700 via-sky-700 to-cyan-600 flex flex-col items-center justify-center p-4 text-white">
+        <div className="w-12 h-12 rounded-2xl bg-white/20 flex items-center justify-center mb-2">
+          <Mail className="w-6 h-6" />
+        </div>
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-white/90">
+          Client Follow-Up
+        </span>
+      </div>
+    );
+  }
   if (variant === "podcast-mic") {
     return (
       <div className="w-full h-full bg-gradient-to-br from-rose-500 via-orange-500 to-amber-500 flex flex-col items-center justify-center p-4 text-white">
@@ -105,6 +134,18 @@ function VideoSceneFallback({
       </div>
     );
   }
+  if (variant === "film-review") {
+    return (
+      <div className="w-full h-full bg-gradient-to-br from-violet-600 via-purple-600 to-fuchsia-600 flex flex-col items-center justify-center p-4 text-white">
+        <div className="w-12 h-12 rounded-2xl bg-white/20 flex items-center justify-center mb-2">
+          <Music className="w-6 h-6" />
+        </div>
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-white/90">
+          Score &amp; Review
+        </span>
+      </div>
+    );
+  }
   if (variant === "street-chat") {
     return (
       <div className="w-full h-full bg-gradient-to-br from-emerald-500 via-teal-500 to-sky-600 flex flex-col items-center justify-center p-4 text-white">
@@ -113,6 +154,18 @@ function VideoSceneFallback({
         </div>
         <span className="text-[11px] font-extrabold uppercase tracking-wider text-white/90">
           Social Meetup
+        </span>
+      </div>
+    );
+  }
+  if (variant === "lounge-chat") {
+    return (
+      <div className="w-full h-full bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 flex flex-col items-center justify-center p-4 text-white">
+        <div className="w-12 h-12 rounded-2xl bg-white/20 flex items-center justify-center mb-2">
+          <Coffee className="w-6 h-6" />
+        </div>
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-white/90">
+          Weekend Hangout
         </span>
       </div>
     );
@@ -635,9 +688,20 @@ export function VideoLessonsView({
             })}
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {(["all", "Beginner", "Intermediate"] as const).map((lvl) => {
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(["all", ...VIDEO_LEVELS] as const).map((lvl) => {
               const active = levelFilter === lvl;
+              const levelCount =
+                lvl === "all"
+                  ? VIDEO_LESSONS_CATALOG.length
+                  : VIDEO_LESSONS_CATALOG.filter((item) => item.level === lvl).length;
+              const activeStyles =
+                lvl === "Advanced"
+                  ? "border-emerald-500 bg-emerald-50 text-emerald-800"
+                  : lvl === "Intermediate"
+                    ? "border-indigo-500 bg-indigo-50 text-indigo-800"
+                    : "border-sky-500 bg-sky-50 text-sky-700";
+
               return (
                 <button
                   key={lvl}
@@ -645,11 +709,13 @@ export function VideoLessonsView({
                   onClick={() => setLevelFilter(lvl)}
                   className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
                     active
-                      ? "border-sky-500 bg-sky-50 text-sky-700"
+                      ? activeStyles
                       : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                   }`}
                 >
-                  {lvl === "all" ? "Semua Level" : lvl}
+                  {lvl === "all"
+                    ? `Semua Level (${levelCount})`
+                    : `${lvl} (${levelCount})`}
                 </button>
               );
             })}
@@ -687,9 +753,14 @@ export function VideoLessonsView({
               <section key={category} className="space-y-3">
                 <div className="flex items-end justify-between gap-3 px-0.5">
                   <div>
-                    <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
-                      {meta.label}
-                    </h2>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                        {meta.label}
+                      </h2>
+                      <span className="text-xs font-bold text-slate-500 tabular-nums">
+                        · {items.length} video
+                      </span>
+                    </div>
                     <p className="text-xs text-slate-500">{meta.subtitleId}</p>
                   </div>
                   <button
@@ -786,7 +857,15 @@ export function VideoLessonsView({
 
                           <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
                             <span className="inline-flex items-center gap-1.5 font-bold text-slate-700">
-                              <span className="w-5 h-5 rounded-full bg-sky-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center shrink-0">
+                              <span
+                                className={`w-5 h-5 rounded-full text-white text-[10px] font-extrabold inline-flex items-center justify-center shrink-0 ${
+                                  lesson.level === "Advanced"
+                                    ? "bg-emerald-600"
+                                    : lesson.level === "Intermediate"
+                                      ? "bg-indigo-600"
+                                      : "bg-sky-600"
+                                }`}
+                              >
                                 {lesson.levelBadgeNumber}
                               </span>
                               <span>{lesson.level}</span>

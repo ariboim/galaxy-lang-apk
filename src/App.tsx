@@ -2080,6 +2080,30 @@ export default function App() {
                   setScheduleModalOpen(true);
                 }}
                 onOpenFunGame={() => setFunGameOpen(true)}
+                onOpenVideoLessons={() => {
+                  try {
+                    setClubViewOpen(false);
+                    setVideoLessonsViewOpen(true);
+                    setActiveTab("dashboard");
+                    if (typeof window !== "undefined") {
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }
+                  } catch {
+                    setActiveTab("dashboard");
+                  }
+                }}
+                onOpenClub={() => {
+                  try {
+                    setVideoLessonsViewOpen(false);
+                    setClubViewOpen(Boolean(isVerifiedAuthenticated && hasActivePass));
+                    setActiveTab("dashboard");
+                    if (typeof window !== "undefined") {
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }
+                  } catch {
+                    setActiveTab("dashboard");
+                  }
+                }}
               />
             )}
 

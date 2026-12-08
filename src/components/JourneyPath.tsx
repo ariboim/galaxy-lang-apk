@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   AlignLeft,
+  ArrowRight,
   Award,
   BookOpen,
   CalendarClock,
@@ -9,9 +10,11 @@ import {
   Gamepad2,
   Languages,
   Lock,
+  MessageSquareHeart,
   Mic,
   PenTool,
   Play,
+  PlayCircle,
   RotateCcw,
   Sparkles,
   Type,
@@ -45,6 +48,8 @@ interface JourneyPathProps {
   hasSavedSchedule: boolean;
   onOpenSchedule: () => void;
   onOpenFunGame?: () => void;
+  onOpenVideoLessons?: () => void;
+  onOpenClub?: () => void;
 }
 
 const LEVELS: {
@@ -95,6 +100,8 @@ export function JourneyPath({
   hasSavedSchedule,
   onOpenSchedule,
   onOpenFunGame,
+  onOpenVideoLessons,
+  onOpenClub,
 }: JourneyPathProps) {
   const [mascotFailed, setMascotFailed] = useState(false);
   const [chestFailed, setChestFailed] = useState(false);
@@ -304,6 +311,77 @@ export function JourneyPath({
           </section>
         );
       })()}
+
+      {(onOpenVideoLessons || onOpenClub) && (
+        <section
+          aria-label="Pintasan Video Lessons dan Superlingo Club"
+          className="w-full min-w-0 max-w-full grid grid-cols-1 sm:grid-cols-2 gap-3"
+        >
+          {onOpenVideoLessons && (
+            <button
+              type="button"
+              onClick={onOpenVideoLessons}
+              className="group w-full min-h-[44px] text-left rounded-2xl sm:rounded-3xl border border-sky-200 bg-gradient-to-br from-sky-50/90 via-white to-white hover:border-sky-300 hover:shadow-sm p-4 flex flex-col justify-between gap-3 transition-all cursor-pointer"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-11 h-11 rounded-2xl bg-sky-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <PlayCircle className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm sm:text-base font-extrabold text-slate-900 group-hover:text-sky-700 transition-colors">
+                      Video Lessons
+                    </span>
+                    <span className="text-[11px] font-extrabold text-sky-700">
+                      +3 XP / Video
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    18 klip Business, Media &amp; Social lengkap level Beginner, Intermediate &amp; Advanced.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-sky-100 text-xs font-extrabold text-sky-700">
+                <span>Buka Video Lessons</span>
+                <ArrowRight className="w-4 h-4 shrink-0 transition-transform group-hover:translate-x-0.5" />
+              </div>
+            </button>
+          )}
+
+          {onOpenClub && (
+            <button
+              type="button"
+              onClick={onOpenClub}
+              className="group w-full min-h-[44px] text-left rounded-2xl sm:rounded-3xl border border-emerald-200 bg-gradient-to-br from-emerald-50/90 via-white to-white hover:border-emerald-300 hover:shadow-sm p-4 flex flex-col justify-between gap-3 transition-all cursor-pointer"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <MessageSquareHeart className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm sm:text-base font-extrabold text-slate-900 group-hover:text-emerald-700 transition-colors">
+                      Superlingo Club
+                    </span>
+                    <span className="text-[11px] font-extrabold text-emerald-700">
+                      {hasActivePass ? "PREMIUM" : "Komunitas"}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Room Rame-Rame, Chat Privat 1-on-1, terjemahan otomatis &amp; Cek Kalimat AI.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-emerald-100 text-xs font-extrabold text-emerald-700">
+                <span>{hasActivePass ? "Masuk ke Superlingo Club" : "Buka Club di Dashboard"}</span>
+                <ArrowRight className="w-4 h-4 shrink-0 transition-transform group-hover:translate-x-0.5" />
+              </div>
+            </button>
+          )}
+        </section>
+      )}
 
       {/* Units & Sinuous Node Path */}
       <div className="space-y-8">
