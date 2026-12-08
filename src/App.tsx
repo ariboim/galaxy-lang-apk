@@ -12,6 +12,7 @@ import {
   LayoutDashboard,
   Lock,
   MessageCircle,
+  PlayCircle,
   Trophy,
   User as UserIcon,
   Zap,
@@ -44,6 +45,7 @@ import { StudyScheduleModal } from "./components/StudyScheduleModal";
 import { SuperlingoClubView } from "./components/SuperlingoClubView";
 import { SuperlingoFunGame } from "./components/SuperlingoFunGame";
 import { TutorConversationView } from "./components/TutorConversationView";
+import { VideoLessonsView } from "./components/VideoLessonsView";
 import {
   UpgradePromoModal,
   consumeNewVisitorTrigger,
@@ -455,6 +457,7 @@ export default function App() {
   const [clubViewOpen, setClubViewOpen] = useState<boolean>(() =>
     Boolean(parseClubDeepLinkFromLocation())
   );
+  const [videoLessonsViewOpen, setVideoLessonsViewOpen] = useState(false);
   const [clubOnlineCount, setClubOnlineCount] = useState<number | null>(null);
   const [clubSummaryLoading, setClubSummaryLoading] = useState(false);
   const [activeSectionQuiz, setActiveSectionQuiz] = useState<number | null>(null);
@@ -1167,6 +1170,24 @@ export default function App() {
     [addXpAndCompleteNode, pushProgressToCloud]
   );
 
+  const handleVideoLessonXpAwarded = useCallback(
+    (_videoId: string, earnedXp: number) => {
+      try {
+        const safeXp = Math.max(0, Math.round(earnedXp));
+        if (safeXp <= 0) return;
+        addXpAndCompleteNode(null, safeXp, 1, 100);
+        pushProgressToCloud({
+          addedMinutes: 1,
+          nextScore: 100,
+          addedXp: safeXp,
+        });
+      } catch {
+        // ignore video XP sync errors safely
+      }
+    },
+    [addXpAndCompleteNode, pushProgressToCloud]
+  );
+
   const handleActivatePass = useCallback(
     (
       pass: GalaxyPass,
@@ -1835,7 +1856,9 @@ export default function App() {
             <nav className="bg-white rounded-3xl border border-slate-200 p-3 space-y-1">
               {navItems.map((item) => {
                 const Icon = item.icon;
-                const active = activeTab === item.id;
+                const active =
+                  activeTab === item.id &&
+                  !(item.id === "dashboard" && videoLessonsViewOpen);
                 return (
                   <button
                     key={item.id}
@@ -1847,6 +1870,7 @@ export default function App() {
                       if (item.id === "dashboard") {
                         setClubViewOpen(false);
                       }
+                      setVideoLessonsViewOpen(false);
                       setActiveTab(item.id);
                     }}
                     className={`w-full flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-bold transition-colors whitespace-nowrap cursor-pointer ${
@@ -1860,6 +1884,28 @@ export default function App() {
                   </button>
                 );
               })}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setClubViewOpen(false);
+                  setVideoLessonsViewOpen(true);
+                  setActiveTab("dashboard");
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-4 py-3 rounded-2xl text-sm font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === "dashboard" && videoLessonsViewOpen
+                    ? "bg-sky-50 text-sky-700 border border-sky-200"
+                    : "text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent"
+                }`}
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  <PlayCircle className="w-5 h-5 shrink-0" />
+                  <span>Video Lessons</span>
+                </span>
+                <span className="text-[11px] font-extrabold text-sky-600">
+                  +3 XP
+                </span>
+              </button>
             </nav>
 
             {/* Subscription Status Card */}
@@ -2090,6 +2136,12 @@ export default function App() {
                   (() => {
                     throw dashboardError;
                   })()
+                ) : videoLessonsViewOpen ? (
+                  <VideoLessonsView
+                    userId={authUser?.uid}
+                    onAwardVideoXp={handleVideoLessonXpAwarded}
+                    onBack={() => setVideoLessonsViewOpen(false)}
+                  />
                 ) : isVerifiedAuthenticated ? (
                   clubViewOpen && hasActivePass ? (
                     <SuperlingoClubView
@@ -2124,7 +2176,14 @@ export default function App() {
                       onStartLearning={() => setActiveTab("journey")}
                       onOpenSubscription={() => setCheckoutOpen(true)}
                       onOpenUpgradePage={handleOpenUpgradePage}
-                      onOpenClub={() => setClubViewOpen(true)}
+                      onOpenClub={() => {
+                        setVideoLessonsViewOpen(false);
+                        setClubViewOpen(true);
+                      }}
+                      onOpenVideoLessons={() => {
+                        setClubViewOpen(false);
+                        setVideoLessonsViewOpen(true);
+                      }}
                       onSignOut={handleSignOut}
                     />
                   )
@@ -2162,6 +2221,29 @@ export default function App() {
                       </div>
                     </section>
 
+                    <section className="rounded-3xl border border-slate-200 bg-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex items-start gap-3">
+                        <div className="w-11 h-11 rounded-2xl bg-sky-50 border border-sky-200 text-sky-600 flex items-center justify-center shrink-0">
+                          <PlayCircle className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                            Video Lessons · +3 XP / Video
+                          </h2>
+                          <p className="text-xs text-slate-600 mt-0.5">
+                            Pelajari klip singkat Business, Media, &amp; Social lengkap dengan audio native.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setVideoLessonsViewOpen(true)}
+                        className="min-h-[42px] px-4 py-2 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-extrabold whitespace-nowrap cursor-pointer shrink-0"
+                      >
+                        Buka Video Lessons
+                      </button>
+                    </section>
+
                     <div className="rounded-3xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-3">
                       <p className="text-xs sm:text-sm font-bold text-slate-800">
                         Opsional: Hubungkan atau masuk ke akun Google / Email Anda untuk sinkronisasi progres antar perangkat
@@ -2184,6 +2266,29 @@ export default function App() {
                       onAuthSuccess={() => setActiveTab("dashboard")}
                       onReRegistered={resetForFreshTrial}
                     />
+                    <section className="rounded-2xl border border-sky-200 bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 text-sky-600 flex items-center justify-center shrink-0">
+                          <PlayCircle className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <p className="text-xs sm:text-sm font-extrabold text-slate-900">
+                            Video Lessons · +3 XP / Video
+                          </p>
+                          <p className="text-xs text-slate-600 leading-relaxed">
+                            Tonton modul video singkat Business, Media, &amp; Social secara ringan dan raih +3 XP.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setVideoLessonsViewOpen(true)}
+                        className="min-h-[40px] px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold whitespace-nowrap cursor-pointer shrink-0 inline-flex items-center justify-center gap-1.5"
+                      >
+                        <PlayCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>Buka Video Lessons</span>
+                      </button>
+                    </section>
                     <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <p className="text-xs text-emerald-950 leading-relaxed">
                         Sudah menyelesaikan pembayaran via Mayar? Konfirmasikan ke Admin melalui WhatsApp agar paket Premium segera diaktifkan.
@@ -2236,6 +2341,7 @@ export default function App() {
                   if (item.id === "dashboard") {
                     setClubViewOpen(false);
                   }
+                  setVideoLessonsViewOpen(false);
                   setActiveTab(item.id);
                 }}
                 className={`h-full flex flex-col items-center justify-center gap-1 text-[10px] font-bold cursor-pointer ${
