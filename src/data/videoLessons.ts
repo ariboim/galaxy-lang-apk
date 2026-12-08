@@ -50,6 +50,7 @@ export interface VideoLessonItem {
   speechLang: string;
   youtubeSearchQuery: string;
   isRecommended?: boolean;
+  isTrialFree?: boolean;
   keyPhrases: VideoLessonPhrase[];
   captions: VideoLessonCaption[];
 }
@@ -203,6 +204,7 @@ export const VIDEO_LESSONS_CATALOG: VideoLessonItem[] = [
     speechLang: "en-US",
     youtubeSearchQuery: "English job interview confidence tips",
     isRecommended: true,
+    isTrialFree: true,
     keyPhrases: [
       {
         phrase: "I learned a valuable lesson from that experience.",
@@ -649,6 +651,7 @@ export const VIDEO_LESSONS_CATALOG: VideoLessonItem[] = [
     speechLang: "en-US",
     youtubeSearchQuery: "Advanced English news anchor broadcast listening",
     isRecommended: true,
+    isTrialFree: true,
     keyPhrases: [
       {
         phrase: "Coastal cities are accelerating resilience investments.",
@@ -762,6 +765,7 @@ export const VIDEO_LESSONS_CATALOG: VideoLessonItem[] = [
     speechLang: "en-US",
     youtubeSearchQuery: "Coffee shop casual English conversation beginner",
     isRecommended: true,
+    isTrialFree: true,
     keyPhrases: [
       {
         phrase: "Long time no see! How have you been?",
@@ -1080,3 +1084,15 @@ export const VIDEO_LESSONS_CATALOG: VideoLessonItem[] = [
     ],
   },
 ];
+
+export function isVideoLessonUnlocked(
+  lesson: VideoLessonItem,
+  hasActivePass: boolean
+): boolean {
+  try {
+    if (hasActivePass) return true;
+    return Boolean(lesson?.isTrialFree);
+  } catch {
+    return false;
+  }
+}

@@ -333,17 +333,23 @@ export function JourneyPath({
                       Video Lessons
                     </span>
                     <span className="text-[11px] font-extrabold text-sky-700">
-                      +3 XP / Video
+                      {hasActivePass ? "+3 XP / Video" : "Trial 1/Level"}
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    18 klip Business, Media &amp; Social lengkap level Beginner, Intermediate &amp; Advanced.
+                    {hasActivePass
+                      ? "18 klip Business, Media & Social lengkap level Beginner, Intermediate & Advanced."
+                      : "Gratis 1 video per level (Beginner, Intermediate & Advanced). Upgrade untuk buka semua 18 video."}
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center justify-between pt-2 border-t border-sky-100 text-xs font-extrabold text-sky-700">
-                <span>Buka Video Lessons</span>
+                <span>
+                  {hasActivePass
+                    ? "Buka Video Lessons"
+                    : "Buka Video Trial · 1/Level"}
+                </span>
                 <ArrowRight className="w-4 h-4 shrink-0 transition-transform group-hover:translate-x-0.5" />
               </div>
             </button>
@@ -364,18 +370,28 @@ export function JourneyPath({
                     <span className="text-sm sm:text-base font-extrabold text-slate-900 group-hover:text-emerald-700 transition-colors">
                       Superlingo Club
                     </span>
-                    <span className="text-[11px] font-extrabold text-emerald-700">
-                      {hasActivePass ? "PREMIUM" : "Komunitas"}
+                    <span
+                      className={`text-[11px] font-extrabold ${
+                        hasActivePass ? "text-emerald-700" : "text-amber-700"
+                      }`}
+                    >
+                      {hasActivePass ? "PREMIUM" : "Khusus PREMIUM"}
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Room Rame-Rame, Chat Privat 1-on-1, terjemahan otomatis &amp; Cek Kalimat AI.
+                    {hasActivePass
+                      ? "Room Rame-Rame, Chat Privat 1-on-1, terjemahan otomatis & Cek Kalimat AI."
+                      : "Khusus akun PREMIUM — Room Rame-Rame, Chat Privat 1-on-1, terjemahan otomatis & Cek Kalimat AI."}
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center justify-between pt-2 border-t border-emerald-100 text-xs font-extrabold text-emerald-700">
-                <span>{hasActivePass ? "Masuk ke Superlingo Club" : "Buka Club di Dashboard"}</span>
+                <span>
+                  {hasActivePass
+                    ? "Masuk ke Superlingo Club"
+                    : "Lihat Aturan & Upgrade"}
+                </span>
                 <ArrowRight className="w-4 h-4 shrink-0 transition-transform group-hover:translate-x-0.5" />
               </div>
             </button>

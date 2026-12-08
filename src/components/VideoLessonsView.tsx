@@ -5,8 +5,10 @@ import {
   Briefcase,
   CheckCircle2,
   Coffee,
+  Crown,
   ExternalLink,
   Film,
+  Lock,
   Mail,
   Mic,
   Music,
@@ -19,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  isVideoLessonUnlocked,
   VIDEO_CATEGORIES,
   VIDEO_CATEGORY_META,
   VIDEO_LESSONS_CATALOG,
@@ -36,6 +39,8 @@ import {
 
 interface VideoLessonsViewProps {
   userId?: string | null;
+  hasActivePass?: boolean;
+  onUpgrade?: () => void;
   onAwardVideoXp: (videoId: string, earnedXp: number) => void;
   onBack: () => void;
 }
@@ -209,6 +214,8 @@ function VideoLessonThumbnail({
 
 export function VideoLessonsView({
   userId,
+  hasActivePass = false,
+  onUpgrade,
   onAwardVideoXp,
   onBack,
 }: VideoLessonsViewProps) {
@@ -234,6 +241,7 @@ export function VideoLessonsView({
   >({});
   const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
   const [xpToast, setXpToast] = useState<{ key: number; title: string } | null>(null);
+  const [lockedPromptVideo, setLockedPromptVideo] = useState<VideoLessonItem | null>(null);
 
   // Lightweight Modal Player State (never autoplays)
   const [selectedVideo, setSelectedVideo] = useState<VideoLessonItem | null>(null);
@@ -260,6 +268,12 @@ export function VideoLessonsView({
   useEffect(() => {
     setSavedIds(readStoredIdList(savedStorageKey));
   }, [savedStorageKey]);
+
+  useEffect(() => {
+    if (hasActivePass) {
+      setLockedPromptVideo(null);
+    }
+  }, [hasActivePass]);
 
   const clearAdvanceTimer = useCallback(() => {
     try {
@@ -321,6 +335,7 @@ export function VideoLessonsView({
     (lesson: VideoLessonItem) => {
       try {
         if (!lesson?.id) return false;
+        if (!isVideoLessonUnlocked(lesson, hasActivePass)) return false;
         if (claimedIds.includes(lesson.id) || claimingRef.current.has(lesson.id)) {
           return false;
         }
@@ -335,7 +350,7 @@ export function VideoLessonsView({
         return false;
       }
     },
-    [claimedIds, claimedStorageKey, onAwardVideoXp, showXpSuccessToast]
+    [claimedIds, claimedStorageKey, hasActivePass, onAwardVideoXp, showXpSuccessToast]
   );
 
   const handleToggleSaved = useCallback(
@@ -363,6 +378,10 @@ export function VideoLessonsView({
   const handleOpenVideoModal = useCallback(
     (lesson: VideoLessonItem) => {
       try {
+        if (!isVideoLessonUnlocked(lesson, hasActivePass)) {
+          setLockedPromptVideo(lesson);
+          return;
+        }
         sequenceRunIdRef.current += 1;
         clearAdvanceTimer();
         stopSpeaking();
@@ -375,7 +394,7 @@ export function VideoLessonsView({
         setModalErrorNotice("Gagal membuka video lesson saat ini.");
       }
     },
-    [clearAdvanceTimer]
+    [clearAdvanceTimer, hasActivePass]
   );
 
   const handleCloseVideoModal = useCallback(() => {
@@ -721,6 +740,34 @@ export function VideoLessonsView({
             })}
           </div>
         </div>
+
+        {!hasActivePass && (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50/85 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 mt-0.5">
+                <Crown className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-slate-900">
+                  Versi Trial: Gratis 1 video per level
+                </p>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Anda dapat menonton 1 video Beginner, 1 Intermediate, dan 1 Advanced. Upgrade ke PREMIUM untuk membuka semua {VIDEO_LESSONS_CATALOG.length} video.
+                </p>
+              </div>
+            </div>
+            {onUpgrade && (
+              <button
+                type="button"
+                onClick={onUpgrade}
+                className="min-h-[40px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold whitespace-nowrap cursor-pointer shrink-0 inline-flex items-center justify-center gap-1.5"
+              >
+                <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>Upgrade Sekarang</span>
+              </button>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Grouped Category Sections */}
@@ -788,11 +835,16 @@ export function VideoLessonsView({
                   {items.map((lesson) => {
                     const isClaimed = claimedIds.includes(lesson.id);
                     const isSaved = savedIds.includes(lesson.id);
+                    const isUnlocked = isVideoLessonUnlocked(lesson, hasActivePass);
 
                     return (
                       <article
                         key={lesson.id}
-                        className={`group rounded-2xl border border-slate-200 bg-white overflow-hidden flex flex-col transition-colors hover:border-sky-300 ${
+                        className={`group rounded-2xl border bg-white overflow-hidden flex flex-col transition-colors ${
+                          isUnlocked
+                            ? "border-slate-200 hover:border-sky-300"
+                            : "border-slate-200/90 hover:border-amber-300"
+                        } ${
                           isExpanded
                             ? "w-full"
                             : "w-[238px] sm:w-full shrink-0 snap-start"
@@ -802,7 +854,11 @@ export function VideoLessonsView({
                           <button
                             type="button"
                             onClick={() => handleOpenVideoModal(lesson)}
-                            aria-label={`Tonton video ${lesson.title}`}
+                            aria-label={
+                              isUnlocked
+                                ? `Tonton video ${lesson.title}`
+                                : `${lesson.title} khusus akun Premium`
+                            }
                             className="w-full h-full block text-left cursor-pointer"
                           >
                             <VideoLessonThumbnail
@@ -810,14 +866,34 @@ export function VideoLessonsView({
                               failed={Boolean(failedThumbIds[lesson.id])}
                               onImageError={handleImageError}
                             />
+                            {!hasActivePass && (
+                              <span
+                                className={`absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wide inline-flex items-center gap-1 ${
+                                  isUnlocked
+                                    ? "bg-emerald-600/90 text-white"
+                                    : "bg-slate-900/85 text-amber-300"
+                                }`}
+                              >
+                                {!isUnlocked && <Lock className="w-3 h-3 shrink-0" />}
+                                <span>{isUnlocked ? "Gratis Trial" : "Premium"}</span>
+                              </span>
+                            )}
                             <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded-md bg-slate-900/80 text-white text-[11px] font-bold tabular-nums">
                               {lesson.duration}
                             </span>
-                            <span className="absolute inset-0 flex items-center justify-center bg-slate-900/15 opacity-0 group-hover:opacity-100 transition-opacity">
-                              <span className="w-11 h-11 rounded-full bg-white/95 text-sky-600 flex items-center justify-center shadow-md">
-                                <Play className="w-5 h-5 fill-sky-600 ml-0.5" />
+                            {isUnlocked ? (
+                              <span className="absolute inset-0 flex items-center justify-center bg-slate-900/15 opacity-0 group-hover:opacity-100 transition-opacity">
+                                <span className="w-11 h-11 rounded-full bg-white/95 text-sky-600 flex items-center justify-center shadow-md">
+                                  <Play className="w-5 h-5 fill-sky-600 ml-0.5" />
+                                </span>
                               </span>
-                            </span>
+                            ) : (
+                              <span className="absolute inset-0 flex items-center justify-center bg-slate-950/35 group-hover:bg-slate-950/45 transition-colors">
+                                <span className="w-11 h-11 rounded-full bg-slate-900/90 text-amber-300 flex items-center justify-center shadow-md border border-white/15">
+                                  <Lock className="w-4 h-4" />
+                                </span>
+                              </span>
+                            )}
                           </button>
 
                           <button
@@ -847,7 +923,13 @@ export function VideoLessonsView({
                           className="p-3.5 flex-1 flex flex-col justify-between text-left gap-3 cursor-pointer"
                         >
                           <div className="space-y-1">
-                            <h3 className="text-sm font-extrabold text-slate-900 leading-snug line-clamp-2 group-hover:text-sky-700 transition-colors">
+                            <h3
+                              className={`text-sm font-extrabold leading-snug line-clamp-2 transition-colors ${
+                                isUnlocked
+                                  ? "text-slate-900 group-hover:text-sky-700"
+                                  : "text-slate-800 group-hover:text-amber-700"
+                              }`}
+                            >
                               {lesson.title}
                             </h3>
                             <p className="text-xs text-slate-500 truncate">
@@ -875,6 +957,11 @@ export function VideoLessonsView({
                               <span className="inline-flex items-center gap-1 font-extrabold text-emerald-700">
                                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                                 <span>Selesai</span>
+                              </span>
+                            ) : !isUnlocked ? (
+                              <span className="inline-flex items-center gap-1 font-extrabold text-amber-700">
+                                <Lock className="w-3.5 h-3.5 shrink-0" />
+                                <span>Upgrade</span>
                               </span>
                             ) : (
                               <span className="font-extrabold text-sky-700">
@@ -1180,6 +1267,85 @@ export function VideoLessonsView({
                   </a>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Upgrade Prompt Modal for Locked Videos in Trial Mode */}
+      {lockedPromptVideo && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setLockedPromptVideo(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="video-upgrade-modal-title"
+            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-white border border-slate-200 shadow-2xl p-5 sm:p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-slate-900 text-amber-300 flex items-center justify-center shrink-0">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div>
+                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-700">
+                    Khusus Akun Premium
+                  </p>
+                  <h2
+                    id="video-upgrade-modal-title"
+                    className="text-base sm:text-lg font-extrabold text-slate-900 mt-0.5"
+                  >
+                    Buka Semua Video Lessons
+                  </h2>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLockedPromptVideo(null)}
+                aria-label="Tutup dialog upgrade video"
+                className="min-h-[36px] min-w-[36px] rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+              <p className="font-extrabold text-slate-900 truncate">
+                {lockedPromptVideo.title}
+              </p>
+              <p className="text-slate-500 mt-0.5">
+                {lockedPromptVideo.subCategory} · Level {lockedPromptVideo.level}
+              </p>
+            </div>
+
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              Versi Trial hanya membuka <span className="font-bold text-slate-900">1 video per level</span> (Beginner, Intermediate, &amp; Advanced). Silakan upgrade ke PREMIUM untuk menonton seluruh {VIDEO_LESSONS_CATALOG.length} video lesson dan klaim semua XP-nya.
+            </p>
+
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              {onUpgrade && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLockedPromptVideo(null);
+                    onUpgrade();
+                  }}
+                  className="flex-1 min-h-[44px] px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Crown className="w-4 h-4 text-amber-300 fill-amber-300 shrink-0" />
+                  <span>Upgrade Sekarang</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setLockedPromptVideo(null)}
+                className="min-h-[44px] px-4 py-2.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                Nanti Saja
+              </button>
             </div>
           </div>
         </div>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import {
+  ArrowRight,
   CalendarClock,
   CheckCircle2,
   ChevronDown,
@@ -15,6 +16,7 @@ import {
   PlayCircle,
   Trophy,
   User as UserIcon,
+  X,
   Zap,
 } from "lucide-react";
 import { AdminDashboardPage } from "./components/AdminDashboardPage";
@@ -457,6 +459,7 @@ export default function App() {
   const [clubViewOpen, setClubViewOpen] = useState<boolean>(() =>
     Boolean(parseClubDeepLinkFromLocation())
   );
+  const [clubPremiumRuleOpen, setClubPremiumRuleOpen] = useState(false);
   const [videoLessonsViewOpen, setVideoLessonsViewOpen] = useState(false);
   const [clubOnlineCount, setClubOnlineCount] = useState<number | null>(null);
   const [clubSummaryLoading, setClubSummaryLoading] = useState(false);
@@ -1549,6 +1552,12 @@ export default function App() {
     verifyPaymentForCurrentSession,
   ]);
 
+  useEffect(() => {
+    if (hasActivePass) {
+      setClubPremiumRuleOpen(false);
+    }
+  }, [hasActivePass]);
+
   const handleOpenUpgradePage = useCallback(() => {
     if (typeof window !== "undefined") {
       try {
@@ -1819,6 +1828,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  setClubPremiumRuleOpen(false);
+                  setVideoLessonsViewOpen(false);
                   setClubViewOpen(false);
                   setActiveTab("dashboard");
                 }}
@@ -1870,6 +1881,7 @@ export default function App() {
                       if (item.id === "dashboard") {
                         setClubViewOpen(false);
                       }
+                      setClubPremiumRuleOpen(false);
                       setVideoLessonsViewOpen(false);
                       setActiveTab(item.id);
                     }}
@@ -1888,6 +1900,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  setClubPremiumRuleOpen(false);
                   setClubViewOpen(false);
                   setVideoLessonsViewOpen(true);
                   setActiveTab("dashboard");
@@ -2082,6 +2095,7 @@ export default function App() {
                 onOpenFunGame={() => setFunGameOpen(true)}
                 onOpenVideoLessons={() => {
                   try {
+                    setClubPremiumRuleOpen(false);
                     setClubViewOpen(false);
                     setVideoLessonsViewOpen(true);
                     setActiveTab("dashboard");
@@ -2095,7 +2109,16 @@ export default function App() {
                 onOpenClub={() => {
                   try {
                     setVideoLessonsViewOpen(false);
-                    setClubViewOpen(Boolean(isVerifiedAuthenticated && hasActivePass));
+                    if (hasActivePass && isVerifiedAuthenticated) {
+                      setClubPremiumRuleOpen(false);
+                      setClubViewOpen(true);
+                    } else if (hasActivePass) {
+                      setClubPremiumRuleOpen(false);
+                      setClubViewOpen(false);
+                    } else {
+                      setClubViewOpen(false);
+                      setClubPremiumRuleOpen(true);
+                    }
                     setActiveTab("dashboard");
                     if (typeof window !== "undefined") {
                       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -2163,10 +2186,68 @@ export default function App() {
                 ) : videoLessonsViewOpen ? (
                   <VideoLessonsView
                     userId={authUser?.uid}
+                    hasActivePass={hasActivePass}
+                    onUpgrade={handleOpenUpgradePage}
                     onAwardVideoXp={handleVideoLessonXpAwarded}
                     onBack={() => setVideoLessonsViewOpen(false)}
                   />
-                ) : isVerifiedAuthenticated ? (
+                ) : (
+                  <>
+                    {clubPremiumRuleOpen && !hasActivePass && (
+                      <section
+                        aria-label="Aturan Akses Superlingo Club"
+                        className="mb-4 rounded-3xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-emerald-50/40 p-5 sm:p-6 shadow-sm space-y-4"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3.5 min-w-0">
+                            <div className="w-11 h-11 rounded-2xl bg-slate-900 text-amber-300 flex items-center justify-center shrink-0 shadow-xs">
+                              <Lock className="w-5 h-5" />
+                            </div>
+                            <div className="space-y-1 min-w-0">
+                              <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-700">
+                                Aturan Akses Superlingo Club
+                              </p>
+                              <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                                Superlingo Club Khusus Akun Premium
+                              </h2>
+                              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                                Superlingo Club (Room Rame-Rame, Chat Privat 1-on-1, terjemahan otomatis lintas bahasa, &amp; Cek Kalimat AI) hanya tersedia untuk akun{" "}
+                                <span className="font-bold text-slate-900">PREMIUM</span>. Akun versi Trial belum dapat mengakses Club — silakan upgrade sekarang untuk membuka fitur ini.
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setClubPremiumRuleOpen(false)}
+                            aria-label="Tutup kartu aturan Superlingo Club"
+                            className="min-h-[36px] min-w-[36px] rounded-xl text-slate-400 hover:text-slate-700 hover:bg-white flex items-center justify-center cursor-pointer shrink-0"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={handleOpenUpgradePage}
+                            className="min-h-[44px] px-5 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer shadow-xs"
+                          >
+                            <Crown className="w-4 h-4 text-amber-300 fill-amber-300 shrink-0" />
+                            <span>Upgrade Sekarang</span>
+                            <ArrowRight className="w-4 h-4 shrink-0" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setClubPremiumRuleOpen(false)}
+                            className="min-h-[44px] px-4 py-2 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                          >
+                            Tutup
+                          </button>
+                        </div>
+                      </section>
+                    )}
+
+                    {isVerifiedAuthenticated ? (
                   clubViewOpen && hasActivePass ? (
                     <SuperlingoClubView
                       activeLanguage={activeLanguage}
@@ -2327,6 +2408,8 @@ export default function App() {
                       </button>
                     </div>
                   </div>
+                    )}
+                  </>
                 )}
               </ErrorBoundary>
             )}
@@ -2365,6 +2448,7 @@ export default function App() {
                   if (item.id === "dashboard") {
                     setClubViewOpen(false);
                   }
+                  setClubPremiumRuleOpen(false);
                   setVideoLessonsViewOpen(false);
                   setActiveTab(item.id);
                 }}
