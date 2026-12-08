@@ -22,7 +22,12 @@ import {
   type VideoLessonItem,
   type VideoLevel,
 } from "../data/videoLessons";
-import { speakNativeText, stopSpeaking } from "../utils/speech";
+import {
+  prefetchNativeAudio,
+  speakNativeText,
+  stopSpeaking,
+  unlockSpeechAudio,
+} from "../utils/speech";
 
 interface VideoLessonsViewProps {
   userId?: string | null;
@@ -32,6 +37,7 @@ interface VideoLessonsViewProps {
 
 type CatalogTab = "all" | "recommended" | "saved";
 type LevelFilter = "all" | VideoLevel;
+type AudioStatus = "idle" | "loading" | "playing" | "error";
 
 const VIDEO_XP_REWARD = 3;
 
@@ -181,11 +187,18 @@ export function VideoLessonsView({
   const [isPlaying, setIsPlaying] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [playbackSpeed, setPlaybackSpeed] = useState<1 | 0.85>(1);
+  const [audioStatus, setAudioStatus] = useState<AudioStatus>("idle");
   const [modalErrorNotice, setModalErrorNotice] = useState<string | null>(null);
 
   const claimingRef = useRef<Set<string>>(new Set());
-  const lastSpokenCaptionIdxRef = useRef<number>(-1);
+  const sequenceRunIdRef = useRef<number>(0);
+  const advanceTimerRef = useRef<number | null>(null);
   const xpToastTimerRef = useRef<number | null>(null);
+  const playbackSpeedRef = useRef<1 | 0.85>(1);
+
+  useEffect(() => {
+    playbackSpeedRef.current = playbackSpeed;
+  }, [playbackSpeed]);
 
   useEffect(() => {
     setClaimedIds(readStoredIdList(claimedStorageKey));
@@ -195,9 +208,22 @@ export function VideoLessonsView({
     setSavedIds(readStoredIdList(savedStorageKey));
   }, [savedStorageKey]);
 
+  const clearAdvanceTimer = useCallback(() => {
+    try {
+      if (advanceTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(advanceTimerRef.current);
+        advanceTimerRef.current = null;
+      }
+    } catch {
+      // ignore timer cleanup error
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
       try {
+        sequenceRunIdRef.current += 1;
+        clearAdvanceTimer();
         stopSpeaking();
         if (xpToastTimerRef.current !== null && typeof window !== "undefined") {
           window.clearTimeout(xpToastTimerRef.current);
@@ -206,7 +232,21 @@ export function VideoLessonsView({
         // ignore cleanup error
       }
     };
-  }, []);
+  }, [clearAdvanceTimer]);
+
+  // Preload captions in background when modal opens so playback is instant with zero lag
+  useEffect(() => {
+    if (!selectedVideo) return;
+    try {
+      const items = selectedVideo.captions.map((cap) => ({
+        text: cap.text,
+        speechLang: selectedVideo.speechLang,
+      }));
+      prefetchNativeAudio(items, items.length);
+    } catch {
+      // ignore prefetch errors
+    }
+  }, [selectedVideo]);
 
   const showXpSuccessToast = useCallback((videoTitle: string) => {
     try {
@@ -267,31 +307,38 @@ export function VideoLessonsView({
     setFailedThumbIds((prev) => (prev[videoId] ? prev : { ...prev, [videoId]: true }));
   }, []);
 
-  const handleOpenVideoModal = useCallback((lesson: VideoLessonItem) => {
-    try {
-      stopSpeaking();
-      lastSpokenCaptionIdxRef.current = -1;
-      setModalErrorNotice(null);
-      setIsPlaying(false); // Strict no autoplay
-      setElapsedSec(0);
-      setSelectedVideo(lesson);
-    } catch {
-      setModalErrorNotice("Gagal membuka video lesson saat ini.");
-    }
-  }, []);
+  const handleOpenVideoModal = useCallback(
+    (lesson: VideoLessonItem) => {
+      try {
+        sequenceRunIdRef.current += 1;
+        clearAdvanceTimer();
+        stopSpeaking();
+        setModalErrorNotice(null);
+        setAudioStatus("idle");
+        setIsPlaying(false); // Strict no autoplay
+        setElapsedSec(0);
+        setSelectedVideo(lesson);
+      } catch {
+        setModalErrorNotice("Gagal membuka video lesson saat ini.");
+      }
+    },
+    [clearAdvanceTimer]
+  );
 
   const handleCloseVideoModal = useCallback(() => {
     try {
+      sequenceRunIdRef.current += 1;
+      clearAdvanceTimer();
       stopSpeaking();
     } catch {
       // ignore
     }
-    lastSpokenCaptionIdxRef.current = -1;
+    setAudioStatus("idle");
     setIsPlaying(false);
     setElapsedSec(0);
     setModalErrorNotice(null);
     setSelectedVideo(null);
-  }, []);
+  }, [clearAdvanceTimer]);
 
   const activeCaptionIndex = useMemo(() => {
     if (!selectedVideo) return 0;
@@ -302,66 +349,121 @@ export function VideoLessonsView({
     return Math.max(0, selectedVideo.captions.length - 1);
   }, [elapsedSec, selectedVideo]);
 
-  const speakCaptionSafe = useCallback(
-    (lesson: VideoLessonItem, captionIndex: number) => {
+  const speakCaptionWithSync = useCallback(
+    (
+      lesson: VideoLessonItem,
+      captionIndex: number,
+      continueSequence: boolean,
+      runId: number
+    ) => {
       try {
         const caption = lesson.captions[captionIndex];
-        if (!caption) return;
-        speakNativeText(caption.text, lesson.speechLang);
+        if (!caption) {
+          setAudioStatus("idle");
+          setIsPlaying(false);
+          return;
+        }
+
+        clearAdvanceTimer();
+        setModalErrorNotice(null);
+        setElapsedSec(caption.startSec);
+        setAudioStatus("loading");
+
+        speakNativeText(
+          caption.text,
+          lesson.speechLang,
+          () => {
+            if (sequenceRunIdRef.current !== runId) return;
+            setAudioStatus("playing");
+          },
+          () => {
+            if (sequenceRunIdRef.current !== runId) return;
+            if (!continueSequence) {
+              setAudioStatus("idle");
+              return;
+            }
+            const nextIndex = captionIndex + 1;
+            if (nextIndex < lesson.captions.length) {
+              setAudioStatus("loading");
+              if (typeof window !== "undefined") {
+                advanceTimerRef.current = window.setTimeout(() => {
+                  if (sequenceRunIdRef.current !== runId) return;
+                  speakCaptionWithSync(lesson, nextIndex, true, runId);
+                }, 260);
+              }
+            } else {
+              setAudioStatus("idle");
+              setIsPlaying(false);
+              setElapsedSec(lesson.durationSeconds);
+              claimVideoReward(lesson);
+            }
+          },
+          {
+            rate: playbackSpeedRef.current === 0.85 ? 0.85 : 0.96,
+            onLoading: () => {
+              if (sequenceRunIdRef.current !== runId) return;
+              setAudioStatus("loading");
+            },
+            onError: (msg) => {
+              if (sequenceRunIdRef.current !== runId) return;
+              setAudioStatus("error");
+              setModalErrorNotice(msg);
+            },
+          }
+        );
       } catch {
-        // ignore audio failure so video playback continues smoothly
+        setAudioStatus("error");
+        setModalErrorNotice("Audio pelafalan sedang mengalami kendala.");
       }
     },
-    []
+    [claimVideoReward, clearAdvanceTimer]
   );
 
+  // Smooth visual timeline movement ONLY inside the active caption window while playing (never jumps ahead to kill active audio)
   useEffect(() => {
-    if (!selectedVideo || !isPlaying) return;
-    if (lastSpokenCaptionIdxRef.current !== activeCaptionIndex) {
-      lastSpokenCaptionIdxRef.current = activeCaptionIndex;
-      speakCaptionSafe(selectedVideo, activeCaptionIndex);
-    }
-  }, [activeCaptionIndex, isPlaying, selectedVideo, speakCaptionSafe]);
+    if (!selectedVideo || !isPlaying || audioStatus !== "playing") return;
 
-  useEffect(() => {
-    if (!selectedVideo || !isPlaying) return;
+    const currentCap = selectedVideo.captions[activeCaptionIndex];
+    if (!currentCap) return;
 
-    const tickMs = playbackSpeed === 0.85 ? 588 : 500;
+    const tickMs = playbackSpeed === 0.85 ? 300 : 250;
     const timer = window.setInterval(() => {
       setElapsedSec((prev) => {
-        const next = Math.min(selectedVideo.durationSeconds, prev + 0.5);
-        if (next >= selectedVideo.durationSeconds) {
-          setIsPlaying(false);
-          try {
-            stopSpeaking();
-          } catch {
-            // ignore
-          }
-          claimVideoReward(selectedVideo);
-        }
-        return next;
+        const capCeiling = Math.max(currentCap.startSec, currentCap.endSec - 0.15);
+        if (prev >= capCeiling) return prev;
+        return Math.min(capCeiling, prev + 0.25);
       });
     }, tickMs);
 
     return () => {
       window.clearInterval(timer);
     };
-  }, [claimVideoReward, isPlaying, playbackSpeed, selectedVideo]);
+  }, [activeCaptionIndex, audioStatus, isPlaying, playbackSpeed, selectedVideo]);
 
   const handleTogglePlay = () => {
     try {
       if (!selectedVideo) return;
+      unlockSpeechAudio();
+
       if (isPlaying) {
-        setIsPlaying(false);
+        sequenceRunIdRef.current += 1;
+        clearAdvanceTimer();
         stopSpeaking();
+        setIsPlaying(false);
+        setAudioStatus("idle");
         return;
       }
-      if (elapsedSec >= selectedVideo.durationSeconds) {
-        setElapsedSec(0);
-        lastSpokenCaptionIdxRef.current = -1;
-      }
+
+      const startAtBeginning = elapsedSec >= selectedVideo.durationSeconds - 0.1;
+      const startIndex = startAtBeginning ? 0 : activeCaptionIndex;
+      const nextRunId = sequenceRunIdRef.current + 1;
+      sequenceRunIdRef.current = nextRunId;
+
       setIsPlaying(true);
+      speakCaptionWithSync(selectedVideo, startIndex, true, nextRunId);
     } catch {
+      setIsPlaying(false);
+      setAudioStatus("error");
       setModalErrorNotice("Pemutar audio sedang mengalami kendala.");
     }
   };
@@ -369,11 +471,17 @@ export function VideoLessonsView({
   const handleReplayVideo = () => {
     try {
       if (!selectedVideo) return;
+      unlockSpeechAudio();
+      const nextRunId = sequenceRunIdRef.current + 1;
+      sequenceRunIdRef.current = nextRunId;
+      clearAdvanceTimer();
       stopSpeaking();
-      lastSpokenCaptionIdxRef.current = -1;
       setElapsedSec(0);
       setIsPlaying(true);
+      speakCaptionWithSync(selectedVideo, 0, true, nextRunId);
     } catch {
+      setIsPlaying(false);
+      setAudioStatus("error");
       setModalErrorNotice("Gagal memutar ulang video.");
     }
   };
@@ -381,20 +489,27 @@ export function VideoLessonsView({
   const handleSelectCaptionLine = (index: number) => {
     try {
       if (!selectedVideo) return;
+      unlockSpeechAudio();
       const cap = selectedVideo.captions[index];
       if (!cap) return;
-      setElapsedSec(cap.startSec);
-      lastSpokenCaptionIdxRef.current = index;
-      speakCaptionSafe(selectedVideo, index);
+      const nextRunId = sequenceRunIdRef.current + 1;
+      sequenceRunIdRef.current = nextRunId;
+      clearAdvanceTimer();
+      stopSpeaking();
+      speakCaptionWithSync(selectedVideo, index, isPlaying, nextRunId);
     } catch {
-      // ignore
+      setAudioStatus("error");
+      setModalErrorNotice("Gagal memutar baris dialog ini.");
     }
   };
 
   const handleMarkCompleteClick = () => {
     if (!selectedVideo) return;
     try {
+      sequenceRunIdRef.current += 1;
+      clearAdvanceTimer();
       setIsPlaying(false);
+      setAudioStatus("idle");
       stopSpeaking();
       setElapsedSec(selectedVideo.durationSeconds);
       claimVideoReward(selectedVideo);
@@ -792,9 +907,15 @@ export function VideoLessonsView({
                     <span>
                       {selectedVideo.captions[activeCaptionIndex]?.speaker || "Speaker"}
                     </span>
-                    <span className="inline-flex items-center gap-1 text-slate-300">
+                    <span className="inline-flex items-center gap-1 text-slate-200">
                       <Volume2 className="w-3.5 h-3.5" />
-                      <span>Audio Native</span>
+                      <span>
+                        {audioStatus === "loading"
+                          ? "Memuat suara..."
+                          : audioStatus === "playing"
+                            ? "Sedang memutar..."
+                            : "Audio Native"}
+                      </span>
                     </span>
                   </div>
                   <p className="text-xs sm:text-sm font-bold leading-snug">
@@ -817,12 +938,29 @@ export function VideoLessonsView({
                   value={elapsedSec}
                   onChange={(e) => {
                     try {
+                      unlockSpeechAudio();
                       const nextSec = Number(e.target.value);
+                      sequenceRunIdRef.current += 1;
+                      clearAdvanceTimer();
+                      stopSpeaking();
                       setElapsedSec(nextSec);
+
                       if (nextSec >= selectedVideo.durationSeconds) {
                         setIsPlaying(false);
-                        stopSpeaking();
+                        setAudioStatus("idle");
                         claimVideoReward(selectedVideo);
+                        return;
+                      }
+
+                      if (isPlaying) {
+                        const targetIdx = selectedVideo.captions.findIndex(
+                          (cap) => nextSec >= cap.startSec && nextSec < cap.endSec
+                        );
+                        const resolvedIdx = targetIdx >= 0 ? targetIdx : 0;
+                        const nextRunId = sequenceRunIdRef.current;
+                        speakCaptionWithSync(selectedVideo, resolvedIdx, true, nextRunId);
+                      } else {
+                        setAudioStatus("idle");
                       }
                     } catch {
                       // ignore seek error
@@ -899,9 +1037,22 @@ export function VideoLessonsView({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-500">
-                          <span>{cap.speaker}</span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <Volume2
+                              className={`w-3.5 h-3.5 ${
+                                active && audioStatus === "playing"
+                                  ? "text-sky-600"
+                                  : "text-slate-400"
+                              }`}
+                            />
+                            <span>{cap.speaker}</span>
+                          </span>
                           <span className="tabular-nums">
-                            {formatTimerClock(cap.startSec)}
+                            {active && audioStatus === "loading"
+                              ? "Memuat..."
+                              : active && audioStatus === "playing"
+                                ? "Memutar"
+                                : formatTimerClock(cap.startSec)}
                           </span>
                         </div>
                         <p className="text-xs font-bold text-slate-900 mt-0.5">

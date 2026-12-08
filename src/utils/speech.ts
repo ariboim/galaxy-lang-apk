@@ -3,6 +3,7 @@ import { buildApiUrl } from "../lib/api";
 export interface SpeakOptions {
   onLoading?: () => void;
   onError?: (message: string) => void;
+  rate?: number;
 }
 
 let sharedAudioCtx: AudioContext | null = null;
@@ -11,6 +12,7 @@ let activeBufferSource: AudioBufferSourceNode | null = null;
 let activeStreamSources: AudioBufferSourceNode[] = [];
 let activeAbortController: AbortController | null = null;
 let activeFallbackTimer: number | null = null;
+let activeUtterance: SpeechSynthesisUtterance | null = null;
 let activeGeneration = 0;
 let serverTtsUnavailable = false;
 let cachedSpeechVoices: SpeechSynthesisVoice[] = [];
@@ -147,6 +149,7 @@ function cleanupActiveAudio(): boolean {
     }
   }
 
+  activeUtterance = null;
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
     try {
       if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
@@ -249,7 +252,7 @@ async function fetchTtsWav(text: string, speechLang: string): Promise<ArrayBuffe
     const controller = new AbortController();
     const timer =
       typeof window !== "undefined"
-        ? window.setTimeout(() => controller.abort(), 8000)
+        ? window.setTimeout(() => controller.abort(), 5500)
         : null;
     try {
       const res = await fetch(buildApiUrl("/api/tts"), {
@@ -382,6 +385,7 @@ function playDecodedBufferSynchronously(
   ctx: AudioContext,
   buffer: AudioBuffer,
   gen: number,
+  playbackRate = 1,
   onStart?: () => void,
   onEnd?: () => void
 ): boolean {
@@ -393,6 +397,7 @@ function playDecodedBufferSynchronously(
 
     const source = ctx.createBufferSource();
     source.buffer = buffer;
+    source.playbackRate.value = playbackRate;
     source.connect(ctx.destination);
     activeBufferSource = source;
 
@@ -416,6 +421,7 @@ async function playWavViaAudioContext(
   cacheKey: string,
   wavBuffer: ArrayBuffer,
   gen: number,
+  playbackRate = 1,
   onStart?: () => void,
   onEnd?: () => void
 ): Promise<boolean> {
@@ -442,7 +448,7 @@ async function playWavViaAudioContext(
     }
     if (gen !== activeGeneration || !decoded) return true;
 
-    return playDecodedBufferSynchronously(ctx, decoded, gen, onStart, onEnd);
+    return playDecodedBufferSynchronously(ctx, decoded, gen, playbackRate, onStart, onEnd);
   } catch {
     return false;
   }
@@ -455,7 +461,7 @@ async function playStreamedTtsPcm(
   gen: number,
   onStart?: () => void,
   onEnd?: () => void
-): Promise<"played" | "aborted" | "fallback"> {
+): Promise<"played" | "aborted" | "fallback" | "server_error"> {
   if (gen !== activeGeneration) return "aborted";
   if (serverTtsUnavailable) return "fallback";
 
@@ -470,7 +476,7 @@ async function playStreamedTtsPcm(
       ? window.setTimeout(() => {
           timedOut = true;
           controller.abort();
-        }, 8000)
+        }, 5500)
       : null;
 
   try {
@@ -491,7 +497,7 @@ async function playStreamedTtsPcm(
       if (res.status === 404 || res.status === 405 || contentType.includes("text/html")) {
         serverTtsUnavailable = true;
       }
-      return "fallback";
+      return "server_error";
     }
 
     const sampleRate = Number(res.headers.get("X-Audio-Sample-Rate")) || 24000;
@@ -667,6 +673,80 @@ function getVoicesWithWait(timeoutMs = 100): Promise<SpeechSynthesisVoice[]> {
   });
 }
 
+async function playWavViaAudioElement(
+  cacheKey: string,
+  wavBuffer: ArrayBuffer,
+  gen: number,
+  playbackRate: number,
+  onStart?: () => void,
+  onEnd?: () => void
+): Promise<boolean> {
+  if (gen !== activeGeneration) return true;
+  const audioEl = getSharedAudioElement();
+  if (!audioEl) return false;
+
+  let blobUrl = blobUrlCache.get(cacheKey);
+  if (!blobUrl) {
+    try {
+      const blob = new Blob([wavBuffer], { type: "audio/wav" });
+      blobUrl = URL.createObjectURL(blob);
+      blobUrlCache.set(cacheKey, blobUrl);
+    } catch {
+      return false;
+    }
+  }
+
+  return await new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finishPlay = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+
+    audioEl.onplaying = () => {
+      if (gen === activeGeneration) {
+        onStart?.();
+      }
+      finishPlay(true);
+    };
+    audioEl.onended = () => {
+      if (gen === activeGeneration) {
+        onEnd?.();
+      }
+      finishPlay(true);
+    };
+    audioEl.onerror = () => {
+      finishPlay(false);
+    };
+
+    try {
+      audioEl.muted = false;
+      audioEl.volume = 1;
+      audioEl.playbackRate = playbackRate;
+      audioEl.src = blobUrl!;
+      audioEl.load();
+      const playPromise = audioEl.play();
+      if (playPromise && typeof playPromise.then === "function") {
+        playPromise
+          .then(() => {
+            if (gen === activeGeneration) {
+              onStart?.();
+            }
+            finishPlay(true);
+          })
+          .catch(() => {
+            finishPlay(false);
+          });
+      } else {
+        finishPlay(true);
+      }
+    } catch {
+      finishPlay(false);
+    }
+  });
+}
+
 async function playWithSpeechSynthesis(
   text: string,
   speechLang: string,
@@ -684,29 +764,22 @@ async function playWithSpeechSynthesis(
 
   try {
     if (justCancelled) {
-      await new Promise((r) => window.setTimeout(r, 20));
+      await new Promise((r) => window.setTimeout(r, 40));
     }
     if (gen !== activeGeneration) return false;
 
-    const voices = await getVoicesWithWait(100);
+    const voices = await getVoicesWithWait(250);
     if (gen !== activeGeneration) return false;
 
     const baseLang = speechLang.split("-")[0].toLowerCase();
     const matchedVoice =
       voices.find((v) => v.lang.toLowerCase() === speechLang.toLowerCase()) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith(baseLang));
-
-    if (voices.length > 0 && !matchedVoice) {
-      options?.onError?.(
-        "Gagal memutar suara server dan perangkat belum memiliki suara untuk bahasa ini."
-      );
-      onEnd?.();
-      return false;
-    }
+      voices.find((v) => v.lang.toLowerCase().startsWith(baseLang)) ||
+      voices.find((v) => v.default);
 
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = speechLang;
-    utterance.rate = 0.92;
+    utterance.rate = typeof options?.rate === "number" ? options.rate : 0.94;
     utterance.pitch = 1;
     if (matchedVoice) {
       utterance.voice = matchedVoice;
@@ -716,6 +789,9 @@ async function playWithSpeechSynthesis(
     const done = () => {
       if (finished) return;
       finished = true;
+      if (activeUtterance === utterance) {
+        activeUtterance = null;
+      }
       if (activeFallbackTimer !== null) {
         window.clearTimeout(activeFallbackTimer);
         activeFallbackTimer = null;
@@ -736,10 +812,18 @@ async function playWithSpeechSynthesis(
       done();
     };
 
+    activeUtterance = utterance;
     onStart?.();
     window.speechSynthesis.speak(utterance);
+    try {
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
+    } catch {
+      // ignore resume errors
+    }
 
-    const maxWaitMs = Math.min(8000, Math.max(2200, text.length * 160));
+    const maxWaitMs = Math.min(11000, Math.max(2600, text.length * 165));
     activeFallbackTimer = window.setTimeout(done, maxWaitMs);
     return true;
   } catch {
@@ -771,6 +855,7 @@ export function speakNativeText(
 
   const cacheKey = `${speechLang}::${cleanText}`;
   const ctx = getSharedAudioContext();
+  const playbackRate = typeof options?.rate === "number" ? options.rate : 1;
 
   // 1. Instant <5ms path: decoded AudioBuffer already in RAM (or synchronous PCM decode from wavCache)
   if (ctx) {
@@ -784,7 +869,7 @@ export function speakNativeText(
         }
       }
     }
-    if (buffered && playDecodedBufferSynchronously(ctx, buffered, gen, onStart, onEnd)) {
+    if (buffered && playDecodedBufferSynchronously(ctx, buffered, gen, playbackRate, onStart, onEnd)) {
       return true;
     }
   }
@@ -861,8 +946,24 @@ export function speakNativeText(
       try {
         const wavBuf = await pendingPrefetch;
         if (gen !== activeGeneration) return;
-        const playedCtx = await playWavViaAudioContext(cacheKey, wavBuf, gen, onStart, onEnd);
+        const playedCtx = await playWavViaAudioContext(
+          cacheKey,
+          wavBuf,
+          gen,
+          playbackRate,
+          onStart,
+          onEnd
+        );
         if (playedCtx) return;
+        const playedEl = await playWavViaAudioElement(
+          cacheKey,
+          wavBuf,
+          gen,
+          playbackRate,
+          onStart,
+          onEnd
+        );
+        if (playedEl) return;
       } catch {
         // continue to stream / fallback
       }
@@ -871,8 +972,9 @@ export function speakNativeText(
     if (gen !== activeGeneration) return;
 
     // 4. Real-time progressive streaming PCM from /api/tts/stream
+    let streamResult: "played" | "aborted" | "fallback" | "server_error" = "fallback";
     if (!serverTtsUnavailable) {
-      const streamResult = await playStreamedTtsPcm(
+      streamResult = await playStreamedTtsPcm(
         cleanText,
         speechLang,
         cacheKey,
@@ -887,13 +989,29 @@ export function speakNativeText(
 
     if (gen !== activeGeneration) return;
 
-    // 5. Unary /api/tts fallback if streaming wasn't supported by AudioContext
-    if (!serverTtsUnavailable && !ctx) {
+    // 5. Unary /api/tts fallback via AudioContext or HTMLAudioElement (only if stream didn't hit a server error)
+    if (!serverTtsUnavailable && streamResult !== "server_error") {
       try {
         const wavBuf = await fetchTtsWav(cleanText, speechLang);
         if (gen !== activeGeneration) return;
-        const playedCtx = await playWavViaAudioContext(cacheKey, wavBuf, gen, onStart, onEnd);
+        const playedCtx = await playWavViaAudioContext(
+          cacheKey,
+          wavBuf,
+          gen,
+          playbackRate,
+          onStart,
+          onEnd
+        );
         if (playedCtx) return;
+        const playedEl = await playWavViaAudioElement(
+          cacheKey,
+          wavBuf,
+          gen,
+          playbackRate,
+          onStart,
+          onEnd
+        );
+        if (playedEl) return;
       } catch {
         // fall through to SpeechSynthesis
       }
