@@ -10,6 +10,11 @@ import thumbSocialCafe from "../assets/images/video_thumb_social_cafe_1796741605
 import thumbSocialTravel from "../assets/images/video_thumb_social_travel_1796741606743.jpg";
 import thumbSocialDinner from "../assets/images/video_thumb_social_dinner_1796747469946.jpg";
 import thumbSocialGallery from "../assets/images/video_thumb_social_gallery_1796747473144.jpg";
+import type { LanguageItem } from "../types";
+import {
+  JAPANESE_VIDEO_LESSONS,
+  STARTER_VIDEO_LESSONS_BY_LANG,
+} from "./localizedVideoLessons";
 
 export type VideoCategory = "Business" | "Media" | "Social";
 export type VideoLevel = "Beginner" | "Intermediate" | "Advanced";
@@ -51,6 +56,7 @@ export interface VideoLessonItem {
   youtubeSearchQuery: string;
   isRecommended?: boolean;
   isTrialFree?: boolean;
+  isFallbackLanguage?: boolean;
   keyPhrases: VideoLessonPhrase[];
   captions: VideoLessonCaption[];
 }
@@ -1094,5 +1100,107 @@ export function isVideoLessonUnlocked(
     return Boolean(lesson?.isTrialFree);
   } catch {
     return false;
+  }
+}
+
+export type VideoCatalogMode =
+  | "native_full"
+  | "native_partial_with_fallback"
+  | "fallback_english";
+
+export interface LanguageVideoCatalogResult {
+  lessons: VideoLessonItem[];
+  mode: VideoCatalogMode;
+  nativeCount: number;
+  languageCode: string;
+  languageName: string;
+  languageFlag: string;
+}
+
+export function getVideoLessonsForLanguage(
+  language?: LanguageItem | null
+): LanguageVideoCatalogResult {
+  const code = (language?.code || "en").trim().toLowerCase();
+  const languageName = language?.name || "English";
+  const languageFlag = language?.flag || "🇺🇸";
+
+  try {
+    if (code === "en") {
+      return {
+        lessons: VIDEO_LESSONS_CATALOG,
+        mode: "native_full",
+        nativeCount: VIDEO_LESSONS_CATALOG.length,
+        languageCode: code,
+        languageName,
+        languageFlag,
+      };
+    }
+
+    if (code === "ja") {
+      return {
+        lessons: JAPANESE_VIDEO_LESSONS,
+        mode: "native_full",
+        nativeCount: JAPANESE_VIDEO_LESSONS.length,
+        languageCode: code,
+        languageName,
+        languageFlag,
+      };
+    }
+
+    const starterList = STARTER_VIDEO_LESSONS_BY_LANG[code];
+    if (Array.isArray(starterList) && starterList.length > 0) {
+      const coveredSlots = new Set(
+        starterList.map((item) => `${item.category}::${item.level}`)
+      );
+      const fallbackAdditions: VideoLessonItem[] = [];
+
+      for (const fallbackItem of VIDEO_LESSONS_CATALOG) {
+        const slotKey = `${fallbackItem.category}::${fallbackItem.level}`;
+        if (coveredSlots.has(slotKey)) {
+          // Keep 1 replacement slot covered by native starter and only add extra items from that category/level
+          coveredSlots.delete(slotKey);
+          continue;
+        }
+        fallbackAdditions.push({
+          ...fallbackItem,
+          isTrialFree: false,
+          isFallbackLanguage: true,
+          subCategory: `${fallbackItem.subCategory} · Global (EN)`,
+        });
+      }
+
+      return {
+        lessons: [...starterList, ...fallbackAdditions],
+        mode: "native_partial_with_fallback",
+        nativeCount: starterList.length,
+        languageCode: code,
+        languageName,
+        languageFlag,
+      };
+    }
+
+    const fallbackList = VIDEO_LESSONS_CATALOG.map((item) => ({
+      ...item,
+      isFallbackLanguage: true,
+      subCategory: `${item.subCategory} · Global (EN)`,
+    }));
+
+    return {
+      lessons: fallbackList,
+      mode: "fallback_english",
+      nativeCount: 0,
+      languageCode: code,
+      languageName,
+      languageFlag,
+    };
+  } catch {
+    return {
+      lessons: VIDEO_LESSONS_CATALOG,
+      mode: "fallback_english",
+      nativeCount: 0,
+      languageCode: code,
+      languageName,
+      languageFlag,
+    };
   }
 }

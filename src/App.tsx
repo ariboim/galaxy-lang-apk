@@ -2186,6 +2186,7 @@ export default function App() {
                 ) : videoLessonsViewOpen ? (
                   <VideoLessonsView
                     userId={authUser?.uid}
+                    language={activeLanguage}
                     hasActivePass={hasActivePass}
                     onUpgrade={handleOpenUpgradePage}
                     onAwardVideoXp={handleVideoLessonXpAwarded}

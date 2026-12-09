@@ -8,6 +8,7 @@ import {
   Crown,
   ExternalLink,
   Film,
+  Globe,
   Lock,
   Mail,
   Mic,
@@ -21,15 +22,18 @@ import {
   X,
 } from "lucide-react";
 import {
+  getVideoLessonsForLanguage,
   isVideoLessonUnlocked,
   VIDEO_CATEGORIES,
   VIDEO_CATEGORY_META,
   VIDEO_LESSONS_CATALOG,
   VIDEO_LEVELS,
+  type LanguageVideoCatalogResult,
   type VideoCategory,
   type VideoLessonItem,
   type VideoLevel,
 } from "../data/videoLessons";
+import type { LanguageItem } from "../types";
 import {
   prefetchNativeAudio,
   speakNativeText,
@@ -39,6 +43,7 @@ import {
 
 interface VideoLessonsViewProps {
   userId?: string | null;
+  language?: LanguageItem | null;
   hasActivePass?: boolean;
   onUpgrade?: () => void;
   onAwardVideoXp: (videoId: string, earnedXp: number) => void;
@@ -214,11 +219,28 @@ function VideoLessonThumbnail({
 
 export function VideoLessonsView({
   userId,
+  language,
   hasActivePass = false,
   onUpgrade,
   onAwardVideoXp,
   onBack,
 }: VideoLessonsViewProps) {
+  const catalogResult: LanguageVideoCatalogResult = useMemo(() => {
+    try {
+      return getVideoLessonsForLanguage(language);
+    } catch {
+      return {
+        lessons: VIDEO_LESSONS_CATALOG,
+        mode: "fallback_english",
+        nativeCount: 0,
+        languageCode: language?.code || "en",
+        languageName: language?.name || "English",
+        languageFlag: language?.flag || "🇺🇸",
+      };
+    }
+  }, [language]);
+
+  const activeLessons = catalogResult.lessons;
   const claimedStorageKey = useMemo(
     () => buildStorageKey("superlingo_video_xp_claimed_v1", userId),
     [userId]
@@ -285,6 +307,23 @@ export function VideoLessonsView({
       // ignore timer cleanup error
     }
   }, []);
+
+  // Safely reset active video player state when user switches target language
+  useEffect(() => {
+    try {
+      sequenceRunIdRef.current += 1;
+      clearAdvanceTimer();
+      stopSpeaking();
+      setSelectedVideo(null);
+      setLockedPromptVideo(null);
+      setIsPlaying(false);
+      setElapsedSec(0);
+      setAudioStatus("idle");
+      setModalErrorNotice(null);
+    } catch {
+      // ignore language switch cleanup error
+    }
+  }, [catalogResult.languageCode, clearAdvanceTimer]);
 
   useEffect(() => {
     return () => {
@@ -592,28 +631,38 @@ export function VideoLessonsView({
 
   const filteredVideos = useMemo(() => {
     try {
-      return VIDEO_LESSONS_CATALOG.filter((lesson) => {
+      return activeLessons.filter((lesson) => {
         if (activeTab === "recommended" && !lesson.isRecommended) return false;
         if (activeTab === "saved" && !savedIds.includes(lesson.id)) return false;
         if (levelFilter !== "all" && lesson.level !== levelFilter) return false;
         return true;
       });
     } catch {
-      return VIDEO_LESSONS_CATALOG;
+      return activeLessons;
     }
-  }, [activeTab, levelFilter, savedIds]);
+  }, [activeLessons, activeTab, levelFilter, savedIds]);
 
   const groupedByCategory = useMemo(() => {
-    return VIDEO_CATEGORIES.map((category) => ({
-      category,
-      meta: VIDEO_CATEGORY_META[category],
-      items: filteredVideos.filter((item) => item.category === category),
-    })).filter((group) => group.items.length > 0);
+    try {
+      return VIDEO_CATEGORIES.map((category) => ({
+        category,
+        meta: VIDEO_CATEGORY_META[category],
+        items: filteredVideos.filter((item) => item.category === category),
+      })).filter((group) => group.items.length > 0);
+    } catch {
+      return [];
+    }
   }, [filteredVideos]);
 
-  const completedCount = claimedIds.filter((id) =>
-    VIDEO_LESSONS_CATALOG.some((item) => item.id === id)
-  ).length;
+  const completedCount = useMemo(() => {
+    try {
+      return claimedIds.filter((id) =>
+        activeLessons.some((item) => item.id === id)
+      ).length;
+    } catch {
+      return 0;
+    }
+  }, [activeLessons, claimedIds]);
 
   return (
     <div className="space-y-5">
@@ -663,17 +712,17 @@ export function VideoLessonsView({
             </button>
             <div className="min-w-0">
               <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 truncate">
-                Video Lessons
+                Video Lessons · {catalogResult.languageFlag} {catalogResult.languageName}
               </h1>
               <p className="text-xs text-slate-500">
-                Tonton klip singkat sesuai level &amp; raih +{VIDEO_XP_REWARD} XP per video
+                Tonton klip singkat bahasa {catalogResult.languageName} &amp; raih +{VIDEO_XP_REWARD} XP per video
               </p>
             </div>
           </div>
 
           <div className="text-right shrink-0">
             <p className="text-xs font-extrabold text-sky-700 tabular-nums">
-              {completedCount}/{VIDEO_LESSONS_CATALOG.length} Selesai
+              {completedCount}/{activeLessons.length} Selesai
             </p>
             <p className="text-[11px] text-slate-500 font-medium">
               +{completedCount * VIDEO_XP_REWARD} XP terkumpul
@@ -712,8 +761,8 @@ export function VideoLessonsView({
               const active = levelFilter === lvl;
               const levelCount =
                 lvl === "all"
-                  ? VIDEO_LESSONS_CATALOG.length
-                  : VIDEO_LESSONS_CATALOG.filter((item) => item.level === lvl).length;
+                  ? activeLessons.length
+                  : activeLessons.filter((item) => item.level === lvl).length;
               const activeStyles =
                 lvl === "Advanced"
                   ? "border-emerald-500 bg-emerald-50 text-emerald-800"
@@ -741,6 +790,17 @@ export function VideoLessonsView({
           </div>
         </div>
 
+        {catalogResult.mode !== "native_full" && (
+          <div className="rounded-2xl border border-sky-200 bg-sky-50/75 px-4 py-2.5 flex items-start gap-2.5 text-xs text-slate-700">
+            <Globe className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              {catalogResult.mode === "native_partial_with_fallback"
+                ? `Menampilkan ${catalogResult.nativeCount} video native bahasa ${catalogResult.languageName} ditambah video global (English) sebagai pelengkap agar seluruh kategori & level tetap terisi lengkap.`
+                : `Katalog video khusus bahasa ${catalogResult.languageName} sedang disiapkan. Sementara ini ditampilkan ${activeLessons.length} video pembelajaran global (English) agar Anda tetap bisa belajar dan meraih +${VIDEO_XP_REWARD} XP.`}
+            </p>
+          </div>
+        )}
+
         {!hasActivePass && (
           <div className="rounded-2xl border border-amber-200 bg-amber-50/85 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0">
@@ -752,7 +812,7 @@ export function VideoLessonsView({
                   Versi Trial: Gratis 1 video per level
                 </p>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Anda dapat menonton 1 video Beginner, 1 Intermediate, dan 1 Advanced. Upgrade ke PREMIUM untuk membuka semua {VIDEO_LESSONS_CATALOG.length} video.
+                  Anda dapat menonton 1 video Beginner, 1 Intermediate, dan 1 Advanced. Upgrade ke PREMIUM untuk membuka semua {activeLessons.length} video.
                 </p>
               </div>
             </div>
@@ -1322,7 +1382,7 @@ export function VideoLessonsView({
             </div>
 
             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-              Versi Trial hanya membuka <span className="font-bold text-slate-900">1 video per level</span> (Beginner, Intermediate, &amp; Advanced). Silakan upgrade ke PREMIUM untuk menonton seluruh {VIDEO_LESSONS_CATALOG.length} video lesson dan klaim semua XP-nya.
+              Versi Trial hanya membuka <span className="font-bold text-slate-900">1 video per level</span> (Beginner, Intermediate, &amp; Advanced). Silakan upgrade ke PREMIUM untuk menonton seluruh {activeLessons.length} video lesson dan klaim semua XP-nya.
             </p>
 
             <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
