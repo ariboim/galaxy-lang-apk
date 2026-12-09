@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Coffee,
   Crown,
-  ExternalLink,
   Film,
   Globe,
   Lock,
@@ -1293,7 +1292,7 @@ export function VideoLessonsView({
                 </div>
               </div>
 
-              {/* Key Vocabulary Summary + Optional Reference Link */}
+              {/* Key Vocabulary Summary */}
               <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
                 <p className="text-xs font-extrabold text-slate-900">
                   Ringkasan &amp; Ungkapan Inti
@@ -1312,20 +1311,6 @@ export function VideoLessonsView({
                     </li>
                   ))}
                 </ul>
-
-                <div className="pt-1 flex justify-end">
-                  <a
-                    href={`https://www.youtube.com/results?search_query=${encodeURIComponent(
-                      selectedVideo.youtubeSearchQuery
-                    )}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-700 hover:text-sky-800"
-                  >
-                    <span>Cari video topik serupa di YouTube</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
               </div>
             </div>
           </div>
