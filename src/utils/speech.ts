@@ -22,19 +22,67 @@ const decodedBufferCache = new Map<string, AudioBuffer>();
 const blobUrlCache = new Map<string, string>();
 const inFlightTts = new Map<string, Promise<ArrayBuffer>>();
 
-function warmUpSpeechVoices(): void {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+const voiceWaiterListeners = new Set<() => void>();
+
+function notifyVoiceWaiters(): void {
   try {
-    const voices = window.speechSynthesis.getVoices();
-    if (voices.length > 0) {
-      cachedSpeechVoices = voices;
-    }
-    window.speechSynthesis.addEventListener?.("voiceschanged", () => {
-      const updated = window.speechSynthesis.getVoices();
-      if (updated.length > 0) {
-        cachedSpeechVoices = updated;
+    for (const listener of Array.from(voiceWaiterListeners)) {
+      try {
+        listener();
+      } catch {
+        // ignore individual listener errors
       }
-    });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function readSystemSpeechVoices(): SpeechSynthesisVoice[] {
+  try {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      return [];
+    }
+    const voices = window.speechSynthesis.getVoices();
+    if (Array.isArray(voices) && voices.length > 0) {
+      cachedSpeechVoices = voices;
+      return voices;
+    }
+    return cachedSpeechVoices;
+  } catch {
+    return cachedSpeechVoices;
+  }
+}
+
+function warmUpSpeechVoices(): void {
+  try {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const synth = window.speechSynthesis;
+    readSystemSpeechVoices();
+
+    const handleVoicesChanged = () => {
+      try {
+        const updated = synth.getVoices();
+        if (Array.isArray(updated) && updated.length > 0) {
+          cachedSpeechVoices = updated;
+        }
+      } catch {
+        // ignore getVoices failure inside voiceschanged
+      }
+      notifyVoiceWaiters();
+    };
+
+    try {
+      synth.onvoiceschanged = handleVoicesChanged;
+    } catch {
+      // ignore if onvoiceschanged is read-only on certain browsers
+    }
+
+    try {
+      synth.addEventListener?.("voiceschanged", handleVoicesChanged);
+    } catch {
+      // ignore addEventListener errors
+    }
   } catch {
     // ignore speechSynthesis warmup failures
   }
@@ -94,6 +142,7 @@ function unlockWebAudioSynchronously(): void {
 
 export function unlockSpeechAudio(): void {
   unlockWebAudioSynchronously();
+  readSystemSpeechVoices();
 }
 
 function cleanupActiveAudio(): boolean {
@@ -149,16 +198,19 @@ function cleanupActiveAudio(): boolean {
     }
   }
 
+  const hadActiveUtterance = Boolean(activeUtterance);
   activeUtterance = null;
-  if (typeof window !== "undefined" && "speechSynthesis" in window) {
-    try {
-      if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
-        window.speechSynthesis.cancel();
+  try {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      const synth = window.speechSynthesis;
+      const wasBusy = Boolean(hadActiveUtterance || synth.speaking || synth.pending);
+      synth.cancel();
+      if (wasBusy) {
         cancelledSpeech = true;
       }
-    } catch {
-      // ignore
     }
+  } catch {
+    // ignore speechSynthesis cancel errors on unsupported devices
   }
 
   return cancelledSpeech;
@@ -643,34 +695,136 @@ async function playStreamedTtsPcm(
   }
 }
 
-function getVoicesWithWait(timeoutMs = 100): Promise<SpeechSynthesisVoice[]> {
+function getVoicesWithWait(timeoutMs = 300): Promise<SpeechSynthesisVoice[]> {
   return new Promise((resolve) => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-      resolve([]);
-      return;
-    }
-    const current = window.speechSynthesis.getVoices();
-    if (current.length > 0) {
-      cachedSpeechVoices = current;
-      resolve(current);
-      return;
-    }
-    if (cachedSpeechVoices.length > 0) {
+    try {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+        resolve([]);
+        return;
+      }
+
+      const current = window.speechSynthesis.getVoices();
+      if (Array.isArray(current) && current.length > 0) {
+        cachedSpeechVoices = current;
+        resolve(current);
+        return;
+      }
+
+      if (cachedSpeechVoices.length > 0) {
+        resolve(cachedSpeechVoices);
+        return;
+      }
+
+      let settled = false;
+      let timerId: number | null = null;
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        try {
+          voiceWaiterListeners.delete(finish);
+          window.speechSynthesis.removeEventListener?.("voiceschanged", finish);
+        } catch {
+          // ignore listener cleanup errors
+        }
+        if (timerId !== null) {
+          try {
+            window.clearTimeout(timerId);
+          } catch {
+            // ignore timer cleanup errors
+          }
+          timerId = null;
+        }
+        try {
+          const voices = window.speechSynthesis.getVoices();
+          if (Array.isArray(voices) && voices.length > 0) {
+            cachedSpeechVoices = voices;
+            resolve(voices);
+            return;
+          }
+        } catch {
+          // ignore getVoices errors
+        }
+        resolve(cachedSpeechVoices);
+      };
+
+      voiceWaiterListeners.add(finish);
+      try {
+        window.speechSynthesis.addEventListener?.("voiceschanged", finish);
+      } catch {
+        // fallback handled by warmUpSpeechVoices onvoiceschanged + voiceWaiterListeners
+      }
+
+      timerId = window.setTimeout(finish, timeoutMs);
+    } catch {
       resolve(cachedSpeechVoices);
-      return;
     }
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      window.speechSynthesis.removeEventListener?.("voiceschanged", finish);
-      const voices = window.speechSynthesis.getVoices();
-      if (voices.length > 0) cachedSpeechVoices = voices;
-      resolve(voices);
-    };
-    window.speechSynthesis.addEventListener?.("voiceschanged", finish);
-    window.setTimeout(finish, timeoutMs);
   });
+}
+
+function getNaturalVoiceScore(voice: SpeechSynthesisVoice): number {
+  try {
+    const label = `${voice.name || ""} ${voice.voiceURI || ""}`.toLowerCase();
+    let score = 0;
+    if (label.includes("natural")) score += 40;
+    if (label.includes("neural")) score += 35;
+    if (label.includes("google")) score += 30;
+    if (label.includes("microsoft")) score += 25;
+    if (voice.localService === false) score += 5;
+    return score;
+  } catch {
+    return 0;
+  }
+}
+
+function selectNaturalVoice(
+  voices: SpeechSynthesisVoice[],
+  speechLang: string
+): SpeechSynthesisVoice | undefined {
+  try {
+    if (!Array.isArray(voices) || voices.length === 0) {
+      return undefined;
+    }
+
+    const normalizedTarget = speechLang.trim().toLowerCase().replace(/_/g, "-");
+    const baseLang = normalizedTarget.split("-")[0];
+
+    const exactMatches: SpeechSynthesisVoice[] = [];
+    const baseMatches: SpeechSynthesisVoice[] = [];
+
+    for (const voice of voices) {
+      const vLang = (voice.lang || "").trim().toLowerCase().replace(/_/g, "-");
+      if (!vLang) continue;
+      if (vLang === normalizedTarget) {
+        exactMatches.push(voice);
+      } else if (vLang === baseLang || vLang.startsWith(`${baseLang}-`)) {
+        baseMatches.push(voice);
+      }
+    }
+
+    const sortByQuality = (list: SpeechSynthesisVoice[]) =>
+      [...list].sort((a, b) => {
+        const diff = getNaturalVoiceScore(b) - getNaturalVoiceScore(a);
+        if (diff !== 0) return diff;
+        return Number(Boolean(b.default)) - Number(Boolean(a.default));
+      });
+
+    const rankedExact = sortByQuality(exactMatches);
+    const rankedBase = sortByQuality(baseMatches);
+
+    const bestExactNatural = rankedExact.find((v) => getNaturalVoiceScore(v) > 0);
+    if (bestExactNatural) return bestExactNatural;
+
+    const bestBaseNatural = rankedBase.find((v) => getNaturalVoiceScore(v) > 0);
+    if (bestBaseNatural) return bestBaseNatural;
+
+    if (rankedExact.length > 0) return rankedExact[0];
+    if (rankedBase.length > 0) return rankedBase[0];
+
+    return voices.find((v) => v.default) || voices[0];
+  } catch {
+    return undefined;
+  }
 }
 
 async function playWavViaAudioElement(
@@ -756,31 +910,41 @@ async function playWithSpeechSynthesis(
   onEnd?: () => void,
   options?: SpeakOptions
 ): Promise<boolean> {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-    options?.onError?.("Audio pelafalan tidak tersedia saat ini. Pastikan koneksi internet aktif.");
-    onEnd?.();
-    return false;
-  }
-
   try {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      options?.onError?.("Audio pelafalan tidak tersedia saat ini. Pastikan koneksi internet aktif.");
+      onEnd?.();
+      return false;
+    }
+
+    const synth = window.speechSynthesis;
+
     if (justCancelled) {
       await new Promise((r) => window.setTimeout(r, 40));
     }
     if (gen !== activeGeneration) return false;
 
-    const voices = await getVoicesWithWait(250);
+    const voices = await getVoicesWithWait(320);
     if (gen !== activeGeneration) return false;
 
-    const baseLang = speechLang.split("-")[0].toLowerCase();
-    const matchedVoice =
-      voices.find((v) => v.lang.toLowerCase() === speechLang.toLowerCase()) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith(baseLang)) ||
-      voices.find((v) => v.default);
+    // Ensure any pending/previous utterance is cancelled before queuing the new one
+    try {
+      const wasActiveBeforeSpeak = Boolean(synth.speaking || synth.pending);
+      synth.cancel();
+      if (wasActiveBeforeSpeak) {
+        await new Promise((r) => window.setTimeout(r, 35));
+      }
+    } catch {
+      // ignore cancel failure
+    }
+    if (gen !== activeGeneration) return false;
+
+    const matchedVoice = selectNaturalVoice(voices, speechLang);
 
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = speechLang;
-    utterance.rate = typeof options?.rate === "number" ? options.rate : 0.94;
-    utterance.pitch = 1;
+    utterance.lang = matchedVoice?.lang || speechLang;
+    utterance.rate = typeof options?.rate === "number" ? options.rate : 0.92;
+    utterance.pitch = 1.0;
     if (matchedVoice) {
       utterance.voice = matchedVoice;
     }
@@ -793,7 +957,11 @@ async function playWithSpeechSynthesis(
         activeUtterance = null;
       }
       if (activeFallbackTimer !== null) {
-        window.clearTimeout(activeFallbackTimer);
+        try {
+          window.clearTimeout(activeFallbackTimer);
+        } catch {
+          // ignore timer clear failure
+        }
         activeFallbackTimer = null;
       }
       if (gen === activeGeneration) {
@@ -814,21 +982,29 @@ async function playWithSpeechSynthesis(
 
     activeUtterance = utterance;
     onStart?.();
-    window.speechSynthesis.speak(utterance);
+    synth.speak(utterance);
     try {
-      if (window.speechSynthesis.paused) {
-        window.speechSynthesis.resume();
+      if (synth.paused) {
+        synth.resume();
       }
     } catch {
       // ignore resume errors
     }
 
-    const maxWaitMs = Math.min(11000, Math.max(2600, text.length * 165));
+    const maxWaitMs = Math.min(12000, Math.max(2600, text.length * 170));
     activeFallbackTimer = window.setTimeout(done, maxWaitMs);
     return true;
   } catch {
-    options?.onError?.("Audio pelafalan tidak dapat diputar.");
-    onEnd?.();
+    try {
+      options?.onError?.("Audio pelafalan tidak dapat diputar.");
+    } catch {
+      // ignore callback error
+    }
+    try {
+      onEnd?.();
+    } catch {
+      // ignore callback error
+    }
     return false;
   }
 }
