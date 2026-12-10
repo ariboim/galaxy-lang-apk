@@ -12,15 +12,22 @@ import {
   writeBatch,
 } from "firebase/firestore";
 import { getMayarPlan, type MayarPlanId } from "../../shared/mayar";
-import type { OwnPartnerClosingPublicItem } from "../../shared/affiliate";
+import type {
+  AffiliatePayoutSettingRecord,
+  AffiliateWithdrawalRecord,
+  OwnPartnerClosingPublicItem,
+} from "../../shared/affiliate";
 import { buildApiUrl } from "../lib/api";
 import { auth, db, handleFirestoreError, OperationType } from "../lib/firebase";
 import type {
   AffiliateCodeEntryDoc,
   AffiliateCommissionSummary,
   AffiliateDashboardData,
+  AffiliatePayoutSettingDoc,
+  AffiliatePayoutType,
   AffiliateProfileDoc,
   AffiliateReferralDoc,
+  AffiliateWithdrawalDoc,
 } from "../types/affiliate";
 import {
   AFFILIATE_COMMISSION_RATE,
@@ -91,7 +98,8 @@ function getReferralSortTimestamp(item: AffiliateReferralDoc): number {
 }
 
 export function summarizeAffiliateReferrals(
-  referrals: AffiliateReferralDoc[]
+  referrals: AffiliateReferralDoc[],
+  withdrawals: AffiliateWithdrawalDoc[] = []
 ): AffiliateCommissionSummary {
   let approvedClosings = 0;
   let pendingClosings = 0;
@@ -115,6 +123,18 @@ export function summarizeAffiliateReferrals(
     }
   }
 
+  let totalWithdrawnOrPendingIdr = 0;
+  for (const wd of withdrawals) {
+    if (wd.status !== "rejected") {
+      totalWithdrawnOrPendingIdr += Math.max(0, Math.round(Number(wd.amountIdr) || 0));
+    }
+  }
+
+  const availableCommissionIdr = Math.max(
+    0,
+    totalApprovedCommissionIdr - totalWithdrawnOrPendingIdr
+  );
+
   return {
     totalClosings: approvedClosings + pendingClosings,
     approvedClosings,
@@ -122,6 +142,8 @@ export function summarizeAffiliateReferrals(
     totalApprovedCommissionIdr,
     totalPendingCommissionIdr,
     totalVolumeIdr,
+    totalWithdrawnOrPendingIdr,
+    availableCommissionIdr,
   };
 }
 
@@ -199,14 +221,18 @@ export async function syncReferralAttributionToBackend(params: {
   }
 }
 
-export async function fetchOwnBackendAffiliateClosings(): Promise<
-  OwnPartnerClosingPublicItem[]
-> {
+interface BackendPartnerRecapResponse {
+  closings: OwnPartnerClosingPublicItem[];
+  payoutSetting: AffiliatePayoutSettingRecord | null;
+  withdrawals: AffiliateWithdrawalRecord[];
+}
+
+export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRecapResponse> {
   try {
     const user = auth.currentUser;
-    if (!user) return [];
+    if (!user) return { closings: [], payoutSetting: null, withdrawals: [] };
     const idToken = await user.getIdToken();
-    if (!idToken) return [];
+    if (!idToken) return { closings: [], payoutSetting: null, withdrawals: [] };
     const res = await fetch(buildApiUrl(`/api/affiliate/my-recap?_t=${Date.now()}`), {
       method: "GET",
       cache: "no-store",
@@ -215,15 +241,242 @@ export async function fetchOwnBackendAffiliateClosings(): Promise<
         Authorization: `Bearer ${idToken}`,
       },
     });
-    if (!res.ok) return [];
+    if (!res.ok) return { closings: [], payoutSetting: null, withdrawals: [] };
     const data = (await res.json().catch(() => null)) as
-      | { ok?: boolean; closings?: OwnPartnerClosingPublicItem[] }
+      | {
+          ok?: boolean;
+          closings?: OwnPartnerClosingPublicItem[];
+          payoutSetting?: AffiliatePayoutSettingRecord | null;
+          withdrawals?: AffiliateWithdrawalRecord[];
+        }
       | null;
-    if (!data?.ok || !Array.isArray(data.closings)) return [];
-    return data.closings;
+    if (!data?.ok) return { closings: [], payoutSetting: null, withdrawals: [] };
+    return {
+      closings: Array.isArray(data.closings) ? data.closings : [],
+      payoutSetting: data.payoutSetting ?? null,
+      withdrawals: Array.isArray(data.withdrawals) ? data.withdrawals : [],
+    };
   } catch {
-    return [];
+    return { closings: [], payoutSetting: null, withdrawals: [] };
   }
+}
+
+export async function fetchOwnAffiliatePayoutSetting(
+  uid: string
+): Promise<AffiliatePayoutSettingDoc | null> {
+  if (!uid) return null;
+  const path = `affiliatePayouts/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, "affiliatePayouts", uid));
+    if (!snap.exists()) return null;
+    return snap.data() as AffiliatePayoutSettingDoc;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+async function syncPayoutSettingToBackend(params: {
+  partnerCode?: string;
+  payoutType: AffiliatePayoutType;
+  providerName: string;
+  accountNumber: string;
+  accountHolderName: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const user = auth.currentUser;
+    if (!user) return { ok: false, error: "Sesi login tidak ditemukan." };
+    const idToken = await user.getIdToken();
+    if (!idToken) return { ok: false, error: "Token sesi tidak valid." };
+    const res = await fetch(buildApiUrl("/api/affiliate/payout-settings"), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(params),
+    });
+    const json = (await res.json().catch(() => null)) as
+      | { ok?: boolean; error?: string }
+      | null;
+    if (!res.ok || !json?.ok) {
+      return { ok: false, error: json?.error || "Gagal menyimpan data rekening di server." };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Koneksi server gagal.",
+    };
+  }
+}
+
+export async function saveAffiliatePayoutSetting(params: {
+  uid: string;
+  partnerCode?: string;
+  payoutType: AffiliatePayoutType;
+  providerName: string;
+  accountNumber: string;
+  accountHolderName: string;
+}): Promise<AffiliatePayoutSettingDoc> {
+  const { uid } = params;
+  const cleanType: AffiliatePayoutType = params.payoutType === "ewallet" ? "ewallet" : "bank";
+  const providerName = params.providerName.trim().slice(0, 40);
+  const accountNumber = params.accountNumber.trim().slice(0, 40);
+  const accountHolderName = params.accountHolderName.trim().slice(0, 100);
+
+  if (providerName.length < 2) {
+    throw new Error("Pilih atau isi nama Bank / E-Wallet minimal 2 karakter.");
+  }
+  if (!/^[a-zA-Z0-9\s\-+]{5,40}$/.test(accountNumber)) {
+    throw new Error(
+      "Nomor rekening / nomor HP E-Wallet harus terdiri dari 5-40 karakter (angka/huruf/spasi/-/+)."
+    );
+  }
+  if (accountHolderName.length < 2) {
+    throw new Error("Nama pemilik rekening / akun minimal 2 karakter.");
+  }
+
+  const refPath = `affiliatePayouts/${uid}`;
+  const docRef = doc(db, "affiliatePayouts", uid);
+  let exists = false;
+  try {
+    const existingSnap = await getDoc(docRef);
+    exists = existingSnap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, refPath);
+  }
+
+  try {
+    if (exists) {
+      await updateDoc(docRef, {
+        payoutType: cleanType,
+        providerName,
+        accountNumber,
+        accountHolderName,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(docRef, {
+        uid,
+        payoutType: cleanType,
+        providerName,
+        accountNumber,
+        accountHolderName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, refPath);
+  }
+
+  const serverSync = await syncPayoutSettingToBackend({
+    partnerCode: params.partnerCode,
+    payoutType: cleanType,
+    providerName,
+    accountNumber,
+    accountHolderName,
+  });
+  if (!serverSync.ok) {
+    console.warn("[Affiliate] Backend payout setting sync warning:", serverSync.error);
+  }
+
+  return {
+    uid,
+    payoutType: cleanType,
+    providerName,
+    accountNumber,
+    accountHolderName,
+  };
+}
+
+export async function requestAffiliateWithdrawal(params: {
+  uid: string;
+  partnerCode: string;
+  partnerName?: string | null;
+  payoutSetting: AffiliatePayoutSettingDoc;
+  amountIdr: number;
+  availableCommissionIdr: number;
+  note?: string;
+}): Promise<AffiliateWithdrawalDoc> {
+  const cleanAmount = Math.round(Number(params.amountIdr) || 0);
+  const cleanNote = (params.note || "").trim().slice(0, 200);
+
+  if (!Number.isFinite(cleanAmount) || cleanAmount < 10_000) {
+    throw new Error("Minimal penarikan komisi adalah Rp 10.000.");
+  }
+  if (cleanAmount > 100_000_000) {
+    throw new Error("Nominal penarikan melebihi batas per pengajuan.");
+  }
+  if (cleanAmount > params.availableCommissionIdr) {
+    throw new Error("Nominal melebihi saldo komisi yang tersedia untuk ditarik.");
+  }
+  if (!params.partnerCode) {
+    throw new Error("Kode mitra belum aktif.");
+  }
+
+  const nowMs = Date.now();
+  const safeUidPart = sanitizePartnerCodeCandidate(params.uid).slice(0, 12) || "partner";
+  const withdrawalId = `wd_${safeUidPart}_${nowMs.toString(36)}`;
+
+  // Ensure server ledger has the partner's payout setting first
+  await syncPayoutSettingToBackend({
+    partnerCode: params.partnerCode,
+    payoutType: params.payoutSetting.payoutType,
+    providerName: params.payoutSetting.providerName,
+    accountNumber: params.payoutSetting.accountNumber,
+    accountHolderName: params.payoutSetting.accountHolderName,
+  });
+
+  const withdrawalPath = `affiliateWithdrawals/${withdrawalId}`;
+  const docPayload: AffiliateWithdrawalDoc = {
+    id: withdrawalId,
+    partnerUid: params.uid,
+    partnerCode: params.partnerCode,
+    payoutType: params.payoutSetting.payoutType,
+    providerName: params.payoutSetting.providerName,
+    accountNumber: params.payoutSetting.accountNumber,
+    accountHolderName: params.payoutSetting.accountHolderName,
+    amountIdr: cleanAmount,
+    status: "pending_admin",
+    createdAtMs: nowMs,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    ...(cleanNote ? { note: cleanNote } : {}),
+  };
+
+  try {
+    await setDoc(doc(db, "affiliateWithdrawals", withdrawalId), docPayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, withdrawalPath);
+  }
+
+  try {
+    const user = auth.currentUser;
+    if (user) {
+      const idToken = await user.getIdToken();
+      await fetch(buildApiUrl("/api/affiliate/withdrawals"), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          withdrawalId,
+          partnerCode: params.partnerCode,
+          partnerName: params.partnerName || user.displayName || undefined,
+          amountIdr: cleanAmount,
+          note: cleanNote || undefined,
+        }),
+      });
+    }
+  } catch {
+    // Non-blocking fallback since Firestore withdrawal doc is already recorded
+  }
+
+  return docPayload;
 }
 
 export async function fetchOwnAffiliateDashboard(
@@ -231,6 +484,7 @@ export async function fetchOwnAffiliateDashboard(
 ): Promise<AffiliateDashboardData> {
   const profile = await fetchOwnAffiliateProfile(uid);
   const referralsPath = "affiliateReferrals";
+  const withdrawalsPath = "affiliateWithdrawals";
 
   if (profile) {
     void syncPartnerToBackend({
@@ -252,7 +506,28 @@ export async function fetchOwnAffiliateDashboard(
     handleFirestoreError(error, OperationType.LIST, referralsPath);
   }
 
-  const backendClosings = await fetchOwnBackendAffiliateClosings();
+  let firestorePayoutSetting: AffiliatePayoutSettingDoc | null = null;
+  try {
+    firestorePayoutSetting = await fetchOwnAffiliatePayoutSetting(uid);
+  } catch {
+    firestorePayoutSetting = null;
+  }
+
+  let firestoreWithdrawals: AffiliateWithdrawalDoc[] = [];
+  try {
+    const wq = query(
+      collection(db, "affiliateWithdrawals"),
+      where("partnerUid", "==", uid),
+      limit(50)
+    );
+    const wsnap = await getDocs(wq);
+    firestoreWithdrawals = wsnap.docs.map((d) => d.data() as AffiliateWithdrawalDoc);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, withdrawalsPath);
+  }
+
+  const backend = await fetchOwnBackendAffiliateRecap();
+  const backendClosings = backend.closings;
 
   // Deduplicate Firestore + backend closings safely (preferring Admin-approved backend records)
   const mergedByKey = new Map<string, AffiliateReferralDoc>();
@@ -303,10 +578,76 @@ export async function fetchOwnAffiliateDashboard(
     (a, b) => getReferralSortTimestamp(b) - getReferralSortTimestamp(a)
   );
 
+  // Merge payout settings (prefer Firestore if present, fallback to backend)
+  const resolvedPayoutSetting: AffiliatePayoutSettingDoc | null =
+    firestorePayoutSetting ||
+    (backend.payoutSetting
+      ? {
+          uid,
+          payoutType: backend.payoutSetting.payoutType,
+          providerName: backend.payoutSetting.providerName,
+          accountNumber: backend.payoutSetting.accountNumber,
+          accountHolderName: backend.payoutSetting.accountHolderName,
+        }
+      : null);
+
+  if (firestorePayoutSetting && !backend.payoutSetting && profile) {
+    void syncPayoutSettingToBackend({
+      partnerCode: profile.partnerCode,
+      payoutType: firestorePayoutSetting.payoutType,
+      providerName: firestorePayoutSetting.providerName,
+      accountNumber: firestorePayoutSetting.accountNumber,
+      accountHolderName: firestorePayoutSetting.accountHolderName,
+    });
+  }
+
+  // Merge Firestore + Backend withdrawals by ID, preferring authoritative server statuses
+  const withdrawalMap = new Map<string, AffiliateWithdrawalDoc>();
+  for (const fw of firestoreWithdrawals) {
+    if (!fw.id) continue;
+    withdrawalMap.set(fw.id, fw);
+  }
+  for (const bw of backend.withdrawals) {
+    if (!bw.id) continue;
+    const existing = withdrawalMap.get(bw.id);
+    if (!existing) {
+      withdrawalMap.set(bw.id, {
+        id: bw.id,
+        partnerUid: bw.partnerUid || uid,
+        partnerCode: bw.partnerCode || profile?.partnerCode || "",
+        payoutType: bw.payoutType,
+        providerName: bw.providerName,
+        accountNumber: bw.accountNumber,
+        accountHolderName: bw.accountHolderName,
+        amountIdr: bw.amountIdr,
+        status: bw.status,
+        note: bw.partnerNote,
+        adminNote: bw.adminNote,
+        createdAtMs: bw.createdAtMs,
+        updatedAtMs: bw.updatedAtMs,
+        processedAtMs: bw.processedAtMs,
+      });
+    } else {
+      withdrawalMap.set(bw.id, {
+        ...existing,
+        status: bw.status,
+        adminNote: bw.adminNote || existing.adminNote,
+        updatedAtMs: bw.updatedAtMs || existing.updatedAtMs,
+        processedAtMs: bw.processedAtMs || existing.processedAtMs,
+      });
+    }
+  }
+
+  const withdrawals = Array.from(withdrawalMap.values()).sort(
+    (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+  );
+
   return {
     profile,
     referrals,
-    summary: summarizeAffiliateReferrals(referrals),
+    payoutSetting: resolvedPayoutSetting,
+    withdrawals,
+    summary: summarizeAffiliateReferrals(referrals, withdrawals),
   };
 }
 

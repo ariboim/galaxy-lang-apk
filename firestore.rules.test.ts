@@ -162,5 +162,34 @@ export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
     },
     expected: "PERMISSION_DENIED",
   },
+  {
+    id: 17,
+    name: "Cross-user payout bank/ewallet PII read",
+    operation: "get",
+    path: "/affiliatePayouts/user_abc",
+    auth: { uid: "user_xyz", email_verified: true },
+    expected: "PERMISSION_DENIED",
+  },
+  {
+    id: 18,
+    name: "Partner self-approving withdrawal status as completed",
+    operation: "create",
+    path: "/affiliateWithdrawals/wd_forged",
+    auth: { uid: "user_xyz", email_verified: true },
+    payload: {
+      id: "wd_forged",
+      partnerUid: "user_xyz",
+      partnerCode: "deni",
+      payoutType: "ewallet",
+      providerName: "DANA",
+      accountNumber: "08123456789",
+      accountHolderName: "Deni",
+      amountIdr: 50000,
+      status: "completed",
+      createdAtMs: 1730000000000,
+    },
+    expected: "PERMISSION_DENIED",
+  },
 ];
+
 

@@ -40,7 +40,12 @@ import {
   getOwnAffiliateClosingsForPartner,
   recordBuyerAffiliateAttributionInStore,
   registerAffiliatePartnerInStore,
+  requestAffiliateWithdrawalInStore,
+  saveAffiliatePayoutSettingInStore,
+  updateAffiliateWithdrawalStatusByAdmin,
   type AdminActivationCommissionResult,
+  type AffiliatePayoutType,
+  type AffiliateWithdrawalStatus,
 } from "./shared/affiliate.ts";
 import {
   generateGroqTutorGreeting,
@@ -2581,12 +2586,156 @@ Include:
         ok: true,
         partnerCode: result.partnerCode,
         closings: result.closings,
+        payoutSetting: result.payoutSetting,
+        withdrawals: result.withdrawals,
         storageMode: result.storageMode,
       });
     } catch (err) {
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : "Gagal memuat rekap komisi mitra.",
+      });
+    }
+  });
+
+  app.post("/api/affiliate/payout-settings", async (req, res) => {
+    try {
+      const authHeader =
+        typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+      if (!authHeader.toLowerCase().startsWith("bearer ")) {
+        res.status(401).json({ ok: false, error: "Unauthorized." });
+        return;
+      }
+      const idToken = authHeader.slice(7).trim();
+      const decoded = await firebaseAdminAuth.verifyIdToken(idToken);
+      if (!decoded.uid || !decoded.email) {
+        res.status(401).json({ ok: false, error: "Unauthorized." });
+        return;
+      }
+
+      const payoutType: AffiliatePayoutType =
+        req.body?.payoutType === "ewallet" ? "ewallet" : "bank";
+      const result = await saveAffiliatePayoutSettingInStore({
+        env: getServerAdminEnv(),
+        uid: decoded.uid,
+        email: decoded.email.trim().toLowerCase(),
+        partnerCode:
+          typeof req.body?.partnerCode === "string" ? req.body.partnerCode : undefined,
+        payoutType,
+        providerName:
+          typeof req.body?.providerName === "string" ? req.body.providerName : "",
+        accountNumber:
+          typeof req.body?.accountNumber === "string" ? req.body.accountNumber : "",
+        accountHolderName:
+          typeof req.body?.accountHolderName === "string" ? req.body.accountHolderName : "",
+      });
+      res.json({
+        ok: true,
+        payoutSetting: result.payoutSetting,
+        storageMode: result.storageMode,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Gagal menyimpan data rekening / e-wallet mitra.",
+      });
+    }
+  });
+
+  app.post("/api/affiliate/withdrawals", async (req, res) => {
+    try {
+      const authHeader =
+        typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+      if (!authHeader.toLowerCase().startsWith("bearer ")) {
+        res.status(401).json({ ok: false, error: "Unauthorized." });
+        return;
+      }
+      const idToken = authHeader.slice(7).trim();
+      const decoded = await firebaseAdminAuth.verifyIdToken(idToken);
+      if (!decoded.uid || !decoded.email) {
+        res.status(401).json({ ok: false, error: "Unauthorized." });
+        return;
+      }
+
+      const result = await requestAffiliateWithdrawalInStore({
+        env: getServerAdminEnv(),
+        uid: decoded.uid,
+        email: decoded.email.trim().toLowerCase(),
+        partnerName:
+          typeof req.body?.partnerName === "string" && req.body.partnerName.trim()
+            ? req.body.partnerName
+            : decoded.name,
+        partnerCode:
+          typeof req.body?.partnerCode === "string" ? req.body.partnerCode : undefined,
+        amountIdr:
+          typeof req.body?.amountIdr === "number"
+            ? req.body.amountIdr
+            : Number(req.body?.amountIdr),
+        withdrawalId:
+          typeof req.body?.withdrawalId === "string" ? req.body.withdrawalId : undefined,
+        note: typeof req.body?.note === "string" ? req.body.note : undefined,
+      });
+      res.json({
+        ok: true,
+        withdrawal: result.withdrawal,
+        availableBalanceIdr: result.availableBalanceIdr,
+        storageMode: result.storageMode,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal mengajukan penarikan komisi.",
+      });
+    }
+  });
+
+  app.post("/api/admin/affiliate-withdrawal-status", async (req, res) => {
+    const authHeader =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const token = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const env = getServerAdminEnv();
+    const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+    if (!adminSession) {
+      res.status(401).json({
+        ok: false,
+        error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang.",
+      });
+      return;
+    }
+
+    try {
+      const rawStatus = req.body?.status;
+      const status: AffiliateWithdrawalStatus =
+        rawStatus === "processing" ||
+        rawStatus === "completed" ||
+        rawStatus === "rejected"
+          ? rawStatus
+          : "pending_admin";
+      const result = await updateAffiliateWithdrawalStatusByAdmin({
+        env,
+        withdrawalId:
+          typeof req.body?.withdrawalId === "string" ? req.body.withdrawalId : "",
+        status,
+        adminNote:
+          typeof req.body?.adminNote === "string" ? req.body.adminNote : undefined,
+      });
+      res.json({
+        ok: true,
+        withdrawal: result.withdrawal,
+        storageMode: result.storageMode,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Gagal memperbarui status penarikan komisi.",
       });
     }
   });

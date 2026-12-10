@@ -36,9 +36,12 @@ import { onRequest as onNotifStatusRequest } from "./functions/api/notifications
 import { onRequest as onNotifWebhookRequest } from "./functions/api/notifications/webhook";
 import { onRequest as onAdminNotifTestRequest } from "./functions/api/admin/notif-test";
 import { onRequest as onAdminAffiliateRecapRequest } from "./functions/api/admin/affiliate-recap";
+import { onRequest as onAdminAffiliateWithdrawalStatusRequest } from "./functions/api/admin/affiliate-withdrawal-status";
 import { onRequest as onAffiliateRegisterPartnerRequest } from "./functions/api/affiliate/register-partner";
 import { onRequest as onAffiliateAttributeRequest } from "./functions/api/affiliate/attribute";
 import { onRequest as onAffiliateMyRecapRequest } from "./functions/api/affiliate/my-recap";
+import { onRequest as onAffiliatePayoutSettingsRequest } from "./functions/api/affiliate/payout-settings";
+import { onRequest as onAffiliateWithdrawalsRequest } from "./functions/api/affiliate/withdrawals";
 import { onRequest as onFirebaseAuthProxyRequest } from "./functions/__/auth/[[path]]";
 import { onRequest as onFirebaseInitProxyRequest } from "./functions/__/firebase/[[path]]";
 
@@ -330,6 +333,10 @@ export default {
         return await onAdminAffiliateRecapRequest({ request, env });
       }
 
+      if (pathname === "/api/admin/affiliate-withdrawal-status") {
+        return await onAdminAffiliateWithdrawalStatusRequest({ request, env });
+      }
+
       if (pathname === "/api/affiliate/register-partner") {
         return await onAffiliateRegisterPartnerRequest({ request, env });
       }
@@ -340,6 +347,14 @@ export default {
 
       if (pathname === "/api/affiliate/my-recap") {
         return await onAffiliateMyRecapRequest({ request, env });
+      }
+
+      if (pathname === "/api/affiliate/payout-settings") {
+        return await onAffiliatePayoutSettingsRequest({ request, env });
+      }
+
+      if (pathname === "/api/affiliate/withdrawals") {
+        return await onAffiliateWithdrawalsRequest({ request, env });
       }
 
       if (pathname.startsWith("/__/auth/")) {

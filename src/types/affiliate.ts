@@ -1,6 +1,11 @@
 import type { MayarPlanId } from "../../shared/mayar";
+import type {
+  AffiliatePayoutType,
+  AffiliateWithdrawalStatus,
+} from "../../shared/affiliate";
 
 export type AffiliateReferralStatus = "pending" | "approved" | "rejected";
+export type { AffiliatePayoutType, AffiliateWithdrawalStatus };
 
 export interface AffiliateCodeEntryDoc {
   code: string;
@@ -36,6 +41,35 @@ export interface AffiliateReferralDoc {
   updatedAt?: unknown;
 }
 
+export interface AffiliatePayoutSettingDoc {
+  uid: string;
+  payoutType: AffiliatePayoutType;
+  providerName: string;
+  accountNumber: string;
+  accountHolderName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AffiliateWithdrawalDoc {
+  id: string;
+  partnerUid: string;
+  partnerCode: string;
+  payoutType: AffiliatePayoutType;
+  providerName: string;
+  accountNumber: string;
+  accountHolderName: string;
+  amountIdr: number;
+  status: AffiliateWithdrawalStatus;
+  note?: string;
+  adminNote?: string;
+  createdAtMs: number;
+  updatedAtMs?: number;
+  processedAtMs?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface AffiliateCommissionSummary {
   totalClosings: number;
   approvedClosings: number;
@@ -43,10 +77,14 @@ export interface AffiliateCommissionSummary {
   totalApprovedCommissionIdr: number;
   totalPendingCommissionIdr: number;
   totalVolumeIdr: number;
+  totalWithdrawnOrPendingIdr: number;
+  availableCommissionIdr: number;
 }
 
 export interface AffiliateDashboardData {
   profile: AffiliateProfileDoc | null;
   referrals: AffiliateReferralDoc[];
+  payoutSetting: AffiliatePayoutSettingDoc | null;
+  withdrawals: AffiliateWithdrawalDoc[];
   summary: AffiliateCommissionSummary;
 }

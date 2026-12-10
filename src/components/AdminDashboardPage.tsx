@@ -44,9 +44,13 @@ import {
   recordAdminNotifLocalPreview,
   triggerAdminNotifTest,
   unblockUserViaAdmin,
+  updateAdminAffiliateWithdrawalStatus,
   type AdminNotifTestStatusPayload,
 } from "../services/userAccountService";
-import type { AdminAffiliateRecapPayload } from "../../shared/affiliate";
+import type {
+  AdminAffiliateRecapPayload,
+  AffiliateWithdrawalStatus,
+} from "../../shared/affiliate";
 import type { AdminDurationDays, AdminManagedUser, ClubChannelType } from "../types";
 import { formatIdrCurrency } from "../utils/affiliateReferral";
 import { playClubMessageSound } from "../utils/notificationSound";
@@ -383,6 +387,7 @@ export function AdminDashboardPage({
   const [notifStatusLoading, setNotifStatusLoading] = useState(false);
   const [affiliateRecap, setAffiliateRecap] = useState<AdminAffiliateRecapPayload | null>(null);
   const [affiliateRecapLoading, setAffiliateRecapLoading] = useState(false);
+  const [updatingWithdrawalId, setUpdatingWithdrawalId] = useState<string | null>(null);
   const [notifTestScope, setNotifTestScope] = useState<
     "webhook_pipeline" | "active_subscriptions" | "target" | "current_device"
   >("webhook_pipeline");
@@ -540,6 +545,65 @@ export function AdminDashboardPage({
       setAffiliateRecapLoading(false);
     }
   }, [adminToken]);
+
+  const handleUpdateAffiliateWithdrawalStatus = async (
+    withdrawalId: string,
+    status: AffiliateWithdrawalStatus,
+    adminNote?: string
+  ) => {
+    if (!adminToken) return;
+    setUpdatingWithdrawalId(withdrawalId);
+    try {
+      const res = await updateAdminAffiliateWithdrawalStatus(adminToken, {
+        withdrawalId,
+        status,
+        adminNote,
+      });
+      setAffiliateRecap((prev) => {
+        if (!prev) return prev;
+        const nextWithdrawals = prev.withdrawals.map((w) =>
+          w.id === res.withdrawal.id ? res.withdrawal : w
+        );
+        const pendingItems = nextWithdrawals.filter(
+          (w) => w.status === "pending_admin" || w.status === "processing"
+        );
+        return {
+          ...prev,
+          withdrawals: nextWithdrawals,
+          totals: {
+            ...prev.totals,
+            pendingWithdrawalsCount: pendingItems.length,
+            pendingWithdrawalsIdr: pendingItems.reduce(
+              (sum, item) => sum + (item.amountIdr || 0),
+              0
+            ),
+          },
+        };
+      });
+      const statusText =
+        status === "completed"
+          ? "Penarikan Komisi Selesai"
+          : status === "processing"
+            ? "Penarikan Sedang Diproses"
+            : "Penarikan Ditolak";
+      showToast(
+        "success",
+        statusText,
+        `Status pengajuan penarikan ${res.withdrawal.partnerName} (${formatIdrCurrency(
+          res.withdrawal.amountIdr
+        )}) berhasil diperbarui.`
+      );
+      void loadAffiliateRecap();
+    } catch (err) {
+      showToast(
+        "error",
+        "Gagal Memperbarui Status Penarikan",
+        err instanceof Error ? err.message : "Terjadi kesalahan saat memperbarui penarikan."
+      );
+    } finally {
+      setUpdatingWithdrawalId(null);
+    }
+  };
 
   // Real-time auto-refresh on login, every 3s while visible, on tab focus/online, BroadcastChannel, and storage ping
   useEffect(() => {
@@ -2052,6 +2116,8 @@ export function AdminDashboardPage({
           recap={affiliateRecap}
           loading={affiliateRecapLoading}
           onRefresh={() => void loadAffiliateRecap()}
+          onUpdateWithdrawalStatus={handleUpdateAffiliateWithdrawalStatus}
+          updatingWithdrawalId={updatingWithdrawalId}
         />
 
         {usersError && (

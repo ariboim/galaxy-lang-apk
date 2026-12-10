@@ -51,11 +51,52 @@ export interface AffiliateServerClosingRecord {
   approvedAtMs: number;
 }
 
+export type AffiliatePayoutType = "bank" | "ewallet";
+
+export type AffiliateWithdrawalStatus =
+  | "pending_admin"
+  | "processing"
+  | "completed"
+  | "rejected";
+
+export interface AffiliatePayoutSettingRecord {
+  partnerUid: string;
+  partnerEmail: string;
+  partnerCode: string;
+  payoutType: AffiliatePayoutType;
+  providerName: string;
+  accountNumber: string;
+  accountHolderName: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface AffiliateWithdrawalRecord {
+  id: string;
+  partnerUid: string;
+  partnerEmail: string;
+  partnerName: string;
+  partnerCode: string;
+  payoutType: AffiliatePayoutType;
+  providerName: string;
+  accountNumber: string;
+  accountHolderName: string;
+  amountIdr: number;
+  status: AffiliateWithdrawalStatus;
+  partnerNote?: string;
+  adminNote?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  processedAtMs?: number;
+}
+
 export interface AffiliateLedgerStore {
   version: 1;
   partners: Record<string, AffiliatePartnerRecord>;
   attributions: Record<string, AffiliateAttributionRecord>;
   closings: Record<string, AffiliateServerClosingRecord>;
+  payoutSettings: Record<string, AffiliatePayoutSettingRecord>;
+  withdrawals: Record<string, AffiliateWithdrawalRecord>;
   updatedAtMs: number;
 }
 
@@ -81,9 +122,12 @@ export interface AdminAffiliateRecapPayload {
     totalClosings: number;
     totalVolumeIdr: number;
     totalCommissionIdr: number;
+    pendingWithdrawalsCount: number;
+    pendingWithdrawalsIdr: number;
   };
   partners: AffiliatePartnerSummaryItem[];
   recentClosings: AffiliateServerClosingRecord[];
+  withdrawals: AffiliateWithdrawalRecord[];
   fetchedAt: string;
 }
 
@@ -123,6 +167,8 @@ let memoryLedger: AffiliateLedgerStore = {
   partners: {},
   attributions: {},
   closings: {},
+  payoutSettings: {},
+  withdrawals: {},
   updatedAtMs: 0,
 };
 
@@ -251,6 +297,8 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
     partners: {},
     attributions: {},
     closings: {},
+    payoutSettings: {},
+    withdrawals: {},
     updatedAtMs: 0,
   };
   if (!raw || typeof raw !== "object") return base;
@@ -356,6 +404,101 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
     }
   }
 
+  if (obj.payoutSettings && typeof obj.payoutSettings === "object") {
+    for (const [key, val] of Object.entries(obj.payoutSettings as Record<string, unknown>)) {
+      if (!val || typeof val !== "object") continue;
+      const rec = val as Partial<AffiliatePayoutSettingRecord>;
+      const uid =
+        typeof rec.partnerUid === "string" && rec.partnerUid.trim()
+          ? rec.partnerUid.trim().slice(0, 128)
+          : key.trim().slice(0, 128);
+      if (!uid) continue;
+      const payoutType: AffiliatePayoutType = rec.payoutType === "ewallet" ? "ewallet" : "bank";
+      const providerName =
+        typeof rec.providerName === "string" ? rec.providerName.trim().slice(0, 40) : "";
+      const accountNumber =
+        typeof rec.accountNumber === "string" ? rec.accountNumber.trim().slice(0, 40) : "";
+      const accountHolderName =
+        typeof rec.accountHolderName === "string"
+          ? rec.accountHolderName.trim().slice(0, 100)
+          : "";
+      if (providerName.length < 2 || accountNumber.length < 5 || accountHolderName.length < 2) {
+        continue;
+      }
+      base.payoutSettings[uid] = {
+        partnerUid: uid,
+        partnerEmail: normalizeEmail(rec.partnerEmail),
+        partnerCode: sanitizePartnerCode(rec.partnerCode),
+        payoutType,
+        providerName,
+        accountNumber,
+        accountHolderName,
+        createdAtMs: typeof rec.createdAtMs === "number" ? rec.createdAtMs : Date.now(),
+        updatedAtMs: typeof rec.updatedAtMs === "number" ? rec.updatedAtMs : Date.now(),
+      };
+    }
+  }
+
+  if (obj.withdrawals && typeof obj.withdrawals === "object") {
+    for (const [key, val] of Object.entries(obj.withdrawals as Record<string, unknown>)) {
+      if (!val || typeof val !== "object") continue;
+      const rec = val as Partial<AffiliateWithdrawalRecord>;
+      const id =
+        typeof rec.id === "string" && rec.id.trim()
+          ? rec.id.trim().slice(0, 80)
+          : key.trim().slice(0, 80);
+      const partnerUid =
+        typeof rec.partnerUid === "string" ? rec.partnerUid.trim().slice(0, 128) : "";
+      const partnerCode = sanitizePartnerCode(rec.partnerCode);
+      const amountIdr =
+        typeof rec.amountIdr === "number" && Number.isFinite(rec.amountIdr)
+          ? Math.round(rec.amountIdr)
+          : 0;
+      if (!id || !partnerUid || amountIdr < 10000) continue;
+      const status: AffiliateWithdrawalStatus =
+        rec.status === "processing" ||
+        rec.status === "completed" ||
+        rec.status === "rejected"
+          ? rec.status
+          : "pending_admin";
+      base.withdrawals[id] = {
+        id,
+        partnerUid,
+        partnerEmail: normalizeEmail(rec.partnerEmail),
+        partnerName:
+          typeof rec.partnerName === "string" && rec.partnerName.trim()
+            ? rec.partnerName.trim().slice(0, 100)
+            : partnerCode || "Mitra Superlingo",
+        partnerCode,
+        payoutType: rec.payoutType === "ewallet" ? "ewallet" : "bank",
+        providerName:
+          typeof rec.providerName === "string" ? rec.providerName.trim().slice(0, 40) : "",
+        accountNumber:
+          typeof rec.accountNumber === "string" ? rec.accountNumber.trim().slice(0, 40) : "",
+        accountHolderName:
+          typeof rec.accountHolderName === "string"
+            ? rec.accountHolderName.trim().slice(0, 100)
+            : "",
+        amountIdr,
+        status,
+        partnerNote:
+          typeof rec.partnerNote === "string" && rec.partnerNote.trim()
+            ? rec.partnerNote.trim().slice(0, 200)
+            : undefined,
+        adminNote:
+          typeof rec.adminNote === "string" && rec.adminNote.trim()
+            ? rec.adminNote.trim().slice(0, 200)
+            : undefined,
+        createdAtMs: typeof rec.createdAtMs === "number" ? rec.createdAtMs : Date.now(),
+        updatedAtMs: typeof rec.updatedAtMs === "number" ? rec.updatedAtMs : Date.now(),
+        processedAtMs:
+          typeof rec.processedAtMs === "number" && rec.processedAtMs > 0
+            ? rec.processedAtMs
+            : undefined,
+      };
+    }
+  }
+
   base.updatedAtMs = typeof obj.updatedAtMs === "number" ? obj.updatedAtMs : Date.now();
   return base;
 }
@@ -369,6 +512,8 @@ function mergeLedgers(
     partners: { ...remote.partners },
     attributions: { ...remote.attributions },
     closings: { ...remote.closings },
+    payoutSettings: { ...remote.payoutSettings },
+    withdrawals: { ...remote.withdrawals },
     updatedAtMs: Math.max(remote.updatedAtMs, local.updatedAtMs, Date.now()),
   };
 
@@ -393,6 +538,20 @@ function mergeLedgers(
     } else if (existing.approvedAtMs > 0) {
       // Preserve earliest canonical approved closing to guarantee idempotency
       merged.closings[email] = existing;
+    }
+  }
+
+  for (const [uid, rec] of Object.entries(local.payoutSettings)) {
+    const existing = merged.payoutSettings[uid];
+    if (!existing || rec.updatedAtMs >= existing.updatedAtMs) {
+      merged.payoutSettings[uid] = rec;
+    }
+  }
+
+  for (const [id, rec] of Object.entries(local.withdrawals)) {
+    const existing = merged.withdrawals[id];
+    if (!existing || rec.updatedAtMs >= existing.updatedAtMs) {
+      merged.withdrawals[id] = rec;
     }
   }
 
@@ -892,6 +1051,18 @@ export async function getAffiliateRecapForAdmin(
     return (b.lastClosingAtMs || 0) - (a.lastClosingAtMs || 0);
   });
 
+  const withdrawals = Object.values(ledger.withdrawals).sort(
+    (a, b) => b.createdAtMs - a.createdAtMs
+  );
+  let pendingWithdrawalsCount = 0;
+  let pendingWithdrawalsIdr = 0;
+  for (const w of withdrawals) {
+    if (w.status === "pending_admin" || w.status === "processing") {
+      pendingWithdrawalsCount += 1;
+      pendingWithdrawalsIdr += w.amountIdr || 0;
+    }
+  }
+
   return {
     storageMode,
     totals: {
@@ -900,11 +1071,268 @@ export async function getAffiliateRecapForAdmin(
       totalClosings: allClosings.length,
       totalVolumeIdr,
       totalCommissionIdr,
+      pendingWithdrawalsCount,
+      pendingWithdrawalsIdr,
     },
     partners,
     recentClosings: allClosings.slice(0, 50),
+    withdrawals,
     fetchedAt: new Date().toISOString(),
   };
+}
+
+function findPartnerMatchesForIdentity(
+  ledger: AffiliateLedgerStore,
+  cleanUid: string,
+  cleanEmail: string
+): {
+  matchedPartnerCodes: Set<string>;
+  matchedPartnerName: string;
+} {
+  const matchedPartnerCodes = new Set<string>();
+  let matchedPartnerName = "";
+  for (const partner of Object.values(ledger.partners)) {
+    if (
+      (cleanUid && partner.partnerUid && partner.partnerUid === cleanUid) ||
+      (cleanEmail && partner.partnerEmail && partner.partnerEmail === cleanEmail)
+    ) {
+      matchedPartnerCodes.add(partner.partnerCode);
+      if (!matchedPartnerName && partner.partnerName) {
+        matchedPartnerName = partner.partnerName;
+      }
+    }
+  }
+  return { matchedPartnerCodes, matchedPartnerName };
+}
+
+export async function saveAffiliatePayoutSettingInStore(params: {
+  env: SupabaseActivationEnv;
+  uid: string;
+  email: string;
+  partnerCode?: string;
+  payoutType: AffiliatePayoutType;
+  providerName: string;
+  accountNumber: string;
+  accountHolderName: string;
+}): Promise<{
+  payoutSetting: AffiliatePayoutSettingRecord;
+  storageMode: "supabase" | "memory";
+}> {
+  const cleanUid = (params.uid || "").trim().slice(0, 128);
+  const cleanEmail = normalizeEmail(params.email);
+  const payoutType: AffiliatePayoutType = params.payoutType === "ewallet" ? "ewallet" : "bank";
+  const providerName = (params.providerName || "").trim().slice(0, 40);
+  const accountNumber = (params.accountNumber || "").trim().slice(0, 40);
+  const accountHolderName = (params.accountHolderName || "").trim().slice(0, 100);
+
+  if (!cleanUid) {
+    throw new Error("Sesi mitra tidak valid.");
+  }
+  if (providerName.length < 2) {
+    throw new Error("Nama Bank / E-Wallet minimal 2 karakter.");
+  }
+  if (!/^[a-zA-Z0-9\s\-+]{5,40}$/.test(accountNumber)) {
+    throw new Error("Nomor rekening atau nomor HP E-Wallet harus 5-40 karakter valid.");
+  }
+  if (accountHolderName.length < 2) {
+    throw new Error("Nama pemilik rekening / akun wajib diisi.");
+  }
+
+  const { ledger } = await readAffiliateLedger(params.env);
+  const { matchedPartnerCodes } = findPartnerMatchesForIdentity(ledger, cleanUid, cleanEmail);
+  const resolvedCode =
+    sanitizePartnerCode(params.partnerCode) || Array.from(matchedPartnerCodes)[0] || "";
+
+  const existing = ledger.payoutSettings[cleanUid];
+  const nowMs = Date.now();
+  const nextSetting: AffiliatePayoutSettingRecord = {
+    partnerUid: cleanUid,
+    partnerEmail: cleanEmail || existing?.partnerEmail || "",
+    partnerCode: resolvedCode || existing?.partnerCode || "",
+    payoutType,
+    providerName,
+    accountNumber,
+    accountHolderName,
+    createdAtMs: existing?.createdAtMs || nowMs,
+    updatedAtMs: nowMs,
+  };
+
+  ledger.payoutSettings[cleanUid] = nextSetting;
+  const storageMode = await writeAffiliateLedger(params.env, ledger);
+  return { payoutSetting: nextSetting, storageMode };
+}
+
+export async function requestAffiliateWithdrawalInStore(params: {
+  env: SupabaseActivationEnv;
+  uid: string;
+  email: string;
+  partnerName?: string;
+  partnerCode?: string;
+  amountIdr: number;
+  withdrawalId?: string;
+  note?: string;
+}): Promise<{
+  withdrawal: AffiliateWithdrawalRecord;
+  availableBalanceIdr: number;
+  storageMode: "supabase" | "memory";
+}> {
+  const cleanUid = (params.uid || "").trim().slice(0, 128);
+  const cleanEmail = normalizeEmail(params.email);
+  const requestedAmount = Math.round(Number(params.amountIdr) || 0);
+  const cleanNote = typeof params.note === "string" ? params.note.trim().slice(0, 200) : "";
+
+  if (!cleanUid) {
+    throw new Error("Sesi mitra tidak valid.");
+  }
+  if (!Number.isFinite(requestedAmount) || requestedAmount < 10000) {
+    throw new Error("Minimal pengajuan penarikan komisi adalah Rp 10.000.");
+  }
+  if (requestedAmount > 100_000_000) {
+    throw new Error("Nominal penarikan melebihi batas per transaksi.");
+  }
+
+  const { ledger } = await readAffiliateLedger(params.env);
+  const payoutSetting =
+    ledger.payoutSettings[cleanUid] ||
+    Object.values(ledger.payoutSettings).find(
+      (item) => cleanEmail && item.partnerEmail === cleanEmail
+    );
+
+  if (!payoutSetting) {
+    throw new Error("Simpan data Rekening Bank atau E-Wallet terlebih dahulu sebelum menarik komisi.");
+  }
+
+  const { matchedPartnerCodes, matchedPartnerName } = findPartnerMatchesForIdentity(
+    ledger,
+    cleanUid,
+    cleanEmail
+  );
+  const requestedCode = sanitizePartnerCode(params.partnerCode);
+  if (requestedCode) {
+    matchedPartnerCodes.add(requestedCode);
+  }
+
+  let approvedTotalIdr = 0;
+  for (const item of Object.values(ledger.closings)) {
+    const matchesOwner =
+      (cleanUid && item.partnerUid && item.partnerUid === cleanUid) ||
+      (cleanEmail && item.partnerEmail && item.partnerEmail === cleanEmail) ||
+      matchedPartnerCodes.has(item.partnerCode);
+    if (matchesOwner && item.status === "approved") {
+      approvedTotalIdr += item.commissionIdr || 0;
+    }
+  }
+
+  let committedWithdrawalsIdr = 0;
+  for (const wd of Object.values(ledger.withdrawals)) {
+    const matchesOwner =
+      (cleanUid && wd.partnerUid === cleanUid) ||
+      (cleanEmail && wd.partnerEmail === cleanEmail);
+    if (matchesOwner && wd.status !== "rejected") {
+      committedWithdrawalsIdr += wd.amountIdr || 0;
+    }
+  }
+
+  const availableBeforeIdr = Math.max(0, approvedTotalIdr - committedWithdrawalsIdr);
+  if (requestedAmount > availableBeforeIdr) {
+    throw new Error(
+      `Saldo komisi tersedia (${availableBeforeIdr.toLocaleString("id-ID")}) tidak mencukupi untuk penarikan ini.`
+    );
+  }
+
+  const resolvedCode =
+    requestedCode || payoutSetting.partnerCode || Array.from(matchedPartnerCodes)[0] || "mitra";
+  const resolvedPartnerName =
+    (params.partnerName || "").trim().slice(0, 100) ||
+    matchedPartnerName ||
+    payoutSetting.accountHolderName ||
+    cleanEmail.split("@")[0] ||
+    resolvedCode;
+
+  const nowMs = Date.now();
+  const safeId =
+    typeof params.withdrawalId === "string" && /^[a-zA-Z0-9_-]{6,80}$/.test(params.withdrawalId.trim())
+      ? params.withdrawalId.trim()
+      : `wd_${cleanUid.slice(0, 10)}_${nowMs.toString(36)}`;
+
+  if (ledger.withdrawals[safeId]) {
+    return {
+      withdrawal: ledger.withdrawals[safeId],
+      availableBalanceIdr: availableBeforeIdr,
+      storageMode: "memory",
+    };
+  }
+
+  const withdrawal: AffiliateWithdrawalRecord = {
+    id: safeId,
+    partnerUid: cleanUid,
+    partnerEmail: cleanEmail || payoutSetting.partnerEmail,
+    partnerName: resolvedPartnerName,
+    partnerCode: resolvedCode,
+    payoutType: payoutSetting.payoutType,
+    providerName: payoutSetting.providerName,
+    accountNumber: payoutSetting.accountNumber,
+    accountHolderName: payoutSetting.accountHolderName,
+    amountIdr: requestedAmount,
+    status: "pending_admin",
+    ...(cleanNote ? { partnerNote: cleanNote } : {}),
+    createdAtMs: nowMs,
+    updatedAtMs: nowMs,
+  };
+
+  ledger.withdrawals[safeId] = withdrawal;
+  const storageMode = await writeAffiliateLedger(params.env, ledger);
+  return {
+    withdrawal,
+    availableBalanceIdr: Math.max(0, availableBeforeIdr - requestedAmount),
+    storageMode,
+  };
+}
+
+export async function updateAffiliateWithdrawalStatusByAdmin(params: {
+  env: SupabaseActivationEnv;
+  withdrawalId: string;
+  status: AffiliateWithdrawalStatus;
+  adminNote?: string;
+}): Promise<{
+  withdrawal: AffiliateWithdrawalRecord;
+  storageMode: "supabase" | "memory";
+}> {
+  const cleanId = (params.withdrawalId || "").trim().slice(0, 80);
+  if (!cleanId) {
+    throw new Error("ID pengajuan penarikan tidak valid.");
+  }
+  const nextStatus: AffiliateWithdrawalStatus =
+    params.status === "processing" ||
+    params.status === "completed" ||
+    params.status === "rejected"
+      ? params.status
+      : "pending_admin";
+
+  const { ledger } = await readAffiliateLedger(params.env);
+  const existing = ledger.withdrawals[cleanId];
+  if (!existing) {
+    throw new Error("Data pengajuan penarikan komisi tidak ditemukan.");
+  }
+
+  const nowMs = Date.now();
+  const cleanAdminNote =
+    typeof params.adminNote === "string" ? params.adminNote.trim().slice(0, 200) : "";
+
+  const updated: AffiliateWithdrawalRecord = {
+    ...existing,
+    status: nextStatus,
+    adminNote: cleanAdminNote || existing.adminNote,
+    updatedAtMs: nowMs,
+    processedAtMs:
+      nextStatus === "completed" || nextStatus === "rejected" || nextStatus === "processing"
+        ? nowMs
+        : existing.processedAtMs,
+  };
+
+  ledger.withdrawals[cleanId] = updated;
+  const storageMode = await writeAffiliateLedger(params.env, ledger);
+  return { withdrawal: updated, storageMode };
 }
 
 export async function getOwnAffiliateClosingsForPartner(params: {
@@ -914,21 +1342,15 @@ export async function getOwnAffiliateClosingsForPartner(params: {
 }): Promise<{
   partnerCode: string | null;
   closings: OwnPartnerClosingPublicItem[];
+  payoutSetting: AffiliatePayoutSettingRecord | null;
+  withdrawals: AffiliateWithdrawalRecord[];
   storageMode: "supabase" | "memory";
 }> {
   const cleanUid = (params.uid || "").trim();
   const cleanEmail = normalizeEmail(params.email);
   const { ledger, storageMode } = await readAffiliateLedger(params.env);
 
-  const matchedPartnerCodes = new Set<string>();
-  for (const partner of Object.values(ledger.partners)) {
-    if (
-      (cleanUid && partner.partnerUid && partner.partnerUid === cleanUid) ||
-      (cleanEmail && partner.partnerEmail && partner.partnerEmail === cleanEmail)
-    ) {
-      matchedPartnerCodes.add(partner.partnerCode);
-    }
-  }
+  const { matchedPartnerCodes } = findPartnerMatchesForIdentity(ledger, cleanUid, cleanEmail);
 
   const closings: OwnPartnerClosingPublicItem[] = [];
   for (const item of Object.values(ledger.closings)) {
@@ -960,9 +1382,27 @@ export async function getOwnAffiliateClosingsForPartner(params: {
   closings.sort((a, b) => b.approvedAtMs - a.approvedAtMs);
   const firstCode = Array.from(matchedPartnerCodes)[0] || null;
 
+  const payoutSetting =
+    (cleanUid ? ledger.payoutSettings[cleanUid] : undefined) ||
+    Object.values(ledger.payoutSettings).find(
+      (item) => cleanEmail && item.partnerEmail === cleanEmail
+    ) ||
+    null;
+
+  const withdrawals = Object.values(ledger.withdrawals)
+    .filter(
+      (item) =>
+        (cleanUid && item.partnerUid === cleanUid) ||
+        (cleanEmail && item.partnerEmail === cleanEmail) ||
+        matchedPartnerCodes.has(item.partnerCode)
+    )
+    .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
   return {
     partnerCode: firstCode,
     closings,
+    payoutSetting,
+    withdrawals,
     storageMode,
   };
 }

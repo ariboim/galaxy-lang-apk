@@ -5,6 +5,11 @@ import {
   getOwnAffiliateClosingsForPartner,
   recordBuyerAffiliateAttributionInStore,
   registerAffiliatePartnerInStore,
+  requestAffiliateWithdrawalInStore,
+  saveAffiliatePayoutSettingInStore,
+  updateAffiliateWithdrawalStatusByAdmin,
+  type AffiliatePayoutType,
+  type AffiliateWithdrawalStatus,
 } from "./affiliate.ts";
 import { buildCorsHeaders, verifyFirebaseIdTokenEdge } from "./edgeAuthEmail.ts";
 
@@ -206,6 +211,8 @@ export async function handleAffiliateMyRecap(
         ok: true,
         partnerCode: result.partnerCode,
         closings: result.closings,
+        payoutSetting: result.payoutSetting,
+        withdrawals: result.withdrawals,
         storageMode: result.storageMode,
       },
       request
@@ -216,6 +223,165 @@ export async function handleAffiliateMyRecap(
       {
         ok: false,
         error: err instanceof Error ? err.message : "Gagal memuat rekap komisi mitra.",
+      },
+      request
+    );
+  }
+}
+
+export async function handleAffiliatePayoutSettings(
+  context: EdgeAffiliateContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["POST"]);
+  if (rejected) return rejected;
+
+  const caller = await resolveFirebaseCaller(request, env);
+  if (!caller) {
+    return jsonResponse(401, { ok: false, error: "Unauthorized." }, request);
+  }
+
+  try {
+    const body = await parseJsonBody(request);
+    const payoutType: AffiliatePayoutType = body.payoutType === "ewallet" ? "ewallet" : "bank";
+    const result = await saveAffiliatePayoutSettingInStore({
+      env,
+      uid: caller.uid,
+      email: caller.email,
+      partnerCode: typeof body.partnerCode === "string" ? body.partnerCode : undefined,
+      payoutType,
+      providerName: typeof body.providerName === "string" ? body.providerName : "",
+      accountNumber: typeof body.accountNumber === "string" ? body.accountNumber : "",
+      accountHolderName: typeof body.accountHolderName === "string" ? body.accountHolderName : "",
+    });
+    return jsonResponse(
+      200,
+      {
+        ok: true,
+        payoutSetting: result.payoutSetting,
+        storageMode: result.storageMode,
+      },
+      request
+    );
+  } catch (err) {
+    return jsonResponse(
+      400,
+      {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Gagal menyimpan data rekening / e-wallet mitra.",
+      },
+      request
+    );
+  }
+}
+
+export async function handleAffiliateWithdrawals(
+  context: EdgeAffiliateContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["POST"]);
+  if (rejected) return rejected;
+
+  const caller = await resolveFirebaseCaller(request, env);
+  if (!caller) {
+    return jsonResponse(401, { ok: false, error: "Unauthorized." }, request);
+  }
+
+  try {
+    const body = await parseJsonBody(request);
+    const result = await requestAffiliateWithdrawalInStore({
+      env,
+      uid: caller.uid,
+      email: caller.email,
+      partnerName:
+        typeof body.partnerName === "string" && body.partnerName.trim()
+          ? body.partnerName
+          : caller.name,
+      partnerCode: typeof body.partnerCode === "string" ? body.partnerCode : undefined,
+      amountIdr: typeof body.amountIdr === "number" ? body.amountIdr : Number(body.amountIdr),
+      withdrawalId: typeof body.withdrawalId === "string" ? body.withdrawalId : undefined,
+      note: typeof body.note === "string" ? body.note : undefined,
+    });
+    return jsonResponse(
+      200,
+      {
+        ok: true,
+        withdrawal: result.withdrawal,
+        availableBalanceIdr: result.availableBalanceIdr,
+        storageMode: result.storageMode,
+      },
+      request
+    );
+  } catch (err) {
+    return jsonResponse(
+      400,
+      {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Gagal mengajukan penarikan komisi.",
+      },
+      request
+    );
+  }
+}
+
+export async function handleAdminAffiliateWithdrawalStatus(
+  context: EdgeAffiliateContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["POST"]);
+  if (rejected) return rejected;
+
+  const authHeader = request.headers.get("authorization") || "";
+  const token = authHeader.toLowerCase().startsWith("bearer ")
+    ? authHeader.slice(7).trim()
+    : "";
+  const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+  if (!adminSession) {
+    return jsonResponse(
+      401,
+      { ok: false, error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang." },
+      request
+    );
+  }
+
+  try {
+    const body = await parseJsonBody(request);
+    const status: AffiliateWithdrawalStatus =
+      body.status === "processing" ||
+      body.status === "completed" ||
+      body.status === "rejected"
+        ? body.status
+        : "pending_admin";
+    const result = await updateAffiliateWithdrawalStatusByAdmin({
+      env,
+      withdrawalId: typeof body.withdrawalId === "string" ? body.withdrawalId : "",
+      status,
+      adminNote: typeof body.adminNote === "string" ? body.adminNote : undefined,
+    });
+    return jsonResponse(
+      200,
+      {
+        ok: true,
+        withdrawal: result.withdrawal,
+        storageMode: result.storageMode,
+      },
+      request
+    );
+  } catch (err) {
+    return jsonResponse(
+      400,
+      {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Gagal memperbarui status penarikan komisi.",
       },
       request
     );

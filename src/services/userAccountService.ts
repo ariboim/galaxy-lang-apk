@@ -1847,5 +1847,34 @@ export async function fetchAdminAffiliateRecap(
   );
 }
 
-
-
+export async function updateAdminAffiliateWithdrawalStatus(
+  token: string,
+  payload: {
+    withdrawalId: string;
+    status: import("../../shared/affiliate").AffiliateWithdrawalStatus;
+    adminNote?: string;
+  }
+): Promise<{
+  ok: boolean;
+  withdrawal: import("../../shared/affiliate").AffiliateWithdrawalRecord;
+  storageMode: "supabase" | "memory";
+}> {
+  const res = await fetchAdminWithTimeout(
+    buildApiUrl("/api/admin/affiliate-withdrawal-status"),
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    },
+    10000
+  );
+  return parseSafeAdminJson<{
+    ok: boolean;
+    withdrawal: import("../../shared/affiliate").AffiliateWithdrawalRecord;
+    storageMode: "supabase" | "memory";
+  }>(res);
+}

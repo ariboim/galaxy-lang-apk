@@ -326,6 +326,102 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidAffiliatePayoutSetting(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'payoutType',
+        'providerName',
+        'accountNumber',
+        'accountHolderName',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid',
+        'payoutType',
+        'providerName',
+        'accountNumber',
+        'accountHolderName',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.uid is string
+      && data.uid == request.auth.uid
+      && data.uid == userId
+      && isValidId(data.uid)
+      && data.payoutType in ['bank', 'ewallet']
+      && data.providerName is string
+      && data.providerName.size() >= 2
+      && data.providerName.size() <= 40
+      && data.accountNumber is string
+      && data.accountNumber.size() >= 5
+      && data.accountNumber.size() <= 40
+      && data.accountNumber.matches('^[a-zA-Z0-9\\s\\-+]{5,40}$')
+      && data.accountHolderName is string
+      && data.accountHolderName.size() >= 2
+      && data.accountHolderName.size() <= 100
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAffiliateWithdrawal(data, withdrawalId) {
+      return data.keys().hasAll([
+        'id',
+        'partnerUid',
+        'partnerCode',
+        'payoutType',
+        'providerName',
+        'accountNumber',
+        'accountHolderName',
+        'amountIdr',
+        'status',
+        'createdAtMs',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'partnerUid',
+        'partnerCode',
+        'payoutType',
+        'providerName',
+        'accountNumber',
+        'accountHolderName',
+        'amountIdr',
+        'status',
+        'note',
+        'createdAtMs',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.id is string
+      && data.id == withdrawalId
+      && isValidId(data.id)
+      && data.partnerUid is string
+      && data.partnerUid == request.auth.uid
+      && isValidId(data.partnerUid)
+      && isValidPartnerCode(data.partnerCode)
+      && data.payoutType in ['bank', 'ewallet']
+      && data.providerName is string
+      && data.providerName.size() >= 2
+      && data.providerName.size() <= 40
+      && data.accountNumber is string
+      && data.accountNumber.size() >= 5
+      && data.accountNumber.size() <= 40
+      && data.accountHolderName is string
+      && data.accountHolderName.size() >= 2
+      && data.accountHolderName.size() <= 100
+      && data.amountIdr is number
+      && data.amountIdr >= 10000
+      && data.amountIdr <= 100000000
+      && data.status in ['pending_admin', 'processing', 'completed', 'rejected']
+      && (!('note' in data) || (data.note is string && data.note.size() <= 200))
+      && data.createdAtMs is number
+      && data.createdAtMs > 0
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       // PII isolation: strict owner-only single-doc read, no list allowed
       allow get: if isValidId(userId) && isOwner(userId);
@@ -559,6 +655,58 @@ service cloud.firestore {
         );
 
       allow delete: if false;
+    }
+
+    match /affiliatePayouts/{userId} {
+      // Strictly owner-only PII access for Bank / E-Wallet payout settings
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidAffiliatePayoutSetting(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/affiliates/$(userId));
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidAffiliatePayoutSetting(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'payoutType',
+          'providerName',
+          'accountNumber',
+          'accountHolderName',
+          'updatedAt'
+        ])
+        && exists(/databases/$(database)/documents/affiliates/$(userId));
+
+      allow delete: if false;
+    }
+
+    match /affiliateWithdrawals/{withdrawalId} {
+      allow get: if isValidId(withdrawalId)
+        && isSignedIn()
+        && resource.data.partnerUid == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && resource.data.partnerUid == request.auth.uid;
+
+      allow create: if isValidId(withdrawalId)
+        && isSignedIn()
+        && isValidAffiliateWithdrawal(incoming(), withdrawalId)
+        && incoming().status == 'pending_admin'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/affiliates/$(request.auth.uid))
+        && get(/databases/$(database)/documents/affiliates/$(request.auth.uid)).data.partnerCode == incoming().partnerCode
+        && exists(/databases/$(database)/documents/affiliatePayouts/$(request.auth.uid));
+
+      // Status transitions to processing/completed/rejected happen via manual Admin verification on server
+      allow update, delete: if false;
     }
   }
 }

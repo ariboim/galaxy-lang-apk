@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   BadgePercent,
+  Banknote,
   Check,
   Clock,
   Copy,
   Link2,
   Loader2,
+  Megaphone,
   RefreshCw,
   TrendingUp,
   Users,
@@ -15,13 +17,20 @@ import {
 import {
   activatePartnerAccount,
   fetchOwnAffiliateDashboard,
+  summarizeAffiliateReferrals,
 } from "../services/affiliateService";
-import type { AffiliateDashboardData } from "../types/affiliate";
+import type {
+  AffiliateDashboardData,
+  AffiliatePayoutSettingDoc,
+  AffiliateWithdrawalDoc,
+} from "../types/affiliate";
 import {
   AFFILIATE_COMMISSION_RATE,
   buildAffiliateShareUrl,
   formatIdrCurrency,
 } from "../utils/affiliateReferral";
+import { AffiliateMarketingToolSection } from "./AffiliateMarketingToolSection";
+import { AffiliatePayoutSection } from "./AffiliatePayoutSection";
 
 interface AffiliateDashboardViewProps {
   uid: string;
@@ -66,6 +75,8 @@ function formatReferralDate(item: {
   return "Baru tercatat";
 }
 
+export type AffiliateDashboardTab = "overview" | "payout" | "marketing";
+
 export function AffiliateDashboardView({
   uid,
   fullName,
@@ -77,6 +88,7 @@ export function AffiliateDashboardView({
   const [refreshing, setRefreshing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [activeTab, setActiveTab] = useState<AffiliateDashboardTab>("overview");
 
   const loadDashboard = useCallback(
     async (isManualRefresh = false) => {
@@ -167,8 +179,35 @@ export function AffiliateDashboardView({
     totalApprovedCommissionIdr: 0,
     totalPendingCommissionIdr: 0,
     totalVolumeIdr: 0,
+    totalWithdrawnOrPendingIdr: 0,
+    availableCommissionIdr: 0,
   };
   const referrals = data?.referrals ?? [];
+  const payoutSetting = data?.payoutSetting ?? null;
+  const withdrawals = data?.withdrawals ?? [];
+
+  const handleSavedPayoutSetting = (nextSetting: AffiliatePayoutSettingDoc) => {
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            payoutSetting: nextSetting,
+          }
+        : prev
+    );
+  };
+
+  const handleCreatedWithdrawal = (nextWithdrawal: AffiliateWithdrawalDoc) => {
+    setData((prev) => {
+      if (!prev) return prev;
+      const nextWithdrawals = [nextWithdrawal, ...prev.withdrawals];
+      return {
+        ...prev,
+        withdrawals: nextWithdrawals,
+        summary: summarizeAffiliateReferrals(prev.referrals, nextWithdrawals),
+      };
+    });
+  };
 
   return (
     <div className="space-y-5">
@@ -262,8 +301,68 @@ export function AffiliateDashboardView({
         </div>
       </section>
 
-      {/* Commission Monitor (20% per Closing) */}
-      <section className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-7 space-y-5">
+      {/* Dashboard Mitra Modular Tabs */}
+      <nav
+        aria-label="Menu Dashboard Mitra"
+        className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl border border-slate-200 bg-white"
+      >
+        <button
+          type="button"
+          onClick={() => setActiveTab("overview")}
+          className={`flex-1 min-w-[140px] min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+            activeTab === "overview"
+              ? "bg-slate-900 text-white"
+              : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+          }`}
+        >
+          <TrendingUp className="w-4 h-4 shrink-0" />
+          <span>Ringkasan &amp; Komisi</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("payout")}
+          className={`flex-1 min-w-[160px] min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+            activeTab === "payout"
+              ? "bg-slate-900 text-white"
+              : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+          }`}
+        >
+          <Banknote className="w-4 h-4 shrink-0" />
+          <span>Rekening &amp; Penarikan</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("marketing")}
+          className={`flex-1 min-w-[150px] min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+            activeTab === "marketing"
+              ? "bg-slate-900 text-white"
+              : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+          }`}
+        >
+          <Megaphone className="w-4 h-4 shrink-0" />
+          <span>Marketing Tool</span>
+        </button>
+      </nav>
+
+      {activeTab === "payout" ? (
+        <AffiliatePayoutSection
+          uid={uid}
+          partnerCode={partnerCode}
+          partnerName={data?.profile?.displayName || fullName}
+          summary={summary}
+          payoutSetting={payoutSetting}
+          withdrawals={withdrawals}
+          onSavedPayoutSetting={handleSavedPayoutSetting}
+          onCreatedWithdrawal={handleCreatedWithdrawal}
+        />
+      ) : activeTab === "marketing" ? (
+        <AffiliateMarketingToolSection partnerCode={partnerCode} shareUrl={shareUrl} />
+      ) : (
+        <>
+          {/* Commission Monitor (20% per Closing) */}
+          <section className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-7 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-lg font-extrabold text-slate-900">
@@ -411,6 +510,8 @@ export function AffiliateDashboardView({
           )}
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 }
