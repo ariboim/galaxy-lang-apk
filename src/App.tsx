@@ -21,6 +21,8 @@ import {
 } from "lucide-react";
 import { AdminDashboardPage } from "./components/AdminDashboardPage";
 import { AdminNotifTestPage } from "./components/AdminNotifTestPage";
+import { AffiliateBannerModal } from "./components/AffiliateBannerModal";
+import { AffiliateDashboardView } from "./components/AffiliateDashboardView";
 import { AppFooter } from "./components/AppFooter";
 import { AuthSection } from "./components/AuthSection";
 import { BasicFoundationModal } from "./components/BasicFoundationModal";
@@ -87,6 +89,15 @@ import type {
   LanguageProgressDoc,
   UserProfileDoc,
 } from "./types";
+import {
+  activatePartnerAccount,
+  fetchOwnAffiliateProfile,
+  recordAffiliateClosing,
+  syncPartnerToBackend,
+  syncReferralAttributionToBackend,
+} from "./services/affiliateService";
+import type { AffiliateProfileDoc } from "./types/affiliate";
+import { captureReferralFromUrl, readCapturedReferral } from "./utils/affiliateReferral";
 import {
   formatNextSessionLabel,
   formatStudyDaysSummary,
@@ -461,6 +472,9 @@ export default function App() {
   );
   const [clubPremiumRuleOpen, setClubPremiumRuleOpen] = useState(false);
   const [videoLessonsViewOpen, setVideoLessonsViewOpen] = useState(false);
+  const [affiliateProfile, setAffiliateProfile] = useState<AffiliateProfileDoc | null>(null);
+  const [affiliateBannerOpen, setAffiliateBannerOpen] = useState(false);
+  const [affiliateViewOpen, setAffiliateViewOpen] = useState(false);
   const [clubOnlineCount, setClubOnlineCount] = useState<number | null>(null);
   const [clubSummaryLoading, setClubSummaryLoading] = useState(false);
   const [activeSectionQuiz, setActiveSectionQuiz] = useState<number | null>(null);
@@ -637,6 +651,17 @@ export default function App() {
                   activeLangCode: latestStateRef.current.activeLanguage.code,
                 })
                   .then(() => syncTrialUsedToFirestore(user.uid, true, true))
+                  .then(() =>
+                    recordAffiliateClosing({
+                      buyerUid: user.uid,
+                      buyerName: user.displayName,
+                      buyerEmail: user.email,
+                      planId: activatedPass.planId,
+                      durationDays: activatedPass.durationDays,
+                      orderRef: activatedPass.orderRef,
+                      markApproved: true,
+                    })
+                  )
                   .catch((syncErr) => {
                     console.error("Backend premium sync warning:", syncErr);
                   });
@@ -820,6 +845,26 @@ export default function App() {
 
       setAuthUser(user);
       if (user) {
+        const capturedRef = readCapturedReferral();
+        if (capturedRef) {
+          void syncReferralAttributionToBackend({
+            partnerCode: capturedRef,
+            buyerName: user.displayName,
+          });
+        }
+        void fetchOwnAffiliateProfile(user.uid)
+          .then((aff) => {
+            if (active) setAffiliateProfile(aff);
+            if (aff) {
+              void syncPartnerToBackend({
+                partnerCode: aff.partnerCode,
+                displayName: aff.displayName,
+              });
+            }
+          })
+          .catch(() => {
+            if (active) setAffiliateProfile(null);
+          });
         const currentPassEmail = latestStateRef.current.galaxyPass?.customerEmail
           ?.trim()
           .toLowerCase();
@@ -841,6 +886,9 @@ export default function App() {
         hydratedCloudUidRef.current = null;
         setUserProfile(null);
         setLanguageProgressList([]);
+        setAffiliateProfile(null);
+        setAffiliateBannerOpen(false);
+        setAffiliateViewOpen(false);
         setDashboardLoading(false);
       }
     });
@@ -854,6 +902,20 @@ export default function App() {
       }
     };
   }, [clearPass, setupVerifiedAccountSession]);
+
+  useEffect(() => {
+    try {
+      const captured = captureReferralFromUrl();
+      if (captured && auth.currentUser) {
+        void syncReferralAttributionToBackend({
+          partnerCode: captured,
+          buyerName: auth.currentUser.displayName,
+        });
+      }
+    } catch {
+      // ignore referral URL capture error
+    }
+  }, []);
 
   const handleRefreshAccountSession = async () => {
     const current = auth.currentUser;
@@ -871,6 +933,9 @@ export default function App() {
     clearPass();
     clearPendingMayarCheckout();
     setMayarActivationNotice(null);
+    setAffiliateProfile(null);
+    setAffiliateBannerOpen(false);
+    setAffiliateViewOpen(false);
     await logoutUserAccount();
   }, [clearPass]);
 
@@ -1245,6 +1310,17 @@ export default function App() {
           mayarCustomerId: mayarMeta?.mayarCustomerId,
         })
           .then(() => syncTrialUsedToFirestore(authUser.uid, true, true))
+          .then(() =>
+            recordAffiliateClosing({
+              buyerUid: authUser.uid,
+              buyerName: authUser.displayName,
+              buyerEmail: authUser.email,
+              planId: normalizedPass.planId,
+              durationDays: normalizedPass.durationDays,
+              orderRef: normalizedPass.orderRef,
+              markApproved: true,
+            })
+          )
           .catch((err) => {
             console.error("Subscription cloud sync warning:", err);
           });
@@ -1831,6 +1907,7 @@ export default function App() {
                   setClubPremiumRuleOpen(false);
                   setVideoLessonsViewOpen(false);
                   setClubViewOpen(false);
+                  setAffiliateViewOpen(false);
                   setActiveTab("dashboard");
                 }}
                 aria-label={isVerifiedAuthenticated ? "Buka Dashboard Personal" : "Masuk atau Daftar Akun"}
@@ -1880,6 +1957,7 @@ export default function App() {
                       }
                       if (item.id === "dashboard") {
                         setClubViewOpen(false);
+                        setAffiliateViewOpen(false);
                       }
                       setClubPremiumRuleOpen(false);
                       setVideoLessonsViewOpen(false);
@@ -1902,6 +1980,7 @@ export default function App() {
                 onClick={() => {
                   setClubPremiumRuleOpen(false);
                   setClubViewOpen(false);
+                  setAffiliateViewOpen(false);
                   setVideoLessonsViewOpen(true);
                   setActiveTab("dashboard");
                 }}
@@ -2097,6 +2176,7 @@ export default function App() {
                   try {
                     setClubPremiumRuleOpen(false);
                     setClubViewOpen(false);
+                    setAffiliateViewOpen(false);
                     setVideoLessonsViewOpen(true);
                     setActiveTab("dashboard");
                     if (typeof window !== "undefined") {
@@ -2109,6 +2189,7 @@ export default function App() {
                 onOpenClub={() => {
                   try {
                     setVideoLessonsViewOpen(false);
+                    setAffiliateViewOpen(false);
                     if (hasActivePass && isVerifiedAuthenticated) {
                       setClubPremiumRuleOpen(false);
                       setClubViewOpen(true);
@@ -2268,6 +2349,13 @@ export default function App() {
                         setClubDeepLink(null);
                       }}
                     />
+                  ) : affiliateViewOpen && authUser ? (
+                    <AffiliateDashboardView
+                      uid={authUser.uid}
+                      fullName={userProfile?.fullName || authUser.displayName}
+                      email={userProfile?.email || authUser.email}
+                      onBack={() => setAffiliateViewOpen(false)}
+                    />
                   ) : (
                     <PersonalDashboard
                       profile={userProfile}
@@ -2284,11 +2372,23 @@ export default function App() {
                       onOpenUpgradePage={handleOpenUpgradePage}
                       onOpenClub={() => {
                         setVideoLessonsViewOpen(false);
+                        setAffiliateViewOpen(false);
                         setClubViewOpen(true);
                       }}
                       onOpenVideoLessons={() => {
                         setClubViewOpen(false);
+                        setAffiliateViewOpen(false);
                         setVideoLessonsViewOpen(true);
+                      }}
+                      isAffiliatePartner={Boolean(affiliateProfile?.active)}
+                      onOpenAffiliate={() => {
+                        if (affiliateProfile?.active) {
+                          setClubViewOpen(false);
+                          setVideoLessonsViewOpen(false);
+                          setAffiliateViewOpen(true);
+                        } else {
+                          setAffiliateBannerOpen(true);
+                        }
                       }}
                       onSignOut={handleSignOut}
                     />
@@ -2448,6 +2548,7 @@ export default function App() {
                   }
                   if (item.id === "dashboard") {
                     setClubViewOpen(false);
+                    setAffiliateViewOpen(false);
                   }
                   setClubPremiumRuleOpen(false);
                   setVideoLessonsViewOpen(false);
@@ -2601,6 +2702,32 @@ export default function App() {
           reason={promoBannerState.reason}
           onClose={handleClosePromoBanner}
           onUpgradeClick={handleUpgradeBannerClick}
+        />
+
+        <AffiliateBannerModal
+          isOpen={affiliateBannerOpen && Boolean(isVerifiedAuthenticated && authUser)}
+          fullName={userProfile?.fullName || authUser?.displayName}
+          email={userProfile?.email || authUser?.email}
+          uid={authUser?.uid}
+          onClose={() => setAffiliateBannerOpen(false)}
+          onActivate={async () => {
+            if (!authUser) return;
+            const created = await activatePartnerAccount({
+              uid: authUser.uid,
+              fullName: userProfile?.fullName || authUser.displayName,
+              email: userProfile?.email || authUser.email,
+            });
+            setAffiliateProfile(created);
+            void syncPartnerToBackend({
+              partnerCode: created.partnerCode,
+              displayName: created.displayName,
+            });
+            setAffiliateBannerOpen(false);
+            setClubViewOpen(false);
+            setVideoLessonsViewOpen(false);
+            setAffiliateViewOpen(true);
+            setActiveTab("dashboard");
+          }}
         />
       </div>
     </ErrorBoundary>

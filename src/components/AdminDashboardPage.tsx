@@ -37,6 +37,7 @@ import {
   blockUserViaAdmin,
   changeAdminPasswordViaApi,
   deleteUserViaAdmin,
+  fetchAdminAffiliateRecap,
   fetchAdminNotifTestStatus,
   fetchAdminUsers,
   loginAdminSession,
@@ -45,8 +46,11 @@ import {
   unblockUserViaAdmin,
   type AdminNotifTestStatusPayload,
 } from "../services/userAccountService";
+import type { AdminAffiliateRecapPayload } from "../../shared/affiliate";
 import type { AdminDurationDays, AdminManagedUser, ClubChannelType } from "../types";
+import { formatIdrCurrency } from "../utils/affiliateReferral";
 import { playClubMessageSound } from "../utils/notificationSound";
+import { AdminAffiliateRecapSection } from "./AdminAffiliateRecapSection";
 import { AppFooter } from "./AppFooter";
 
 interface AdminDashboardPageProps {
@@ -377,6 +381,8 @@ export function AdminDashboardPage({
   // Admin Push Notification test state (Admin-only)
   const [notifStatus, setNotifStatus] = useState<AdminNotifTestStatusPayload | null>(null);
   const [notifStatusLoading, setNotifStatusLoading] = useState(false);
+  const [affiliateRecap, setAffiliateRecap] = useState<AdminAffiliateRecapPayload | null>(null);
+  const [affiliateRecapLoading, setAffiliateRecapLoading] = useState(false);
   const [notifTestScope, setNotifTestScope] = useState<
     "webhook_pipeline" | "active_subscriptions" | "target" | "current_device"
   >("webhook_pipeline");
@@ -522,12 +528,26 @@ export function AdminDashboardPage({
     }
   }, [adminToken]);
 
+  const loadAffiliateRecap = useCallback(async () => {
+    if (!adminToken) return;
+    setAffiliateRecapLoading(true);
+    try {
+      const recap = await fetchAdminAffiliateRecap(adminToken);
+      setAffiliateRecap(recap);
+    } catch {
+      // keep existing recap safely without interrupting user management
+    } finally {
+      setAffiliateRecapLoading(false);
+    }
+  }, [adminToken]);
+
   // Real-time auto-refresh on login, every 3s while visible, on tab focus/online, BroadcastChannel, and storage ping
   useEffect(() => {
     if (!adminToken) return;
 
     void loadUsers({ silent: false, force: true });
     void loadNotifStatus();
+    void loadAffiliateRecap();
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === "visible") {
@@ -925,11 +945,26 @@ export function AdminDashboardPage({
         setUsersError(null);
       }
 
+      let affiliateNote = "";
+      if (res.affiliateCommission?.credited && res.affiliateCommission.partnerCode) {
+        const commText = formatIdrCurrency(res.affiliateCommission.commissionIdr || 0);
+        affiliateNote = ` Komisi 20% (${commText}) otomatis disetujui untuk mitra ${res.affiliateCommission.partnerCode}.`;
+      } else if (
+        res.affiliateCommission?.duplicatePrevented &&
+        res.affiliateCommission.partnerCode
+      ) {
+        affiliateNote = ` Komisi 20% mitra ${res.affiliateCommission.partnerCode} sudah tercatat sebelumnya (duplikasi dicegah).`;
+      }
+
       showToast(
         res.warning ? "error" : "success",
         res.extendedFromExisting ? "Masa Aktif Premium Diperpanjang" : "Premium Active Berhasil",
-        res.warning ? `${res.message} (${res.warning})` : res.message
+        res.warning
+          ? `${res.message}${affiliateNote} (${res.warning})`
+          : `${res.message}${affiliateNote}`
       );
+
+      void loadAffiliateRecap();
 
       if (!res.warning && res.storageMode === "supabase") {
         window.setTimeout(() => {
@@ -1322,7 +1357,10 @@ export function AdminDashboardPage({
 
             <button
               type="button"
-              onClick={() => void loadUsers({ silent: true, force: true })}
+              onClick={() => {
+                void loadUsers({ silent: true, force: true });
+                void loadAffiliateRecap();
+              }}
               disabled={loadingUsers}
               className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
             >
@@ -2008,6 +2046,13 @@ export function AdminDashboardPage({
             </div>
           )}
         </section>
+
+        {/* Partner Affiliate Closing & 20% Commission Recap */}
+        <AdminAffiliateRecapSection
+          recap={affiliateRecap}
+          loading={affiliateRecapLoading}
+          onRefresh={() => void loadAffiliateRecap()}
+        />
 
         {usersError && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-semibold text-amber-900 flex items-start gap-2">

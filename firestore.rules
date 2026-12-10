@@ -14,6 +14,10 @@ service cloud.firestore {
       return code is string && code.size() >= 2 && code.size() <= 12 && code.matches('^[a-z\\-]+$');
     }
 
+    function isValidPartnerCode(code) {
+      return code is string && code.size() >= 2 && code.size() <= 40 && code.matches('^[a-z0-9]{2,40}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -200,6 +204,128 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidAffiliateCodeEntry(data, partnerCode) {
+      return data.keys().hasAll([
+        'code',
+        'ownerUid',
+        'active',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'code',
+        'ownerUid',
+        'active',
+        'createdAt'
+      ])
+      && isValidPartnerCode(data.code)
+      && data.code == partnerCode
+      && data.ownerUid is string
+      && data.ownerUid == request.auth.uid
+      && isValidId(data.ownerUid)
+      && data.active is bool
+      && data.active == true
+      && data.createdAt is timestamp;
+    }
+
+    function isValidAffiliateProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'partnerCode',
+        'displayName',
+        'commissionRate',
+        'active',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid',
+        'partnerCode',
+        'displayName',
+        'commissionRate',
+        'active',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.uid is string
+      && data.uid == request.auth.uid
+      && data.uid == userId
+      && isValidId(data.uid)
+      && isValidPartnerCode(data.partnerCode)
+      && data.displayName is string
+      && data.displayName.size() >= 2
+      && data.displayName.size() <= 100
+      && data.commissionRate is number
+      && data.commissionRate == 20
+      && data.active is bool
+      && data.active == true
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAffiliateReferral(data, referralId) {
+      return data.keys().hasAll([
+        'buyerUid',
+        'buyerLabel',
+        'partnerUid',
+        'partnerCode',
+        'planId',
+        'planLabel',
+        'planPriceIdr',
+        'commissionRate',
+        'commissionIdr',
+        'orderRef',
+        'status',
+        'approvedAtMs',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'buyerUid',
+        'buyerLabel',
+        'partnerUid',
+        'partnerCode',
+        'planId',
+        'planLabel',
+        'planPriceIdr',
+        'commissionRate',
+        'commissionIdr',
+        'orderRef',
+        'status',
+        'approvedAtMs',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.buyerUid is string
+      && data.buyerUid == request.auth.uid
+      && data.buyerUid == referralId
+      && isValidId(data.buyerUid)
+      && data.buyerLabel is string
+      && data.buyerLabel.size() >= 2
+      && data.buyerLabel.size() <= 80
+      && data.partnerUid is string
+      && isValidId(data.partnerUid)
+      && data.partnerUid != data.buyerUid
+      && isValidPartnerCode(data.partnerCode)
+      && data.planId in ['30_days', '60_days', '90_days', '180_days', '365_days', 'test_1_day']
+      && data.planLabel is string
+      && data.planLabel.size() >= 2
+      && data.planLabel.size() <= 80
+      && data.planPriceIdr is number
+      && data.planPriceIdr in [1000, 150000, 280000, 350000, 600000, 1500000]
+      && data.commissionRate is number
+      && data.commissionRate == 20
+      && data.commissionIdr is number
+      && data.commissionIdr == (data.planPriceIdr * 20) / 100
+      && data.orderRef is string
+      && data.orderRef.size() >= 1
+      && data.orderRef.size() <= 100
+      && data.status in ['pending', 'approved', 'rejected']
+      && data.approvedAtMs is number
+      && data.approvedAtMs >= 0
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       // PII isolation: strict owner-only single-doc read, no list allowed
       allow get: if isValidId(userId) && isOwner(userId);
@@ -319,6 +445,120 @@ service cloud.firestore {
 
         allow delete: if false;
       }
+    }
+
+    match /affiliateCodes/{partnerCode} {
+      // Single-doc get only (for collision check & referral attribution), zero PII stored, list strictly denied
+      allow get: if isValidPartnerCode(partnerCode) && isSignedIn();
+      allow list: if false;
+
+      allow create: if isValidPartnerCode(partnerCode)
+        && isSignedIn()
+        && isValidAffiliateCodeEntry(incoming(), partnerCode)
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/affiliates/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/affiliates/$(request.auth.uid)).data.partnerCode == partnerCode;
+
+      allow update, delete: if false;
+    }
+
+    match /affiliates/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidAffiliateProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/affiliateCodes/$(incoming().partnerCode))
+        && getAfter(/databases/$(database)/documents/affiliateCodes/$(incoming().partnerCode)).data.ownerUid == userId;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidAffiliateProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().partnerCode == existing().partnerCode
+        && incoming().commissionRate == existing().commissionRate
+        && incoming().active == existing().active
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    match /affiliateReferrals/{referralId} {
+      allow get: if isValidId(referralId)
+        && isSignedIn()
+        && (resource.data.partnerUid == request.auth.uid || resource.data.buyerUid == request.auth.uid);
+
+      allow list: if isSignedIn()
+        && resource.data.partnerUid == request.auth.uid;
+
+      allow create: if isValidId(referralId)
+        && isSignedIn()
+        && referralId == request.auth.uid
+        && isValidAffiliateReferral(incoming(), referralId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/affiliateCodes/$(incoming().partnerCode))
+        && get(/databases/$(database)/documents/affiliateCodes/$(incoming().partnerCode)).data.ownerUid == incoming().partnerUid
+        && (
+          (incoming().status == 'pending' && incoming().approvedAtMs == 0) ||
+          (
+            incoming().status == 'approved' &&
+            incoming().approvedAtMs > 0 &&
+            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.paymentStatus == 'paid' &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.subscriptionTier in ['Pro', 'Premium']
+          )
+        );
+
+      allow update: if isValidId(referralId)
+        && isSignedIn()
+        && isOwner(existing().buyerUid)
+        && existing().status == 'pending'
+        && isValidAffiliateReferral(incoming(), referralId)
+        && incoming().buyerUid == existing().buyerUid
+        && incoming().partnerUid == existing().partnerUid
+        && incoming().partnerCode == existing().partnerCode
+        && incoming().commissionRate == existing().commissionRate
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().status == 'pending' &&
+            incoming().approvedAtMs == 0 &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'planId',
+              'planLabel',
+              'planPriceIdr',
+              'commissionIdr',
+              'orderRef',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            incoming().status == 'approved' &&
+            incoming().approvedAtMs > 0 &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'planId',
+              'planLabel',
+              'planPriceIdr',
+              'commissionIdr',
+              'orderRef',
+              'status',
+              'approvedAtMs',
+              'updatedAt'
+            ]) &&
+            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.paymentStatus == 'paid' &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.subscriptionTier in ['Pro', 'Premium']
+          )
+        );
+
+      allow delete: if false;
     }
   }
 }

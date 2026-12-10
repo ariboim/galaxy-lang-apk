@@ -4,6 +4,10 @@ import {
   verifyAdminSessionToken,
   type AdminEnv,
 } from "../../../shared/admin";
+import {
+  approveAffiliateCommissionForAdminActivation,
+  type AdminActivationCommissionResult,
+} from "../../../shared/affiliate";
 import { buildCorsHeaders } from "../../../shared/edgeAuthEmail";
 
 interface AdminActivateContext {
@@ -82,6 +86,18 @@ export async function onRequest(context: AdminActivateContext): Promise<Response
       name,
     });
 
+    let affiliateCommission: AdminActivationCommissionResult | null = null;
+    try {
+      affiliateCommission = await approveAffiliateCommissionForAdminActivation({
+        env,
+        buyerEmail: email,
+        buyerName: activated.user.name || name,
+        durationDays,
+      });
+    } catch (affErr) {
+      console.warn("[AdminActivate] Non-blocking affiliate commission skipped:", affErr);
+    }
+
     const expiryLabel = activated.user.expiresAt
       ? new Date(activated.user.expiresAt).toLocaleDateString("id-ID", {
           day: "numeric",
@@ -99,6 +115,19 @@ export async function onRequest(context: AdminActivateContext): Promise<Response
         previousExpiresAt: activated.previousExpiresAt,
         storageMode: activated.storageMode,
         warning: activated.error,
+        affiliateCommission: affiliateCommission
+          ? {
+              credited: affiliateCommission.credited,
+              duplicatePrevented: affiliateCommission.duplicatePrevented,
+              partnerCode: affiliateCommission.partnerCode,
+              partnerName: affiliateCommission.partnerName,
+              planId: affiliateCommission.planId,
+              planLabel: affiliateCommission.planLabel,
+              planPriceIdr: affiliateCommission.planPriceIdr,
+              commissionRate: affiliateCommission.commissionRate,
+              commissionIdr: affiliateCommission.commissionIdr,
+            }
+          : null,
         message: activated.extendedFromExisting
           ? `Masa aktif ${email} diperpanjang +${durationDays} hari dari tanggal kedaluwarsa sebelumnya (aktif hingga ${expiryLabel}).`
           : `Akun ${email} berhasil diaktifkan sebagai Premium Active selama ${durationDays} hari (hingga ${expiryLabel}).`,

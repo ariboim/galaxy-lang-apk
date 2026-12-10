@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "r
 import {
   ArrowRight,
   Award,
+  BadgePercent,
   Bell,
   BellOff,
   BookOpenCheck,
@@ -69,6 +70,8 @@ interface PersonalDashboardProps {
   onOpenUpgradePage: () => void;
   onOpenClub: () => void;
   onOpenVideoLessons: () => void;
+  isAffiliatePartner?: boolean;
+  onOpenAffiliate?: () => void;
   onSignOut: () => Promise<void>;
 }
 
@@ -124,6 +127,8 @@ export function PersonalDashboard({
   onOpenUpgradePage,
   onOpenClub,
   onOpenVideoLessons,
+  isAffiliatePartner = false,
+  onOpenAffiliate,
   onSignOut,
 }: PersonalDashboardProps) {
   const [editingName, setEditingName] = useState(false);
@@ -408,6 +413,23 @@ export function PersonalDashboard({
               <Edit3 className="w-3.5 h-3.5" />
               <span>Edit Nama</span>
             </button>
+
+            {onOpenAffiliate && (
+              <button
+                type="button"
+                onClick={onOpenAffiliate}
+                className={`min-h-[40px] px-3.5 py-2 rounded-2xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                  isAffiliatePartner
+                    ? "border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800"
+                    : "border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900"
+                }`}
+              >
+                <BadgePercent className="w-3.5 h-3.5" />
+                <span>
+                  {isAffiliatePartner ? "Dashboard Mitra" : "Aktivasi Jadi Mitra"}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"

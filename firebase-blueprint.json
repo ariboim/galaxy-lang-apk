@@ -256,6 +256,189 @@
         "lastScore",
         "updatedAt"
       ]
+    },
+    "AffiliateCodeEntry": {
+      "title": "AffiliateCodeEntry",
+      "description": "PII-free registry mapping a unique lowercase URL-safe partner code to the owning partner UID.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9]{2,40}$",
+          "description": "Normalized unique lowercase alphanumeric partner code."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the partner owning this code."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this referral code is currently active."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["code", "ownerUid", "active", "createdAt"]
+    },
+    "AffiliateProfile": {
+      "title": "AffiliateProfile",
+      "description": "Private partner activation profile owned strictly by the authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the partner."
+        },
+        "partnerCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9]{2,40}$",
+          "description": "Unique partner referral slug used in ?href:<kode_mitra>."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Partner display name derived from trial registration profile."
+        },
+        "commissionRate": {
+          "type": "number",
+          "description": "Fixed 20% affiliate commission percentage."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Partner activation status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server activation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "partnerCode",
+        "displayName",
+        "commissionRate",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AffiliateReferral": {
+      "title": "AffiliateReferral",
+      "description": "Premium closing attribution and 20% commission ledger entry scoped per referred buyer and partner.",
+      "type": "object",
+      "properties": {
+        "buyerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the referred buyer."
+        },
+        "buyerLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Sanitized/masked buyer display label without raw email PII."
+        },
+        "partnerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the referring partner."
+        },
+        "partnerCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9]{2,40}$",
+          "description": "Partner referral code captured from ?href:<kode_mitra>."
+        },
+        "planId": {
+          "type": "string",
+          "enum": ["30_days", "60_days", "90_days", "180_days", "365_days", "test_1_day"],
+          "description": "Purchased Superlingo Premium plan identifier."
+        },
+        "planLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Human-readable package label."
+        },
+        "planPriceIdr": {
+          "type": "number",
+          "description": "Official package closing price in IDR."
+        },
+        "commissionRate": {
+          "type": "number",
+          "description": "Fixed 20% commission rate."
+        },
+        "commissionIdr": {
+          "type": "number",
+          "description": "Calculated 20% partner commission in IDR."
+        },
+        "orderRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Order reference identifier."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "description": "Verification status of the premium closing."
+        },
+        "approvedAtMs": {
+          "type": "number",
+          "description": "Epoch milliseconds when closing was verified as paid (0 while pending)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "buyerUid",
+        "buyerLabel",
+        "partnerUid",
+        "partnerCode",
+        "planId",
+        "planLabel",
+        "planPriceIdr",
+        "commissionRate",
+        "commissionIdr",
+        "orderRef",
+        "status",
+        "approvedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -270,6 +453,25 @@
         "$ref": "#/entities/LanguageProgress"
       },
       "description": "Per-language learning progress subcollection owned by the parent user document."
+    },
+    "/affiliateCodes/{partnerCode}": {
+      "schema": {
+        "$ref": "#/entities/AffiliateCodeEntry"
+      },
+      "description": "PII-free single-document lookup registry mapping unique URL-safe partner codes to partner UIDs."
+    },
+    "/affiliates/{userId}": {
+      "schema": {
+        "$ref": "#/entities/AffiliateProfile"
+      },
+      "description": "Private partner activation status and unique referral code owned strictly by the authenticated partner."
+    },
+    "/affiliateReferrals/{referralId}": {
+      "schema": {
+        "$ref": "#/entities/AffiliateReferral"
+      },
+      "description": "Privacy-safe Premium closing ledger tracking 20% commission per referred buyer and partner."
     }
   }
 }
+

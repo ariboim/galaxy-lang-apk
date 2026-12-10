@@ -20,3 +20,7 @@
 11. Cross-user list query scraping: `user_xyz` querying `list` on `/users/user_abc/languageProgress`.
 12. Unbounded array DoS: submitting `completedNodeIds` with 51+ entries or non-string element `[123]`.
 13. Unsafe SVG/XSS or oversized payload in `photoDataUrl` on `/users/user_xyz`.
+14. Affiliate code collision / hijack: attempting to overwrite `/affiliateCodes/deni` or register `/affiliates/user_xyz` without atomic `/affiliateCodes` batch creation.
+15. Affiliate list scraping: attempting `list` on `/affiliateCodes` or `/affiliates`, or querying `/affiliateReferrals` without `partnerUid == request.auth.uid`.
+16. Self-referral & commission inflation: creating `/affiliateReferrals/user_xyz` with `partnerUid == user_xyz`, `commissionRate: 90`, or `status: "approved"` while `/users/user_xyz` has `paymentStatus != "paid"`.
+17. Terminal state tampering: modifying an already `approved` `/affiliateReferrals` record or injecting raw buyer PII fields.

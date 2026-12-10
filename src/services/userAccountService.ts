@@ -1483,6 +1483,18 @@ export async function fetchAdminUsers(
   }>(res);
 }
 
+export interface AdminActivateAffiliateCommission {
+  credited: boolean;
+  duplicatePrevented: boolean;
+  partnerCode?: string;
+  partnerName?: string;
+  planId?: string;
+  planLabel?: string;
+  planPriceIdr?: number;
+  commissionRate: number;
+  commissionIdr?: number;
+}
+
 export async function activateUserPremiumViaAdmin(
   token: string,
   params: {
@@ -1496,6 +1508,7 @@ export async function activateUserPremiumViaAdmin(
   previousExpiresAt: string | null;
   storageMode: "supabase" | "memory";
   warning?: string;
+  affiliateCommission?: AdminActivateAffiliateCommission | null;
   message: string;
 }> {
   const cleanEmail = params.email.trim().toLowerCase();
@@ -1518,6 +1531,7 @@ export async function activateUserPremiumViaAdmin(
     previousExpiresAt: string | null;
     storageMode: "supabase" | "memory";
     warning?: string;
+    affiliateCommission?: AdminActivateAffiliateCommission | null;
     message: string;
   }>(res);
   notifyAdminSyncChannel("admin-updated", cleanEmail);
@@ -1808,6 +1822,29 @@ export async function recordAdminNotifLocalPreview(
     ok: boolean;
     logs: import("../types").AdminNotifTestLogEntry[];
   }>(res);
+}
+
+export async function fetchAdminAffiliateRecap(
+  token: string,
+  signal?: AbortSignal
+): Promise<import("../../shared/affiliate").AdminAffiliateRecapPayload> {
+  const res = await fetchAdminWithTimeout(
+    buildApiUrl(`/api/admin/affiliate-recap?_t=${Date.now()}`),
+    {
+      method: "GET",
+      cache: "no-store",
+      signal,
+      headers: {
+        Accept: "application/json",
+        "Cache-Control": "no-cache",
+        Authorization: `Bearer ${token}`,
+      },
+    },
+    10000
+  );
+  return parseSafeAdminJson<import("../../shared/affiliate").AdminAffiliateRecapPayload>(
+    res
+  );
 }
 
 

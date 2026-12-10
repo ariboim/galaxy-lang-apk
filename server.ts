@@ -35,6 +35,14 @@ import {
   type AdminEnv,
 } from "./shared/admin.ts";
 import {
+  approveAffiliateCommissionForAdminActivation,
+  getAffiliateRecapForAdmin,
+  getOwnAffiliateClosingsForPartner,
+  recordBuyerAffiliateAttributionInStore,
+  registerAffiliatePartnerInStore,
+  type AdminActivationCommissionResult,
+} from "./shared/affiliate.ts";
+import {
   generateGroqTutorGreeting,
   generateGroqTutorIdeas,
   generateGroqTutorReply,
@@ -2376,6 +2384,18 @@ Include:
         name,
       });
 
+      let affiliateCommission: AdminActivationCommissionResult | null = null;
+      try {
+        affiliateCommission = await approveAffiliateCommissionForAdminActivation({
+          env,
+          buyerEmail: email,
+          buyerName: activated.user.name || name,
+          durationDays,
+        });
+      } catch (affErr) {
+        console.warn("[AdminActivate] Non-blocking affiliate commission skipped:", affErr);
+      }
+
       const expiryLabel = activated.user.expiresAt
         ? new Date(activated.user.expiresAt).toLocaleDateString("id-ID", {
             day: "numeric",
@@ -2391,6 +2411,19 @@ Include:
         previousExpiresAt: activated.previousExpiresAt,
         storageMode: activated.storageMode,
         warning: activated.error,
+        affiliateCommission: affiliateCommission
+          ? {
+              credited: affiliateCommission.credited,
+              duplicatePrevented: affiliateCommission.duplicatePrevented,
+              partnerCode: affiliateCommission.partnerCode,
+              partnerName: affiliateCommission.partnerName,
+              planId: affiliateCommission.planId,
+              planLabel: affiliateCommission.planLabel,
+              planPriceIdr: affiliateCommission.planPriceIdr,
+              commissionRate: affiliateCommission.commissionRate,
+              commissionIdr: affiliateCommission.commissionIdr,
+            }
+          : null,
         message: activated.extendedFromExisting
           ? `Masa aktif ${email} diperpanjang +${durationDays} hari dari tanggal kedaluwarsa sebelumnya (aktif hingga ${expiryLabel}).`
           : `Akun ${email} berhasil diaktifkan sebagai Premium Active selama ${durationDays} hari (hingga ${expiryLabel}).`,
@@ -2399,6 +2432,161 @@ Include:
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : "Gagal mengaktifkan paket premium.",
+      });
+    }
+  });
+
+  app.get("/api/admin/affiliate-recap", async (req, res) => {
+    const authHeader =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const token = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const env = getServerAdminEnv();
+    const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+    if (!adminSession) {
+      res.status(401).json({
+        ok: false,
+        error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang.",
+      });
+      return;
+    }
+
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const recap = await getAffiliateRecapForAdmin(env);
+      res.json({
+        ok: true,
+        ...recap,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal memuat rekap afiliasi mitra.",
+      });
+    }
+  });
+
+  app.post("/api/affiliate/register-partner", async (req, res) => {
+    try {
+      const authHeader =
+        typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+      if (!authHeader.toLowerCase().startsWith("bearer ")) {
+        res.status(401).json({ ok: false, error: "Unauthorized." });
+        return;
+      }
+      const idToken = authHeader.slice(7).trim();
+      const decoded = await firebaseAdminAuth.verifyIdToken(idToken);
+      if (!decoded.uid || !decoded.email) {
+        res.status(401).json({ ok: false, error: "Unauthorized." });
+        return;
+      }
+
+      const partnerCode =
+        typeof req.body?.partnerCode === "string" ? req.body.partnerCode : "";
+      const partnerName =
+        typeof req.body?.partnerName === "string" && req.body.partnerName.trim()
+          ? req.body.partnerName
+          : decoded.name;
+
+      const result = await registerAffiliatePartnerInStore({
+        env: getServerAdminEnv(),
+        partnerCode,
+        partnerUid: decoded.uid,
+        partnerEmail: decoded.email.trim().toLowerCase(),
+        partnerName,
+      });
+      res.json({
+        ok: true,
+        partner: result.partner,
+        storageMode: result.storageMode,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal mendaftarkan kode mitra.",
+      });
+    }
+  });
+
+  app.post("/api/affiliate/attribute", async (req, res) => {
+    try {
+      const authHeader =
+        typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+      if (!authHeader.toLowerCase().startsWith("bearer ")) {
+        res.status(401).json({ ok: false, error: "Unauthorized." });
+        return;
+      }
+      const idToken = authHeader.slice(7).trim();
+      const decoded = await firebaseAdminAuth.verifyIdToken(idToken);
+      if (!decoded.uid || !decoded.email) {
+        res.status(401).json({ ok: false, error: "Unauthorized." });
+        return;
+      }
+
+      const partnerCode =
+        typeof req.body?.partnerCode === "string" ? req.body.partnerCode : "";
+      const buyerName =
+        typeof req.body?.buyerName === "string" && req.body.buyerName.trim()
+          ? req.body.buyerName
+          : decoded.name;
+
+      const result = await recordBuyerAffiliateAttributionInStore({
+        env: getServerAdminEnv(),
+        buyerEmail: decoded.email.trim().toLowerCase(),
+        buyerUid: decoded.uid,
+        buyerName,
+        partnerCode,
+        pendingPlanId:
+          typeof req.body?.pendingPlanId === "string" ? req.body.pendingPlanId : undefined,
+        pendingOrderRef:
+          typeof req.body?.pendingOrderRef === "string" ? req.body.pendingOrderRef : undefined,
+      });
+      res.json({
+        ok: true,
+        recorded: result.recorded,
+        reason: result.reason,
+        storageMode: result.storageMode,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal mencatat atribusi afiliasi.",
+      });
+    }
+  });
+
+  app.get("/api/affiliate/my-recap", async (req, res) => {
+    try {
+      const authHeader =
+        typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+      if (!authHeader.toLowerCase().startsWith("bearer ")) {
+        res.status(401).json({ ok: false, error: "Unauthorized." });
+        return;
+      }
+      const idToken = authHeader.slice(7).trim();
+      const decoded = await firebaseAdminAuth.verifyIdToken(idToken);
+      if (!decoded.uid || !decoded.email) {
+        res.status(401).json({ ok: false, error: "Unauthorized." });
+        return;
+      }
+
+      res.setHeader("Cache-Control", "no-store");
+      const result = await getOwnAffiliateClosingsForPartner({
+        env: getServerAdminEnv(),
+        uid: decoded.uid,
+        email: decoded.email.trim().toLowerCase(),
+      });
+      res.json({
+        ok: true,
+        partnerCode: result.partnerCode,
+        closings: result.closings,
+        storageMode: result.storageMode,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal memuat rekap komisi mitra.",
       });
     }
   });

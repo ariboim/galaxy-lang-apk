@@ -16,6 +16,7 @@ import {
   MAYAR_SUBSCRIPTION_PLANS,
   MAYAR_TEST_PLAN,
 } from "../../shared/mayar";
+import { recordAffiliateClosing } from "../services/affiliateService";
 import { markMayarCheckoutPending } from "../services/userAccountService";
 import type { GalaxyPass, LanguageItem, SubscriptionPlanId } from "../types";
 
@@ -179,6 +180,15 @@ export function CheckoutModal({
     setPendingCheckout(record);
     void markMayarCheckoutPending({ uid: userUid, orderRef }).catch((err) => {
       console.error("Mayar pending status sync warning:", err);
+    });
+    void recordAffiliateClosing({
+      buyerUid: userUid,
+      buyerName: userName,
+      buyerEmail: userEmail,
+      planId: selectedPlan.id,
+      durationDays: selectedPlan.durationDays,
+      orderRef,
+      markApproved: false,
     });
   };
 
@@ -456,7 +466,20 @@ export function CheckoutModal({
                   <div className="text-center">
                     <button
                       type="button"
-                      onClick={onOpenPaymentConfirmation}
+                      onClick={() => {
+                        if (isAuthenticated && userUid) {
+                          void recordAffiliateClosing({
+                            buyerUid: userUid,
+                            buyerName: userName,
+                            buyerEmail: userEmail,
+                            planId: selectedPlan.id,
+                            durationDays: selectedPlan.durationDays,
+                            orderRef: `WA-${selectedPlan.shortLabel.replace(/\s+/g, "").toUpperCase()}`,
+                            markApproved: false,
+                          });
+                        }
+                        onOpenPaymentConfirmation();
+                      }}
                       className="text-xs font-bold text-emerald-700 hover:text-emerald-900 inline-flex items-center gap-1 cursor-pointer"
                     >
                       <MessageCircle className="w-3.5 h-3.5" />
