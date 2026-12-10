@@ -6,6 +6,7 @@ import {
   recordBuyerAffiliateAttributionInStore,
   registerAffiliatePartnerInStore,
   requestAffiliateWithdrawalInStore,
+  resolveAffiliatePartnerPublicInfo,
   saveAffiliatePayoutSettingInStore,
   updateAffiliateWithdrawalStatusByAdmin,
   type AffiliatePayoutType,
@@ -181,6 +182,47 @@ export async function handleAffiliateAttribute(
       {
         ok: false,
         error: err instanceof Error ? err.message : "Gagal mencatat atribusi afiliasi.",
+      },
+      request
+    );
+  }
+}
+
+export async function handleAffiliatePartnerInfo(
+  context: EdgeAffiliateContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["GET"]);
+  if (rejected) return rejected;
+
+  try {
+    const url = new URL(request.url);
+    const codeParam = url.searchParams.get("code") || "";
+    const caller = await resolveFirebaseCaller(request, env);
+    const info = await resolveAffiliatePartnerPublicInfo({
+      env,
+      partnerCode: codeParam,
+      buyerEmail: caller?.email || null,
+    });
+
+    return jsonResponse(
+      200,
+      {
+        ok: true,
+        found: Boolean(info?.found),
+        partnerCode: info?.partnerCode || "",
+        partnerName: info?.partnerName || "",
+      },
+      request
+    );
+  } catch {
+    return jsonResponse(
+      200,
+      {
+        ok: true,
+        found: false,
+        partnerCode: "",
+        partnerName: "",
       },
       request
     );

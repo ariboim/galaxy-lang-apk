@@ -42,6 +42,7 @@ import { onRequest as onAffiliateAttributeRequest } from "./functions/api/affili
 import { onRequest as onAffiliateMyRecapRequest } from "./functions/api/affiliate/my-recap";
 import { onRequest as onAffiliatePayoutSettingsRequest } from "./functions/api/affiliate/payout-settings";
 import { onRequest as onAffiliateWithdrawalsRequest } from "./functions/api/affiliate/withdrawals";
+import { onRequest as onAffiliatePartnerInfoRequest } from "./functions/api/affiliate/partner-info";
 import { onRequest as onFirebaseAuthProxyRequest } from "./functions/__/auth/[[path]]";
 import { onRequest as onFirebaseInitProxyRequest } from "./functions/__/firebase/[[path]]";
 
@@ -355,6 +356,10 @@ export default {
 
       if (pathname === "/api/affiliate/withdrawals") {
         return await onAffiliateWithdrawalsRequest({ request, env });
+      }
+
+      if (pathname === "/api/affiliate/partner-info") {
+        return await onAffiliatePartnerInfoRequest({ request, env });
       }
 
       if (pathname.startsWith("/__/auth/")) {

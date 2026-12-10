@@ -32,10 +32,15 @@ import type {
 import {
   AFFILIATE_COMMISSION_RATE,
   buildPartnerCodeBase,
+  captureReferralFromUrl,
   formatBuyerMaskedLabel,
+  formatPartnerFallbackName,
   isValidPartnerCodeSlug,
   readCapturedReferral,
+  readCapturedReferralInfo,
   sanitizePartnerCodeCandidate,
+  saveCapturedReferral,
+  saveCapturedReferralName,
 } from "../utils/affiliateReferral";
 
 const ALLOWED_PLAN_PRICES = new Set<number>([
@@ -218,6 +223,95 @@ export async function syncReferralAttributionToBackend(params: {
     });
   } catch {
     // non-blocking background attribution sync
+  }
+}
+
+export async function resolveAffiliatePartnerDisplayName(
+  explicitCode?: string | null
+): Promise<{
+  partnerCode: string;
+  partnerName: string;
+  isRegisteredName: boolean;
+} | null> {
+  try {
+    const capturedFromUrlOrStorage = captureReferralFromUrl() || readCapturedReferral() || "";
+    const cleanCode = sanitizePartnerCodeCandidate(explicitCode || capturedFromUrlOrStorage);
+    const cachedInfo = readCapturedReferralInfo();
+    const cachedName =
+      cachedInfo && cachedInfo.code === cleanCode ? (cachedInfo.partnerName || "").trim() : "";
+
+    let idToken = "";
+    try {
+      const user = auth.currentUser;
+      if (user) {
+        idToken = (await user.getIdToken()) || "";
+      }
+    } catch {
+      idToken = "";
+    }
+
+    if (!cleanCode && !idToken) {
+      return null;
+    }
+
+    try {
+      const queryUrl = cleanCode
+        ? `/api/affiliate/partner-info?code=${encodeURIComponent(cleanCode)}`
+        : "/api/affiliate/partner-info";
+      const res = await fetch(buildApiUrl(queryUrl), {
+        method: "GET",
+        cache: "no-store",
+        headers: {
+          Accept: "application/json",
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
+      });
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          found?: boolean;
+          partnerCode?: string;
+          partnerName?: string;
+        } | null;
+
+        const resolvedCode = sanitizePartnerCodeCandidate(json?.partnerCode || cleanCode);
+        const serverName = typeof json?.partnerName === "string" ? json.partnerName.trim() : "";
+        if (json?.ok && isValidPartnerCodeSlug(resolvedCode)) {
+          if (json.found && serverName) {
+            saveCapturedReferral(resolvedCode, serverName);
+            saveCapturedReferralName(resolvedCode, serverName);
+            return {
+              partnerCode: resolvedCode,
+              partnerName: serverName,
+              isRegisteredName: true,
+            };
+          }
+
+          const fallbackName =
+            (cachedInfo && cachedInfo.code === resolvedCode ? cachedInfo.partnerName : "") ||
+            formatPartnerFallbackName(resolvedCode);
+          return {
+            partnerCode: resolvedCode,
+            partnerName: fallbackName,
+            isRegisteredName: false,
+          };
+        }
+      }
+    } catch {
+      // ignore network lookup failures and fall back safely to local data
+    }
+
+    if (isValidPartnerCodeSlug(cleanCode)) {
+      return {
+        partnerCode: cleanCode,
+        partnerName: cachedName || formatPartnerFallbackName(cleanCode),
+        isRegisteredName: Boolean(cachedName),
+      };
+    }
+
+    return null;
+  } catch {
+    return null;
   }
 }
 

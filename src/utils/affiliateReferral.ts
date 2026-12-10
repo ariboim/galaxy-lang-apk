@@ -5,6 +5,7 @@ const AFFILIATE_REFERRAL_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 interface StoredReferralPayload {
   code: string;
+  partnerName?: string;
   capturedAt: number;
 }
 
@@ -101,7 +102,7 @@ export function extractReferralCodeFromUrlString(
   return null;
 }
 
-export function readCapturedReferral(): string | null {
+function readCapturedReferralPayload(): StoredReferralPayload | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage.getItem(AFFILIATE_STORAGE_KEY);
@@ -117,27 +118,71 @@ export function readCapturedReferral(): string | null {
       window.localStorage.removeItem(AFFILIATE_STORAGE_KEY);
       return null;
     }
-    return clean;
+    const cleanPartnerName =
+      typeof parsed.partnerName === "string" ? parsed.partnerName.trim().slice(0, 100) : "";
+    return {
+      code: clean,
+      ...(cleanPartnerName ? { partnerName: cleanPartnerName } : {}),
+      capturedAt:
+        typeof parsed.capturedAt === "number" ? parsed.capturedAt : Date.now(),
+    };
   } catch {
     return null;
   }
 }
 
-export function saveCapturedReferral(code: string): string | null {
+export function readCapturedReferral(): string | null {
+  return readCapturedReferralPayload()?.code || null;
+}
+
+export function readCapturedReferralInfo(): {
+  code: string;
+  partnerName?: string;
+} | null {
+  const payload = readCapturedReferralPayload();
+  if (!payload) return null;
+  return {
+    code: payload.code,
+    ...(payload.partnerName ? { partnerName: payload.partnerName } : {}),
+  };
+}
+
+export function saveCapturedReferral(
+  code: string,
+  partnerName?: string | null
+): string | null {
   if (typeof window === "undefined") return null;
   try {
     const clean = sanitizePartnerCodeCandidate(code);
     if (!isValidPartnerCodeSlug(clean) || isSystemOrderReference(clean)) {
       return null;
     }
+    const existing = readCapturedReferralPayload();
+    const incomingName =
+      typeof partnerName === "string" ? partnerName.trim().slice(0, 100) : "";
+    const preservedName =
+      incomingName ||
+      (existing && existing.code === clean ? existing.partnerName || "" : "");
+
     const payload: StoredReferralPayload = {
       code: clean,
+      ...(preservedName ? { partnerName: preservedName } : {}),
       capturedAt: Date.now(),
     };
     window.localStorage.setItem(AFFILIATE_STORAGE_KEY, JSON.stringify(payload));
     return clean;
   } catch {
     return null;
+  }
+}
+
+export function saveCapturedReferralName(code: string, partnerName: string): void {
+  try {
+    const cleanName = partnerName.trim().slice(0, 100);
+    if (!cleanName) return;
+    saveCapturedReferral(code, cleanName);
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -204,5 +249,52 @@ export function formatIdrCurrency(amount: number): string {
     return `Rp ${new Intl.NumberFormat("id-ID").format(safe)}`;
   } catch {
     return `Rp ${Math.max(0, Math.round(amount || 0))}`;
+  }
+}
+
+export function formatPartnerFallbackName(rawCodeOrName?: string | null): string {
+  try {
+    const trimmed = (rawCodeOrName || "").trim();
+    if (!trimmed) return "";
+
+    if (/[\sA-Z]/.test(trimmed) && !/^[^a-zA-Z0-9]+$/.test(trimmed)) {
+      return trimmed.replace(/\s+/g, " ").slice(0, 100);
+    }
+
+    const spaced = trimmed
+      .replace(/[-_+.]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!spaced) return "";
+
+    return spaced
+      .split(" ")
+      .map((word) => {
+        if (!word) return "";
+        return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+      })
+      .join(" ")
+      .slice(0, 100);
+  } catch {
+    return (rawCodeOrName || "").trim().slice(0, 100);
+  }
+}
+
+export function buildPaymentConfirmationMessage(params: {
+  email?: string | null;
+  partnerName?: string | null;
+}): string {
+  try {
+    const cleanEmail = (params.email || "").trim().toLowerCase();
+    const displayEmail = cleanEmail || "[EMAIL_USER]";
+    const cleanPartner = (params.partnerName || "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .slice(0, 100);
+    const partnerSegment = cleanPartner ? ` (Sales/Mitra: ${cleanPartner})` : "";
+    return `Halo Admin, saya sudah melakukan pembayaran di Mayar menggunakan email: ${displayEmail}${partnerSegment}. Mohon bantu aktivasi paket premium saya.`;
+  } catch {
+    const fallbackEmail = (params.email || "").trim().toLowerCase() || "[EMAIL_USER]";
+    return `Halo Admin, saya sudah melakukan pembayaran di Mayar menggunakan email: ${fallbackEmail}. Mohon bantu aktivasi paket premium saya.`;
   }
 }

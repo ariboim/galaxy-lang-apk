@@ -41,6 +41,7 @@ import {
   recordBuyerAffiliateAttributionInStore,
   registerAffiliatePartnerInStore,
   requestAffiliateWithdrawalInStore,
+  resolveAffiliatePartnerPublicInfo,
   saveAffiliatePayoutSettingInStore,
   updateAffiliateWithdrawalStatusByAdmin,
   type AdminActivationCommissionResult,
@@ -2688,6 +2689,32 @@ Include:
       res.status(400).json({
         ok: false,
         error: err instanceof Error ? err.message : "Gagal mengajukan penarikan komisi.",
+      });
+    }
+  });
+
+  app.get("/api/affiliate/partner-info", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const codeParam = typeof req.query.code === "string" ? req.query.code : "";
+      const identity = await resolveExpressTutorIdentity(req);
+      const info = await resolveAffiliatePartnerPublicInfo({
+        env: getServerAdminEnv(),
+        partnerCode: codeParam,
+        buyerEmail: identity.email || null,
+      });
+      res.json({
+        ok: true,
+        found: Boolean(info?.found),
+        partnerCode: info?.partnerCode || "",
+        partnerName: info?.partnerName || "",
+      });
+    } catch {
+      res.json({
+        ok: true,
+        found: false,
+        partnerCode: "",
+        partnerName: "",
       });
     }
   });

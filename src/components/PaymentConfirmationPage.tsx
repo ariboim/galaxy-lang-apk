@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Check,
@@ -13,8 +13,15 @@ import {
   UserCheck,
 } from "lucide-react";
 import { getMayarPlan } from "../../shared/mayar";
+import { resolveAffiliatePartnerDisplayName } from "../services/affiliateService";
 import { verifyMayarPaymentWithServer } from "../services/userAccountService";
 import type { GalaxyPass, LanguageItem } from "../types";
+import {
+  buildPaymentConfirmationMessage,
+  captureReferralFromUrl,
+  formatPartnerFallbackName,
+  readCapturedReferralInfo,
+} from "../utils/affiliateReferral";
 import { AppFooter } from "./AppFooter";
 import { clearPendingMayarCheckout, readPendingMayarCheckout } from "./CheckoutModal";
 
@@ -117,11 +124,30 @@ export function PaymentConfirmationPage({
     );
   }, [authUserEmail, galaxyPass?.customerEmail, pendingCheckout?.email, queryParams.email]);
 
+  const initialReferral = useMemo(() => {
+    try {
+      const codeFromUrlOrStorage = captureReferralFromUrl() || "";
+      const cachedInfo = readCapturedReferralInfo();
+      const resolvedCode = codeFromUrlOrStorage || cachedInfo?.code || "";
+      const initialName =
+        (cachedInfo && cachedInfo.code === resolvedCode && cachedInfo.partnerName) ||
+        (resolvedCode ? formatPartnerFallbackName(resolvedCode) : "");
+      return {
+        code: resolvedCode,
+        partnerName: initialName,
+      };
+    } catch {
+      return { code: "", partnerName: "" };
+    }
+  }, []);
+
   const [emailValue, setEmailValue] = useState(detectedEmail);
-  const [salesPromoName, setSalesPromoName] = useState("");
+  const [salesPromoName, setSalesPromoName] = useState(initialReferral.partnerName);
+  const [detectedReferralCode, setDetectedReferralCode] = useState(initialReferral.code);
   const [editingEmail, setEditingEmail] = useState(!detectedEmail);
   const [copiedMessage, setCopiedMessage] = useState(false);
   const [autoActivatedNow, setAutoActivatedNow] = useState(false);
+  const hasEditedSalesRef = useRef(false);
 
   useEffect(() => {
     if (detectedEmail && !emailValue) {
@@ -129,6 +155,30 @@ export function PaymentConfirmationPage({
       setEditingEmail(false);
     }
   }, [detectedEmail, emailValue]);
+
+  useEffect(() => {
+    let cancelled = false;
+    try {
+      void resolveAffiliatePartnerDisplayName(initialReferral.code || undefined)
+        .then((resolved) => {
+          if (cancelled || !resolved) return;
+          if (!hasEditedSalesRef.current) {
+            setDetectedReferralCode(resolved.partnerCode);
+            if (resolved.partnerName) {
+              setSalesPromoName(resolved.partnerName);
+            }
+          }
+        })
+        .catch(() => {
+          // Keep synchronous local referral fallback safely without error
+        });
+    } catch {
+      // Ignore referral lookup failure
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [authUserEmail, initialReferral.code]);
 
   // Silent check so if Mayar webhook / Admin already activated the account, sync locally too
   useEffect(() => {
@@ -193,11 +243,10 @@ export function PaymentConfirmationPage({
 
   const cleanEmailForMessage = emailValue.trim().toLowerCase();
   const cleanSalesPromo = salesPromoName.trim();
-  const displayEmail = cleanEmailForMessage || "[EMAIL_USER]";
-  const salesPromoSegment = cleanSalesPromo
-    ? ` (Sales/Admin Promo: ${cleanSalesPromo})`
-    : "";
-  const whatsappMessage = `Halo Admin, saya sudah melakukan pembayaran di Mayar menggunakan email: ${displayEmail}${salesPromoSegment}. Mohon bantu aktivasi paket premium saya.`;
+  const whatsappMessage = buildPaymentConfirmationMessage({
+    email: cleanEmailForMessage,
+    partnerName: cleanSalesPromo,
+  });
   const whatsappUrl = `https://wa.me/${ADMIN_WHATSAPP_NUMBER}?text=${encodeURIComponent(whatsappMessage)}`;
   const wibInfo = useMemo(() => getCurrentWibTimeInfo(), []);
   const canOpenWhatsApp = Boolean(cleanEmailForMessage);
@@ -329,24 +378,36 @@ export function PaymentConfirmationPage({
             )}
 
             <div className="pt-3 border-t border-slate-200/80 space-y-2">
-              <label
-                htmlFor="superlingo-sales-promo-name"
-                className="flex items-center gap-2 text-xs font-bold text-slate-600"
-              >
-                <UserCheck className="w-4 h-4 text-sky-600 shrink-0" />
-                <span>Nama Sales / Admin Promo (Opsional)</span>
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="superlingo-sales-promo-name"
+                  className="flex items-center gap-2 text-xs font-bold text-slate-600"
+                >
+                  <UserCheck className="w-4 h-4 text-sky-600 shrink-0" />
+                  <span>Nama Sales / Mitra (Opsional)</span>
+                </label>
+                {detectedReferralCode && cleanSalesPromo && (
+                  <span className="text-[11px] font-semibold text-emerald-700 shrink-0">
+                    Terdeteksi dari link mitra
+                  </span>
+                )}
+              </div>
               <input
                 id="superlingo-sales-promo-name"
                 type="text"
                 value={salesPromoName}
-                onChange={(e) => setSalesPromoName(e.target.value)}
+                onChange={(e) => {
+                  hasEditedSalesRef.current = true;
+                  setSalesPromoName(e.target.value);
+                }}
                 maxLength={100}
-                placeholder="Masukkan nama sales / admin promo (jika ada)"
+                placeholder="Masukkan nama sales / mitra (jika ada)"
                 className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
               />
               <p className="text-xs text-slate-500">
-                Jika diisi, nama sales/admin promo otomatis tercatat dalam template pesan konfirmasi admin.
+                {detectedReferralCode
+                  ? "Nama Sales/Mitra terisi otomatis dari link afiliasi dan langsung masuk ke format pesan konfirmasi."
+                  : "Jika diisi atau berasal dari link mitra, nama Sales/Mitra otomatis tercatat dalam template pesan konfirmasi admin."}
               </p>
             </div>
           </div>

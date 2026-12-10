@@ -1406,3 +1406,84 @@ export async function getOwnAffiliateClosingsForPartner(params: {
     storageMode,
   };
 }
+
+export async function resolveAffiliatePartnerPublicInfo(params: {
+  env: SupabaseActivationEnv;
+  partnerCode?: string | null;
+  buyerEmail?: string | null;
+}): Promise<{
+  found: boolean;
+  partnerCode: string;
+  partnerName: string;
+} | null> {
+  try {
+    const requestedCode = sanitizePartnerCode(params.partnerCode);
+    const buyerEmail = normalizeEmail(params.buyerEmail);
+    if (!isValidPartnerCode(requestedCode) && !isValidEmail(buyerEmail)) {
+      return null;
+    }
+
+    const { ledger } = await readAffiliateLedger(params.env);
+
+    let resolvedCode = isValidPartnerCode(requestedCode) ? requestedCode : "";
+    if (!resolvedCode && isValidEmail(buyerEmail)) {
+      const attr = ledger.attributions[buyerEmail];
+      const closing = ledger.closings[buyerEmail];
+      const attributedCode = sanitizePartnerCode(attr?.partnerCode || closing?.partnerCode);
+      if (isValidPartnerCode(attributedCode)) {
+        resolvedCode = attributedCode;
+      }
+    }
+
+    if (!isValidPartnerCode(resolvedCode)) {
+      return null;
+    }
+
+    const partner = ledger.partners[resolvedCode];
+    if (partner?.partnerName && partner.partnerName.trim()) {
+      return {
+        found: true,
+        partnerCode: resolvedCode,
+        partnerName: partner.partnerName.trim().slice(0, 100),
+      };
+    }
+
+    const closingWithPartner = Object.values(ledger.closings).find(
+      (item) =>
+        item.partnerCode === resolvedCode &&
+        typeof item.partnerName === "string" &&
+        item.partnerName.trim().length > 0 &&
+        item.partnerName.trim().toLowerCase() !== resolvedCode
+    );
+    if (closingWithPartner?.partnerName) {
+      return {
+        found: true,
+        partnerCode: resolvedCode,
+        partnerName: closingWithPartner.partnerName.trim().slice(0, 100),
+      };
+    }
+
+    const withdrawalWithPartner = Object.values(ledger.withdrawals).find(
+      (item) =>
+        item.partnerCode === resolvedCode &&
+        typeof item.partnerName === "string" &&
+        item.partnerName.trim().length > 0 &&
+        item.partnerName.trim().toLowerCase() !== resolvedCode
+    );
+    if (withdrawalWithPartner?.partnerName) {
+      return {
+        found: true,
+        partnerCode: resolvedCode,
+        partnerName: withdrawalWithPartner.partnerName.trim().slice(0, 100),
+      };
+    }
+
+    return {
+      found: false,
+      partnerCode: resolvedCode,
+      partnerName: "",
+    };
+  } catch {
+    return null;
+  }
+}
