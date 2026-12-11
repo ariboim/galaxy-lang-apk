@@ -255,6 +255,10 @@ export async function handleAffiliateMyRecap(
       {
         ok: true,
         partnerCode: result.partnerCode,
+        partnerSequence: result.partnerSequence,
+        partnerMemberNumber: result.partnerMemberNumber,
+        partnerName: result.partnerName,
+        partnerRegisteredAtMs: result.partnerRegisteredAtMs,
         closings: result.closings,
         payoutSetting: result.payoutSetting,
         withdrawals: result.withdrawals,

@@ -169,13 +169,17 @@ export async function fetchOwnAffiliateProfile(
 export async function syncPartnerToBackend(params: {
   partnerCode: string;
   displayName?: string | null;
-}): Promise<void> {
+}): Promise<{
+  partnerSequence?: number | null;
+  partnerMemberNumber?: string | null;
+  createdAtMs?: number | null;
+} | null> {
   try {
     const user = auth.currentUser;
-    if (!user || !params.partnerCode) return;
+    if (!user || !params.partnerCode) return null;
     const idToken = await user.getIdToken();
-    if (!idToken) return;
-    await fetch(buildApiUrl("/api/affiliate/register-partner"), {
+    if (!idToken) return null;
+    const res = await fetch(buildApiUrl("/api/affiliate/register-partner"), {
       method: "POST",
       keepalive: true,
       headers: {
@@ -188,8 +192,23 @@ export async function syncPartnerToBackend(params: {
         partnerName: params.displayName || user.displayName || undefined,
       }),
     });
+    if (!res.ok) return null;
+    const json = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      partner?: {
+        partnerSequence?: number;
+        partnerMemberNumber?: string;
+        createdAtMs?: number;
+      };
+    } | null;
+    if (!json?.ok || !json.partner) return null;
+    return {
+      partnerSequence: json.partner.partnerSequence ?? null,
+      partnerMemberNumber: json.partner.partnerMemberNumber ?? null,
+      createdAtMs: json.partner.createdAtMs ?? null,
+    };
   } catch {
-    // non-blocking background sync
+    return null;
   }
 }
 
@@ -318,17 +337,28 @@ export async function resolveAffiliatePartnerDisplayName(
 }
 
 interface BackendPartnerRecapResponse {
+  partnerSequence: number | null;
+  partnerMemberNumber: string | null;
+  partnerRegisteredAtMs: number | null;
   closings: OwnPartnerClosingPublicItem[];
   payoutSetting: AffiliatePayoutSettingRecord | null;
   withdrawals: AffiliateWithdrawalRecord[];
 }
 
 export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRecapResponse> {
+  const empty: BackendPartnerRecapResponse = {
+    partnerSequence: null,
+    partnerMemberNumber: null,
+    partnerRegisteredAtMs: null,
+    closings: [],
+    payoutSetting: null,
+    withdrawals: [],
+  };
   try {
     const user = auth.currentUser;
-    if (!user) return { closings: [], payoutSetting: null, withdrawals: [] };
+    if (!user) return empty;
     const idToken = await user.getIdToken();
-    if (!idToken) return { closings: [], payoutSetting: null, withdrawals: [] };
+    if (!idToken) return empty;
     const res = await fetch(buildApiUrl(`/api/affiliate/my-recap?_t=${Date.now()}`), {
       method: "GET",
       cache: "no-store",
@@ -339,23 +369,34 @@ export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRec
         Authorization: `Bearer ${idToken}`,
       },
     });
-    if (!res.ok) return { closings: [], payoutSetting: null, withdrawals: [] };
+    if (!res.ok) return empty;
     const data = (await res.json().catch(() => null)) as
       | {
           ok?: boolean;
+          partnerSequence?: number | null;
+          partnerMemberNumber?: string | null;
+          partnerRegisteredAtMs?: number | null;
           closings?: OwnPartnerClosingPublicItem[];
           payoutSetting?: AffiliatePayoutSettingRecord | null;
           withdrawals?: AffiliateWithdrawalRecord[];
         }
       | null;
-    if (!data?.ok) return { closings: [], payoutSetting: null, withdrawals: [] };
+    if (!data?.ok) return empty;
     return {
+      partnerSequence:
+        typeof data.partnerSequence === "number" ? data.partnerSequence : null,
+      partnerMemberNumber:
+        typeof data.partnerMemberNumber === "string" && data.partnerMemberNumber.trim()
+          ? data.partnerMemberNumber.trim()
+          : null,
+      partnerRegisteredAtMs:
+        typeof data.partnerRegisteredAtMs === "number" ? data.partnerRegisteredAtMs : null,
       closings: Array.isArray(data.closings) ? data.closings : [],
       payoutSetting: data.payoutSetting ?? null,
       withdrawals: Array.isArray(data.withdrawals) ? data.withdrawals : [],
     };
   } catch {
-    return { closings: [], payoutSetting: null, withdrawals: [] };
+    return empty;
   }
 }
 
@@ -584,8 +625,13 @@ export async function fetchOwnAffiliateDashboard(
   const referralsPath = "affiliateReferrals";
   const withdrawalsPath = "affiliateWithdrawals";
 
+  let syncedPartnerMeta: {
+    partnerSequence?: number | null;
+    partnerMemberNumber?: string | null;
+    createdAtMs?: number | null;
+  } | null = null;
   if (profile) {
-    void syncPartnerToBackend({
+    syncedPartnerMeta = await syncPartnerToBackend({
       partnerCode: profile.partnerCode,
       displayName: profile.displayName,
     });
@@ -740,8 +786,27 @@ export async function fetchOwnAffiliateDashboard(
     (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
   );
 
+  const resolvedSequence =
+    backend.partnerSequence ?? syncedPartnerMeta?.partnerSequence ?? null;
+  const resolvedMemberNumber =
+    backend.partnerMemberNumber ?? syncedPartnerMeta?.partnerMemberNumber ?? null;
+  const resolvedRegisteredAtMs =
+    backend.partnerRegisteredAtMs ?? syncedPartnerMeta?.createdAtMs ?? null;
+
+  const enrichedProfile: AffiliateProfileDoc | null = profile
+    ? {
+        ...profile,
+        partnerSequence: resolvedSequence,
+        partnerMemberNumber: resolvedMemberNumber,
+        partnerRegisteredAtMs: resolvedRegisteredAtMs,
+      }
+    : null;
+
   return {
-    profile,
+    profile: enrichedProfile,
+    partnerSequence: resolvedSequence,
+    partnerMemberNumber: resolvedMemberNumber,
+    partnerRegisteredAtMs: resolvedRegisteredAtMs,
     referrals,
     payoutSetting: resolvedPayoutSetting,
     withdrawals,
@@ -827,10 +892,18 @@ export async function activatePartnerAccount(params: {
   }
 
   try {
-    await syncPartnerToBackend({
+    const synced = await syncPartnerToBackend({
       partnerCode: profilePayload.partnerCode,
       displayName: profilePayload.displayName,
     });
+    if (synced) {
+      return {
+        ...profilePayload,
+        partnerSequence: synced.partnerSequence ?? null,
+        partnerMemberNumber: synced.partnerMemberNumber ?? null,
+        partnerRegisteredAtMs: synced.createdAtMs ?? null,
+      };
+    }
   } catch {
     // non-blocking sync fallback
   }

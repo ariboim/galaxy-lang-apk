@@ -18,6 +18,9 @@ export interface AffiliateProfileDoc {
   uid: string;
   partnerCode: string;
   displayName: string;
+  partnerSequence?: number | null;
+  partnerMemberNumber?: string | null;
+  partnerRegisteredAtMs?: number | null;
   commissionRate: 20;
   active: boolean;
   createdAt?: unknown;
@@ -83,6 +86,9 @@ export interface AffiliateCommissionSummary {
 
 export interface AffiliateDashboardData {
   profile: AffiliateProfileDoc | null;
+  partnerSequence?: number | null;
+  partnerMemberNumber?: string | null;
+  partnerRegisteredAtMs?: number | null;
   referrals: AffiliateReferralDoc[];
   payoutSetting: AffiliatePayoutSettingDoc | null;
   withdrawals: AffiliateWithdrawalDoc[];

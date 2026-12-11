@@ -2354,6 +2354,7 @@ export default function App() {
                       uid={authUser.uid}
                       fullName={userProfile?.fullName || authUser.displayName}
                       email={userProfile?.email || authUser.email}
+                      photoDataUrl={userProfile?.photoDataUrl}
                       onBack={() => setAffiliateViewOpen(false)}
                     />
                   ) : (

@@ -6,6 +6,7 @@ import {
   Check,
   Clock,
   Copy,
+  CreditCard,
   Link2,
   Loader2,
   Megaphone,
@@ -29,6 +30,7 @@ import {
   buildAffiliateShareUrl,
   formatIdrCurrency,
 } from "../utils/affiliateReferral";
+import { AffiliateIdCardMaker } from "./AffiliateIdCardMaker";
 import { AffiliateMarketingToolSection } from "./AffiliateMarketingToolSection";
 import { AffiliatePayoutSection } from "./AffiliatePayoutSection";
 
@@ -36,6 +38,7 @@ interface AffiliateDashboardViewProps {
   uid: string;
   fullName?: string | null;
   email?: string | null;
+  photoDataUrl?: string | null;
   onBack: () => void;
 }
 
@@ -75,12 +78,13 @@ function formatReferralDate(item: {
   return "Baru tercatat";
 }
 
-export type AffiliateDashboardTab = "overview" | "payout" | "marketing";
+export type AffiliateDashboardTab = "overview" | "payout" | "marketing" | "idcard";
 
 export function AffiliateDashboardView({
   uid,
   fullName,
   email,
+  photoDataUrl,
   onBack,
 }: AffiliateDashboardViewProps) {
   const [data, setData] = useState<AffiliateDashboardData | null>(null);
@@ -344,6 +348,19 @@ export function AffiliateDashboardView({
           <Megaphone className="w-4 h-4 shrink-0" />
           <span>Marketing Tool</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("idcard")}
+          className={`flex-1 min-w-[150px] min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+            activeTab === "idcard"
+              ? "bg-slate-900 text-white"
+              : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+          }`}
+        >
+          <CreditCard className="w-4 h-4 shrink-0" />
+          <span>ID Card Maker</span>
+        </button>
       </nav>
 
       {activeTab === "payout" ? (
@@ -359,6 +376,21 @@ export function AffiliateDashboardView({
         />
       ) : activeTab === "marketing" ? (
         <AffiliateMarketingToolSection partnerCode={partnerCode} shareUrl={shareUrl} />
+      ) : activeTab === "idcard" ? (
+        <AffiliateIdCardMaker
+          uid={uid}
+          partnerCode={partnerCode}
+          partnerName={data?.profile?.displayName || fullName}
+          email={email}
+          partnerSequence={data?.partnerSequence ?? data?.profile?.partnerSequence}
+          partnerMemberNumber={
+            data?.partnerMemberNumber ?? data?.profile?.partnerMemberNumber
+          }
+          partnerRegisteredAtMs={
+            data?.partnerRegisteredAtMs ?? data?.profile?.partnerRegisteredAtMs
+          }
+          profilePhotoDataUrl={photoDataUrl}
+        />
       ) : (
         <>
           {/* Commission Monitor (20% per Closing) */}

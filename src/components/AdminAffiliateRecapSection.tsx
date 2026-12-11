@@ -443,6 +443,11 @@ export function AdminAffiliateRecapSection({
                               ID: {shortenUid(partner.partnerUid)}
                             </p>
                           )}
+                          {partner.partnerMemberNumber && (
+                            <p className="text-[11px] font-mono font-semibold text-slate-600">
+                              NIK: {partner.partnerMemberNumber}
+                            </p>
+                          )}
                         </td>
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-1.5">
@@ -589,6 +594,11 @@ export function AdminAffiliateRecapSection({
                       {partner.partnerUid && (
                         <p className="text-[11px] font-mono text-slate-400">
                           ID: {shortenUid(partner.partnerUid)}
+                        </p>
+                      )}
+                      {partner.partnerMemberNumber && (
+                        <p className="text-[11px] font-mono font-semibold text-slate-600">
+                          NIK: {partner.partnerMemberNumber}
                         </p>
                       )}
                     </div>

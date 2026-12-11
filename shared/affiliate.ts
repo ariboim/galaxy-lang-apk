@@ -23,6 +23,8 @@ export interface AffiliatePartnerRecord {
   partnerUid: string;
   partnerEmail: string;
   partnerName: string;
+  partnerSequence?: number;
+  partnerMemberNumber?: string;
   active?: boolean;
   commissionRate: number;
   createdAtMs: number;
@@ -115,6 +117,8 @@ export interface AffiliatePartnerSummaryItem {
   partnerUid: string;
   partnerEmail: string;
   partnerName: string;
+  partnerSequence?: number;
+  partnerMemberNumber?: string;
   status: "active" | "inactive";
   registeredAtMs: number | null;
   commissionRate: number;
@@ -196,6 +200,116 @@ function sanitizePartnerCode(raw: unknown): string {
 
 function isValidPartnerCode(code: string): boolean {
   return /^[a-z0-9]{2,40}$/.test(code);
+}
+
+const ROMAN_MONTHS = [
+  "I",
+  "II",
+  "III",
+  "IV",
+  "V",
+  "VI",
+  "VII",
+  "VIII",
+  "IX",
+  "X",
+  "XI",
+  "XII",
+] as const;
+
+export function formatPartnerMemberNumber(
+  sequence: number,
+  createdAtMs?: number | null
+): string {
+  const safeSeq =
+    typeof sequence === "number" && Number.isFinite(sequence) && sequence >= 1
+      ? Math.floor(sequence)
+      : 1;
+  const seqLabel = String(safeSeq).padStart(3, "0");
+  const baseMs =
+    typeof createdAtMs === "number" && Number.isFinite(createdAtMs) && createdAtMs > 0
+      ? createdAtMs
+      : Date.now();
+  // Convert to WIB (UTC+7) so Indonesian registration dates align cleanly
+  const wibDate = new Date(baseMs + 7 * 60 * 60 * 1000);
+  const monthIdx = Math.max(0, Math.min(11, wibDate.getUTCMonth()));
+  const year = Math.max(2026, wibDate.getUTCFullYear());
+  const romanMonth = ROMAN_MONTHS[monthIdx] || "XII";
+  return `${seqLabel}/ITDI/Superlingo-crew/${romanMonth}/${year}`;
+}
+
+function readPositiveInt(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 1) {
+    return Math.floor(value);
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const parsed = Number.parseInt(value.trim(), 10);
+    if (Number.isFinite(parsed) && parsed >= 1) return parsed;
+  }
+  return undefined;
+}
+
+function ensurePartnerSequenceAssignments(ledger: AffiliateLedgerStore): boolean {
+  let changed = false;
+  const usedSequences = new Set<number>();
+  const unassigned: AffiliatePartnerRecord[] = [];
+
+  const entries = Object.values(ledger.partners).sort((a, b) => {
+    const aTime = a.createdAtMs > 0 ? a.createdAtMs : Number.MAX_SAFE_INTEGER;
+    const bTime = b.createdAtMs > 0 ? b.createdAtMs : Number.MAX_SAFE_INTEGER;
+    if (aTime !== bTime) return aTime - bTime;
+    return a.partnerCode.localeCompare(b.partnerCode);
+  });
+
+  for (const partner of entries) {
+    const existingSeq = readPositiveInt(partner.partnerSequence);
+    if (existingSeq && !usedSequences.has(existingSeq)) {
+      usedSequences.add(existingSeq);
+      const expectedMemberNumber =
+        typeof partner.partnerMemberNumber === "string" && partner.partnerMemberNumber.trim()
+          ? partner.partnerMemberNumber.trim()
+          : formatPartnerMemberNumber(existingSeq, partner.createdAtMs);
+      if (
+        partner.partnerSequence !== existingSeq ||
+        partner.partnerMemberNumber !== expectedMemberNumber
+      ) {
+        ledger.partners[partner.partnerCode] = {
+          ...partner,
+          partnerSequence: existingSeq,
+          partnerMemberNumber: expectedMemberNumber,
+        };
+        changed = true;
+      }
+    } else {
+      if (partner.partnerSequence !== undefined || partner.partnerMemberNumber !== undefined) {
+        ledger.partners[partner.partnerCode] = {
+          ...partner,
+          partnerSequence: undefined,
+          partnerMemberNumber: undefined,
+        };
+        changed = true;
+      }
+      unassigned.push(ledger.partners[partner.partnerCode]);
+    }
+  }
+
+  let nextSeq = 1;
+  for (const partner of unassigned) {
+    while (usedSequences.has(nextSeq)) {
+      nextSeq += 1;
+    }
+    usedSequences.add(nextSeq);
+    const memberNumber = formatPartnerMemberNumber(nextSeq, partner.createdAtMs);
+    ledger.partners[partner.partnerCode] = {
+      ...partner,
+      partnerSequence: nextSeq,
+      partnerMemberNumber: memberNumber,
+    };
+    changed = true;
+    nextSeq += 1;
+  }
+
+  return changed;
 }
 
 function normalizeEmail(raw: unknown): string {
@@ -1100,6 +1214,12 @@ async function syncPartnerToSupabaseAuthAndTable(params: {
         partnerUid: params.partner.partnerUid,
         partnerEmail: cleanEmail,
         partnerName: params.partner.partnerName,
+        ...(params.partner.partnerSequence
+          ? { partnerSequence: params.partner.partnerSequence }
+          : {}),
+        ...(params.partner.partnerMemberNumber
+          ? { partnerMemberNumber: params.partner.partnerMemberNumber }
+          : {}),
         active: params.partner.active !== false,
         commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
         createdAtMs: params.partner.createdAtMs,
@@ -1506,6 +1626,8 @@ function upsertDiscoveredPartner(
     partnerUid?: string;
     partnerEmail?: string;
     partnerName?: string;
+    partnerSequence?: number;
+    partnerMemberNumber?: string;
     active?: boolean;
     createdAtMs?: number;
     updatedAtMs?: number;
@@ -1516,6 +1638,8 @@ function upsertDiscoveredPartner(
   const cleanUid = (candidate.partnerUid || "").trim().slice(0, 128);
   const cleanEmail = normalizeEmail(candidate.partnerEmail);
   const rawName = (candidate.partnerName || "").trim().slice(0, 100);
+  const candidateSeq = readPositiveInt(candidate.partnerSequence);
+  const candidateMemberNum = (candidate.partnerMemberNumber || "").trim().slice(0, 80);
   const existing = ledger.partners[code];
   const nowMs = Date.now();
 
@@ -1525,6 +1649,8 @@ function upsertDiscoveredPartner(
       partnerUid: cleanUid,
       partnerEmail: isValidEmail(cleanEmail) ? cleanEmail : "",
       partnerName: rawName || (cleanEmail ? cleanEmail.split("@")[0] : "") || code,
+      ...(candidateSeq ? { partnerSequence: candidateSeq } : {}),
+      ...(candidateMemberNum ? { partnerMemberNumber: candidateMemberNum } : {}),
       active: candidate.active !== false,
       commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
       createdAtMs: candidate.createdAtMs && candidate.createdAtMs > 0 ? candidate.createdAtMs : nowMs,
@@ -1539,12 +1665,17 @@ function upsertDiscoveredPartner(
     existing.partnerName && existing.partnerName !== code
       ? existing.partnerName
       : rawName || existing.partnerName || code;
+  const resolvedSeq = readPositiveInt(existing.partnerSequence) || candidateSeq;
+  const resolvedMemberNum =
+    (existing.partnerMemberNumber || "").trim() || candidateMemberNum || undefined;
 
   ledger.partners[code] = {
     ...existing,
     partnerUid: nextUid,
     partnerEmail: nextEmail,
     partnerName: nextName,
+    ...(resolvedSeq ? { partnerSequence: resolvedSeq } : {}),
+    ...(resolvedMemberNum ? { partnerMemberNumber: resolvedMemberNum } : {}),
     active: candidate.active === undefined ? existing.active !== false : candidate.active,
     createdAtMs:
       existing.createdAtMs > 0 && candidate.createdAtMs && candidate.createdAtMs > 0
@@ -1665,6 +1796,8 @@ async function discoverComprehensiveAffiliateState(
                   partnerUid: readFirstStr(affMeta, ["partnerUid", "partner_uid", "uid"]) || uid,
                   partnerEmail: readFirstStr(affMeta, ["partnerEmail", "partner_email", "email"]) || email,
                   partnerName: readFirstStr(affMeta, ["partnerName", "partner_name", "displayName"]) || name,
+                  partnerSequence: readPositiveInt(affMeta.partnerSequence ?? affMeta.partner_sequence),
+                  partnerMemberNumber: readFirstStr(affMeta, ["partnerMemberNumber", "partner_member_number"]),
                   active: readFirstBool(affMeta, ["active", "is_active"]) ?? true,
                   createdAtMs: parseTimestampMs(affMeta.createdAtMs) || parseTimestampMs(u.created_at),
                   updatedAtMs: parseTimestampMs(affMeta.updatedAtMs) || parseTimestampMs(u.updated_at),
@@ -2158,6 +2291,15 @@ async function discoverComprehensiveAffiliateState(
     };
   }
 
+  const sequencesAssigned = ensurePartnerSequenceAssignments(ledger);
+  if (sequencesAssigned) {
+    try {
+      await writeAffiliateLedger(env, ledger);
+    } catch {
+      // non-fatal sequence persist fallback
+    }
+  }
+
   if (dataSources.size === 0) {
     dataSources.add("Memori Sesi Server");
   }
@@ -2190,7 +2332,12 @@ export async function registerAffiliatePartnerInStore(params: {
     cleanEmail.split("@")[0] ||
     code;
 
-  const { ledger } = await readAffiliateLedger(params.env);
+  let { ledger } = await readAffiliateLedger(params.env);
+  if (!ledger.partners[code]?.partnerSequence) {
+    const discovered = await discoverComprehensiveAffiliateState(params.env);
+    ledger = discovered.ledger;
+  }
+
   const nowMs = Date.now();
   const existing = ledger.partners[code];
 
@@ -2210,42 +2357,47 @@ export async function registerAffiliatePartnerInStore(params: {
     };
   }
 
+  const createdAtMs = existing?.createdAtMs || nowMs;
   const nextRecord: AffiliatePartnerRecord = {
     partnerCode: code,
     partnerUid: cleanUid || existing?.partnerUid || "",
     partnerEmail: cleanEmail || existing?.partnerEmail || "",
     partnerName: cleanName || existing?.partnerName || code,
+    ...(existing?.partnerSequence ? { partnerSequence: existing.partnerSequence } : {}),
+    ...(existing?.partnerMemberNumber ? { partnerMemberNumber: existing.partnerMemberNumber } : {}),
     active: true,
     commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
-    createdAtMs: existing?.createdAtMs || nowMs,
+    createdAtMs,
     updatedAtMs: nowMs,
   };
   ledger.partners[code] = nextRecord;
+  ensurePartnerSequenceAssignments(ledger);
+  const finalRecord = ledger.partners[code] || nextRecord;
 
   // Backfill partner info onto existing closings/recap items if they only had partnerCode earlier
   for (const closing of Object.values(ledger.closings)) {
     if (closing.partnerCode === code) {
-      if (!closing.partnerUid && nextRecord.partnerUid) {
-        closing.partnerUid = nextRecord.partnerUid;
+      if (!closing.partnerUid && finalRecord.partnerUid) {
+        closing.partnerUid = finalRecord.partnerUid;
       }
-      if (!closing.partnerEmail && nextRecord.partnerEmail) {
-        closing.partnerEmail = nextRecord.partnerEmail;
+      if (!closing.partnerEmail && finalRecord.partnerEmail) {
+        closing.partnerEmail = finalRecord.partnerEmail;
       }
       if (
         (!closing.partnerName || closing.partnerName === code) &&
-        nextRecord.partnerName
+        finalRecord.partnerName
       ) {
-        closing.partnerName = nextRecord.partnerName;
+        closing.partnerName = finalRecord.partnerName;
       }
     }
   }
 
   const [ledgerMode, authOrRowSynced] = await Promise.all([
     writeAffiliateLedger(params.env, ledger),
-    syncPartnerToSupabaseAuthAndTable({ env: params.env, partner: nextRecord }),
+    syncPartnerToSupabaseAuthAndTable({ env: params.env, partner: finalRecord }),
   ]);
   return {
-    partner: nextRecord,
+    partner: finalRecord,
     storageMode: ledgerMode === "supabase" || authOrRowSynced ? "supabase" : "memory",
   };
 }
@@ -2526,6 +2678,8 @@ export async function getAffiliateRecapForAdmin(
       partnerUid: meta?.partnerUid || partnerClosings[0]?.partnerUid || "",
       partnerEmail: meta?.partnerEmail || partnerClosings[0]?.partnerEmail || "",
       partnerName: meta?.partnerName || partnerClosings[0]?.partnerName || code,
+      partnerSequence: meta?.partnerSequence,
+      partnerMemberNumber: meta?.partnerMemberNumber,
       status: meta?.active === false ? "inactive" : "active",
       registeredAtMs,
       commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
@@ -2853,6 +3007,10 @@ export async function getOwnAffiliateClosingsForPartner(params: {
   email: string;
 }): Promise<{
   partnerCode: string | null;
+  partnerSequence: number | null;
+  partnerMemberNumber: string | null;
+  partnerName: string | null;
+  partnerRegisteredAtMs: number | null;
   closings: OwnPartnerClosingPublicItem[];
   payoutSetting: AffiliatePayoutSettingRecord | null;
   withdrawals: AffiliateWithdrawalRecord[];
@@ -2893,6 +3051,14 @@ export async function getOwnAffiliateClosingsForPartner(params: {
 
   closings.sort((a, b) => b.approvedAtMs - a.approvedAtMs);
   const firstCode = Array.from(matchedPartnerCodes)[0] || null;
+  const matchedPartner =
+    (firstCode ? ledger.partners[firstCode] : undefined) ||
+    Object.values(ledger.partners).find(
+      (p) =>
+        (cleanUid && p.partnerUid === cleanUid) ||
+        (cleanEmail && p.partnerEmail === cleanEmail)
+    ) ||
+    null;
 
   const payoutSetting =
     (cleanUid ? ledger.payoutSettings[cleanUid] : undefined) ||
@@ -2911,7 +3077,11 @@ export async function getOwnAffiliateClosingsForPartner(params: {
     .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
   return {
-    partnerCode: firstCode,
+    partnerCode: firstCode || matchedPartner?.partnerCode || null,
+    partnerSequence: matchedPartner?.partnerSequence ?? null,
+    partnerMemberNumber: matchedPartner?.partnerMemberNumber ?? null,
+    partnerName: matchedPartner?.partnerName ?? null,
+    partnerRegisteredAtMs: matchedPartner?.createdAtMs ?? null,
     closings,
     payoutSetting,
     withdrawals,
