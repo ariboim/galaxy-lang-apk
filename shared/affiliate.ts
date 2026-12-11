@@ -1,3 +1,4 @@
+import firebaseConfig from "../firebase-applet-config.json" with { type: "json" };
 import {
   getMayarPlan,
   isSafeOutboundWebhookUrl,
@@ -5,6 +6,14 @@ import {
   type MayarPlanId,
   type SupabaseActivationEnv,
 } from "./mayar.ts";
+
+export interface AffiliateEnv extends SupabaseActivationEnv {
+  FIREBASE_PROJECT_ID?: string;
+  FIREBASE_DATABASE_ID?: string;
+  FIREBASE_CLIENT_EMAIL?: string;
+  FIREBASE_PRIVATE_KEY?: string;
+  [key: string]: unknown;
+}
 
 export const AFFILIATE_LEDGER_MARKER_EMAIL = "__superlingo_affiliate_ledger__@internal.local";
 export const AFFILIATE_DEFAULT_COMMISSION_RATE = 20;
@@ -14,6 +23,7 @@ export interface AffiliatePartnerRecord {
   partnerUid: string;
   partnerEmail: string;
   partnerName: string;
+  active?: boolean;
   commissionRate: number;
   createdAtMs: number;
   updatedAtMs: number;
@@ -105,6 +115,8 @@ export interface AffiliatePartnerSummaryItem {
   partnerUid: string;
   partnerEmail: string;
   partnerName: string;
+  status: "active" | "inactive";
+  registeredAtMs: number | null;
   commissionRate: number;
   closingCount: number;
   referredUserCount: number;
@@ -116,6 +128,7 @@ export interface AffiliatePartnerSummaryItem {
 
 export interface AdminAffiliateRecapPayload {
   storageMode: "supabase" | "memory";
+  dataSources?: string[];
   totals: {
     totalPartners: number;
     partnersWithClosings: number;
@@ -248,10 +261,25 @@ function resolvePlanFromDurationOrId(params: {
   };
 }
 
-function getSupabaseConfig(env: SupabaseActivationEnv): {
+function decodeJwtRole(jwt: string): string {
+  try {
+    const parts = jwt.trim().split(".");
+    if (parts.length !== 3) return "";
+    const payload = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = payload + "=".repeat((4 - (payload.length % 4)) % 4);
+    const jsonStr = atob(padded);
+    const parsed = JSON.parse(jsonStr) as { role?: unknown };
+    return typeof parsed.role === "string" ? parsed.role.trim().toLowerCase() : "";
+  } catch {
+    return "";
+  }
+}
+
+function getSupabaseConfig(env: AffiliateEnv): {
   configured: boolean;
   baseUrl: string;
   serviceKey: string;
+  keyRole: string;
   usersTable: string;
   emailCol: string;
 } {
@@ -272,6 +300,7 @@ function getSupabaseConfig(env: SupabaseActivationEnv): {
     configured: Boolean(safeUrl && serviceKey),
     baseUrl: safeUrl ? safeUrl.replace(/\/+$/, "") : "",
     serviceKey,
+    keyRole: decodeJwtRole(serviceKey),
     usersTable,
     emailCol,
   };
@@ -280,7 +309,7 @@ function getSupabaseConfig(env: SupabaseActivationEnv): {
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
-  timeoutMs = 3800
+  timeoutMs = 4500
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -289,6 +318,306 @@ async function fetchWithTimeout(
   } finally {
     clearTimeout(timer);
   }
+}
+
+function parseTimestampMs(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return raw < 1e12 ? raw * 1000 : raw;
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    const asNum = Number(raw);
+    if (Number.isFinite(asNum) && asNum > 0) {
+      return asNum < 1e12 ? asNum * 1000 : asNum;
+    }
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return 0;
+}
+
+function isMissingTableResponse(status: number, errText: string): boolean {
+  const lower = errText.toLowerCase();
+  return (
+    status === 404 ||
+    errText.includes("PGRST205") ||
+    lower.includes("could not find the table") ||
+    lower.includes("schema cache") ||
+    lower.includes("does not exist")
+  );
+}
+
+const resolvedAffiliateUsersTableCache = new Map<
+  string,
+  { tableName: string | null; checkedAtMs: number }
+>();
+
+async function resolveAvailableSupabaseUsersTable(
+  sb: ReturnType<typeof getSupabaseConfig>
+): Promise<string | null> {
+  if (!sb.configured) return null;
+  const cacheKey = `${sb.baseUrl}::${sb.usersTable}`;
+  const cached = resolvedAffiliateUsersTableCache.get(cacheKey);
+  if (cached && cached.tableName && Date.now() - cached.checkedAtMs < 60_000) {
+    return cached.tableName;
+  }
+
+  const candidates = Array.from(
+    new Set([sb.usersTable, "users", "profiles", "subscribers"])
+  );
+  const headers: Record<string, string> = {
+    apikey: sb.serviceKey,
+    Authorization: `Bearer ${sb.serviceKey}`,
+    Accept: "application/json",
+  };
+
+  for (const candidate of candidates) {
+    try {
+      const res = await fetchWithTimeout(
+        `${sb.baseUrl}/rest/v1/${candidate}?select=${sb.emailCol}&limit=1`,
+        { method: "GET", headers },
+        2500
+      );
+      if (res.ok) {
+        resolvedAffiliateUsersTableCache.set(cacheKey, {
+          tableName: candidate,
+          checkedAtMs: Date.now(),
+        });
+        return candidate;
+      }
+      const errText = await res.text().catch(() => "");
+      if (!isMissingTableResponse(res.status, errText)) {
+        return candidate;
+      }
+    } catch {
+      // try next table
+    }
+  }
+
+  return null;
+}
+
+async function ensureSupabaseAuthUserId(params: {
+  baseUrl: string;
+  serviceKey: string;
+  email: string;
+  name?: string;
+}): Promise<string | null> {
+  const cleanEmail = params.email.trim().toLowerCase();
+  if (!cleanEmail || !isValidEmail(cleanEmail)) return null;
+
+  const authHeaders: Record<string, string> = {
+    apikey: params.serviceKey,
+    Authorization: `Bearer ${params.serviceKey}`,
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  };
+
+  try {
+    const listUrl = `${params.baseUrl}/auth/v1/admin/users?filter=${encodeURIComponent(
+      cleanEmail
+    )}&page=1&per_page=20`;
+    const listRes = await fetchWithTimeout(listUrl, { method: "GET", headers: authHeaders }, 3000);
+    if (listRes.ok) {
+      const data = (await listRes.json().catch(() => null)) as {
+        users?: Array<{ id?: string; email?: string }>;
+      } | null;
+      const match = (data?.users || []).find(
+        (u) => typeof u.email === "string" && u.email.trim().toLowerCase() === cleanEmail && u.id
+      );
+      if (match?.id) return match.id;
+    }
+
+    const createRes = await fetchWithTimeout(
+      `${params.baseUrl}/auth/v1/admin/users`,
+      {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          email: cleanEmail,
+          email_confirm: true,
+          user_metadata: params.name ? { full_name: params.name, name: params.name } : undefined,
+        }),
+      },
+      3000
+    );
+    if (createRes.ok) {
+      const created = (await createRes.json().catch(() => null)) as {
+        id?: string;
+        user?: { id?: string };
+      } | null;
+      return created?.id || created?.user?.id || null;
+    }
+  } catch {
+    // ignore Auth lookup/create error
+  }
+  return null;
+}
+
+function stripMissingColumnFromBody(
+  body: Record<string, unknown>,
+  errorText: string,
+  requiredKeys: string[]
+): Record<string, unknown> | null {
+  const normalizedError = errorText.replace(/\\"/g, '"');
+  const next = { ...body };
+  let removed = false;
+  for (const key of Object.keys(next)) {
+    if (requiredKeys.includes(key)) continue;
+    const singleQuoteMatch = normalizedError.includes(`'${key}'`);
+    const doubleQuoteMatch = normalizedError.includes(`"${key}"`);
+    const dotMatch = normalizedError.includes(`.${key}`);
+    const plainMatch = new RegExp(`\\b${key}\\b`, "i").test(normalizedError);
+    if (singleQuoteMatch || doubleQuoteMatch || dotMatch || plainMatch) {
+      delete next[key];
+      removed = true;
+    }
+  }
+  return removed ? next : null;
+}
+
+function applyNotNullFallbackToBody(
+  body: Record<string, unknown>,
+  errorText: string
+): Record<string, unknown> | null {
+  const normalizedError = errorText.replace(/\\"/g, '"');
+  const lower = normalizedError.toLowerCase();
+  if (!lower.includes("23502") && !lower.includes("null value in column") && !lower.includes("not-null")) {
+    return null;
+  }
+  const next = { ...body };
+  let updated = false;
+  if (
+    (lower.includes('"id"') || lower.includes("'id'") || /\bcolumn\s+"?id"?\b/i.test(normalizedError)) &&
+    !next.id
+  ) {
+    next.id = crypto.randomUUID();
+    updated = true;
+  }
+  if (
+    (lower.includes('"full_name"') ||
+      lower.includes("'full_name'") ||
+      /\bcolumn\s+"?full_name"?\b/i.test(normalizedError)) &&
+    !next.full_name
+  ) {
+    next.full_name = typeof next.name === "string" && next.name ? next.name : "Superlingo Affiliate";
+    updated = true;
+  }
+  if (
+    (lower.includes('"name"') ||
+      lower.includes("'name'") ||
+      /\bcolumn\s+"?name"?\b/i.test(normalizedError)) &&
+    !next.name
+  ) {
+    next.name = typeof next.full_name === "string" && next.full_name ? next.full_name : "Superlingo Affiliate";
+    updated = true;
+  }
+  if (
+    (lower.includes('"role"') || lower.includes("'role'") || /\bcolumn\s+"?role"?\b/i.test(normalizedError)) &&
+    !next.role
+  ) {
+    next.role = "user";
+    updated = true;
+  }
+  if (
+    (lower.includes('"updated_at"') ||
+      lower.includes("'updated_at'") ||
+      /\bcolumn\s+"?updated_at"?\b/i.test(normalizedError)) &&
+    !next.updated_at
+  ) {
+    next.updated_at = new Date().toISOString();
+    updated = true;
+  }
+  if (
+    (lower.includes('"created_at"') ||
+      lower.includes("'created_at'") ||
+      /\bcolumn\s+"?created_at"?\b/i.test(normalizedError)) &&
+    !next.created_at
+  ) {
+    next.created_at = new Date().toISOString();
+    updated = true;
+  }
+  return updated ? next : null;
+}
+
+async function resilientSupabaseWrite(params: {
+  url: string;
+  method: "PATCH" | "POST";
+  headers: Record<string, string>;
+  body: Record<string, unknown>;
+  requiredKeys?: string[];
+  fkContext?: {
+    baseUrl: string;
+    serviceKey: string;
+    email: string;
+    name?: string;
+  };
+}): Promise<Response> {
+  let payload = { ...params.body };
+  const requiredKeys = params.requiredKeys || [];
+  const maxAttempts = Object.keys(payload).length + 8;
+  let resolvedFkAuthId = false;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const res = await fetchWithTimeout(params.url, {
+      method: params.method,
+      headers: params.headers,
+      body: JSON.stringify(payload),
+    });
+
+    if (res.ok) return res;
+    if (res.status !== 400 && res.status !== 404 && res.status !== 409 && res.status !== 422) {
+      return res;
+    }
+
+    const errText = await res.clone().text().catch(() => "");
+    const lowerErr = errText.toLowerCase();
+
+    if (
+      !resolvedFkAuthId &&
+      params.fkContext &&
+      (errText.includes("23503") || lowerErr.includes("foreign key constraint"))
+    ) {
+      resolvedFkAuthId = true;
+      const authUid = await ensureSupabaseAuthUserId(params.fkContext);
+      if (authUid) {
+        payload = { ...payload, id: authUid };
+        continue;
+      }
+    }
+
+    if (res.status === 409) {
+      return res;
+    }
+
+    const notNullFixed = applyNotNullFallbackToBody(payload, errText);
+    if (notNullFixed) {
+      payload = notNullFixed;
+      continue;
+    }
+
+    if (
+      !errText.includes("PGRST204") &&
+      !errText.includes("42703") &&
+      !lowerErr.includes("column") &&
+      !lowerErr.includes("schema cache")
+    ) {
+      return res;
+    }
+
+    const stripped = stripMissingColumnFromBody(payload, errText, requiredKeys);
+    if (!stripped || Object.keys(stripped).length === 0) {
+      return res;
+    }
+    payload = stripped;
+  }
+
+  return fetchWithTimeout(params.url, {
+    method: params.method,
+    headers: params.headers,
+    body: JSON.stringify(payload),
+  });
 }
 
 function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
@@ -318,6 +647,7 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
           typeof rec.partnerName === "string" && rec.partnerName.trim()
             ? rec.partnerName.trim().slice(0, 100)
             : code,
+        active: rec.active !== false,
         commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
         createdAtMs: typeof rec.createdAtMs === "number" ? rec.createdAtMs : 0,
         updatedAtMs: typeof rec.updatedAtMs === "number" ? rec.updatedAtMs : 0,
@@ -559,52 +889,77 @@ function mergeLedgers(
 }
 
 async function readAffiliateLedger(
-  env: SupabaseActivationEnv
+  env: AffiliateEnv
 ): Promise<{ ledger: AffiliateLedgerStore; storageMode: "supabase" | "memory" }> {
   const sb = getSupabaseConfig(env);
   if (!sb.configured) {
     return { ledger: memoryLedger, storageMode: "memory" };
   }
 
-  try {
-    const url = `${sb.baseUrl}/rest/v1/${sb.usersTable}?${sb.emailCol}=eq.${encodeURIComponent(
-      AFFILIATE_LEDGER_MARKER_EMAIL
-    )}&limit=1`;
-    const res = await fetchWithTimeout(url, {
-      method: "GET",
-      headers: {
-        apikey: sb.serviceKey,
-        Authorization: `Bearer ${sb.serviceKey}`,
-        Accept: "application/json",
-      },
-    });
-    if (!res.ok) {
-      return { ledger: memoryLedger, storageMode: "memory" };
-    }
-    const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
-    if (!Array.isArray(rows) || !rows[0]) {
-      return { ledger: memoryLedger, storageMode: "supabase" };
-    }
-    for (const candidate of [rows[0].plan_name, rows[0].name]) {
-      if (typeof candidate === "string" && candidate.trim().startsWith("{")) {
-        try {
-          const parsed = sanitizeLedgerPayload(JSON.parse(candidate));
-          const merged = mergeLedgers(parsed, memoryLedger);
-          memoryLedger = merged;
-          return { ledger: merged, storageMode: "supabase" };
-        } catch {
-          // try next column
+  const headers: Record<string, string> = {
+    apikey: sb.serviceKey,
+    Authorization: `Bearer ${sb.serviceKey}`,
+    Accept: "application/json",
+  };
+
+  const activeTable = await resolveAvailableSupabaseUsersTable(sb);
+  const candidateTables = Array.from(
+    new Set(
+      [activeTable, sb.usersTable, "users", "profiles", "subscribers"].filter(
+        (t): t is string => Boolean(t)
+      )
+    )
+  );
+
+  for (const tbl of candidateTables) {
+    try {
+      const url = `${sb.baseUrl}/rest/v1/${tbl}?${sb.emailCol}=eq.${encodeURIComponent(
+        AFFILIATE_LEDGER_MARKER_EMAIL
+      )}&limit=1`;
+      const res = await fetchWithTimeout(url, { method: "GET", headers }, 3000);
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        if (isMissingTableResponse(res.status, errText)) {
+          continue;
+        }
+        return { ledger: memoryLedger, storageMode: "memory" };
+      }
+      const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
+      if (!Array.isArray(rows) || !rows[0]) {
+        continue;
+      }
+      for (const candidate of [
+        rows[0].plan_name,
+        rows[0].name,
+        rows[0].full_name,
+        rows[0].notes,
+        rows[0].bio,
+        typeof rows[0].metadata === "object" && rows[0].metadata !== null
+          ? JSON.stringify(rows[0].metadata)
+          : rows[0].metadata,
+      ]) {
+        if (typeof candidate === "string" && candidate.trim().startsWith("{")) {
+          try {
+            const parsed = sanitizeLedgerPayload(JSON.parse(candidate));
+            const merged = mergeLedgers(parsed, memoryLedger);
+            memoryLedger = merged;
+            return { ledger: merged, storageMode: "supabase" };
+          } catch {
+            // try next column
+          }
         }
       }
+      return { ledger: memoryLedger, storageMode: "supabase" };
+    } catch {
+      // try next table
     }
-    return { ledger: memoryLedger, storageMode: "supabase" };
-  } catch {
-    return { ledger: memoryLedger, storageMode: "memory" };
   }
+
+  return { ledger: memoryLedger, storageMode: activeTable ? "supabase" : "memory" };
 }
 
 async function writeAffiliateLedger(
-  env: SupabaseActivationEnv,
+  env: AffiliateEnv,
   ledger: AffiliateLedgerStore
 ): Promise<"supabase" | "memory"> {
   ledger.updatedAtMs = Date.now();
@@ -615,6 +970,7 @@ async function writeAffiliateLedger(
     return "memory";
   }
 
+  const activeTable = (await resolveAvailableSupabaseUsersTable(sb)) || sb.usersTable;
   const encoded = JSON.stringify(ledger);
   const nowIso = new Date().toISOString();
   const headers: Record<string, string> = {
@@ -625,45 +981,19 @@ async function writeAffiliateLedger(
     Prefer: "return=representation",
   };
 
-  const tryWrite = async (
-    url: string,
-    method: "PATCH" | "POST",
-    body: Record<string, unknown>
-  ): Promise<Response> => {
-    const cur = { ...body };
-    for (let i = 0; i < 5; i += 1) {
-      const res = await fetchWithTimeout(url, {
-        method,
-        headers:
-          method === "POST" && url.includes("on_conflict=")
-            ? { ...headers, Prefer: "resolution=merge-duplicates,return=representation" }
-            : headers,
-        body: JSON.stringify(cur),
-      });
-      if (res.ok) return res;
-      const errText = await res.clone().text().catch(() => "");
-      if (res.status !== 400 && res.status !== 404) return res;
-      let removed = false;
-      for (const key of Object.keys(cur)) {
-        if (key === sb.emailCol || key === "plan_name") continue;
-        if (errText.includes(key)) {
-          delete cur[key];
-          removed = true;
-        }
-      }
-      if (!removed) return res;
-    }
-    return fetchWithTimeout(url, { method, headers, body: JSON.stringify(cur) });
-  };
-
   try {
-    const patchUrl = `${sb.baseUrl}/rest/v1/${sb.usersTable}?${sb.emailCol}=eq.${encodeURIComponent(
+    const patchUrl = `${sb.baseUrl}/rest/v1/${activeTable}?${sb.emailCol}=eq.${encodeURIComponent(
       AFFILIATE_LEDGER_MARKER_EMAIL
     )}`;
-    const patchRes = await tryWrite(patchUrl, "PATCH", {
-      plan_name: encoded,
-      name: encoded,
-      updated_at: nowIso,
+    const patchRes = await resilientSupabaseWrite({
+      url: patchUrl,
+      method: "PATCH",
+      headers,
+      body: {
+        plan_name: encoded,
+        name: encoded,
+        updated_at: nowIso,
+      },
     });
     if (patchRes.ok) {
       const rows = (await patchRes.json().catch(() => [])) as unknown[];
@@ -672,28 +1002,1175 @@ async function writeAffiliateLedger(
       }
     }
 
-    const upsertRes = await tryWrite(
-      `${sb.baseUrl}/rest/v1/${sb.usersTable}?on_conflict=${sb.emailCol}`,
-      "POST",
-      {
-        [sb.emailCol]: AFFILIATE_LEDGER_MARKER_EMAIL,
-        status: "system_internal",
-        subscription_status: "system_internal",
-        is_premium: false,
-        plan_name: encoded,
-        name: encoded,
-        created_at: nowIso,
-        updated_at: nowIso,
+    const upsertPayload: Record<string, unknown> = {
+      [sb.emailCol]: AFFILIATE_LEDGER_MARKER_EMAIL,
+      status: "system_internal",
+      subscription_status: "system_internal",
+      is_premium: false,
+      plan_name: encoded,
+      name: encoded,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    let upsertRes = await resilientSupabaseWrite({
+      url: `${sb.baseUrl}/rest/v1/${activeTable}?on_conflict=${sb.emailCol}`,
+      method: "POST",
+      headers: {
+        ...headers,
+        Prefer: "resolution=merge-duplicates,return=representation",
+      },
+      body: upsertPayload,
+      requiredKeys: [sb.emailCol],
+      fkContext: {
+        baseUrl: sb.baseUrl,
+        serviceKey: sb.serviceKey,
+        email: AFFILIATE_LEDGER_MARKER_EMAIL,
+        name: "Affiliate Ledger",
+      },
+    });
+
+    if (!upsertRes.ok && (upsertRes.status === 400 || upsertRes.status === 409)) {
+      const errText = await upsertRes.clone().text().catch(() => "");
+      const lowerErr = errText.toLowerCase();
+      if (
+        errText.includes("42P10") ||
+        lowerErr.includes("no unique") ||
+        lowerErr.includes("on conflict")
+      ) {
+        upsertRes = await resilientSupabaseWrite({
+          url: `${sb.baseUrl}/rest/v1/${activeTable}`,
+          method: "POST",
+          headers,
+          body: upsertPayload,
+          requiredKeys: [sb.emailCol],
+          fkContext: {
+            baseUrl: sb.baseUrl,
+            serviceKey: sb.serviceKey,
+            email: AFFILIATE_LEDGER_MARKER_EMAIL,
+            name: "Affiliate Ledger",
+          },
+        });
       }
-    );
+    }
+
     return upsertRes.ok ? "supabase" : "memory";
   } catch {
     return "memory";
   }
 }
 
+async function syncPartnerToSupabaseAuthAndTable(params: {
+  env: AffiliateEnv;
+  partner: AffiliatePartnerRecord;
+}): Promise<boolean> {
+  const sb = getSupabaseConfig(params.env);
+  if (!sb.configured) return false;
+  let persisted = false;
+  const cleanEmail = normalizeEmail(params.partner.partnerEmail);
+  const nowIso = new Date().toISOString();
+
+  // 1. Persist onto Supabase Auth user_metadata.superlingo_affiliate (schema-independent & Worker-safe)
+  if (sb.keyRole !== "anon" && isValidEmail(cleanEmail)) {
+    const authHeaders: Record<string, string> = {
+      apikey: sb.serviceKey,
+      Authorization: `Bearer ${sb.serviceKey}`,
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    };
+    try {
+      const listRes = await fetchWithTimeout(
+        `${sb.baseUrl}/auth/v1/admin/users?filter=${encodeURIComponent(cleanEmail)}&page=1&per_page=20`,
+        { method: "GET", headers: authHeaders },
+        3000
+      );
+      let matchedUser: { id?: string; email?: string; user_metadata?: Record<string, unknown> } | null = null;
+      if (listRes.ok) {
+        const data = (await listRes.json().catch(() => null)) as {
+          users?: Array<{ id?: string; email?: string; user_metadata?: Record<string, unknown> }>;
+        } | null;
+        matchedUser =
+          (data?.users || []).find(
+            (u) => typeof u.email === "string" && u.email.trim().toLowerCase() === cleanEmail && u.id
+          ) || null;
+      }
+
+      const affiliateMeta = {
+        partnerCode: params.partner.partnerCode,
+        partnerUid: params.partner.partnerUid,
+        partnerEmail: cleanEmail,
+        partnerName: params.partner.partnerName,
+        active: params.partner.active !== false,
+        commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
+        createdAtMs: params.partner.createdAtMs,
+        updatedAtMs: params.partner.updatedAtMs,
+      };
+
+      if (matchedUser?.id) {
+        const nextMeta = {
+          ...(matchedUser.user_metadata || {}),
+          ...(params.partner.partnerName ? { full_name: params.partner.partnerName } : {}),
+          superlingo_affiliate: affiliateMeta,
+        };
+        const updRes = await fetchWithTimeout(
+          `${sb.baseUrl}/auth/v1/admin/users/${encodeURIComponent(matchedUser.id)}`,
+          {
+            method: "PUT",
+            headers: authHeaders,
+            body: JSON.stringify({ user_metadata: nextMeta }),
+          },
+          3000
+        );
+        if (updRes.ok) persisted = true;
+      } else {
+        const createRes = await fetchWithTimeout(
+          `${sb.baseUrl}/auth/v1/admin/users`,
+          {
+            method: "POST",
+            headers: authHeaders,
+            body: JSON.stringify({
+              email: cleanEmail,
+              email_confirm: true,
+              user_metadata: {
+                full_name: params.partner.partnerName,
+                name: params.partner.partnerName,
+                superlingo_affiliate: affiliateMeta,
+              },
+            }),
+          },
+          3000
+        );
+        if (createRes.ok) persisted = true;
+      }
+    } catch {
+      // ignore auth metadata sync failure
+    }
+  }
+
+  // 2. Best-effort sync to optional partner columns on active users table
+  if (isValidEmail(cleanEmail)) {
+    try {
+      const activeTable = await resolveAvailableSupabaseUsersTable(sb);
+      if (activeTable) {
+        const res = await resilientSupabaseWrite({
+          url: `${sb.baseUrl}/rest/v1/${activeTable}?${sb.emailCol}=eq.${encodeURIComponent(cleanEmail)}`,
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: sb.serviceKey,
+            Authorization: `Bearer ${sb.serviceKey}`,
+            Accept: "application/json",
+          },
+          body: {
+            partner_code: params.partner.partnerCode,
+            affiliate_code: params.partner.partnerCode,
+            kode_mitra: params.partner.partnerCode,
+            is_affiliate: true,
+            is_partner: true,
+            updated_at: nowIso,
+          },
+        });
+        if (res.ok) persisted = true;
+      }
+    } catch {
+      // ignore if user table lacks affiliate columns
+    }
+  }
+
+  return persisted;
+}
+
+async function syncAttributionToSupabaseAuthMeta(params: {
+  env: AffiliateEnv;
+  attribution: AffiliateAttributionRecord;
+}): Promise<void> {
+  const sb = getSupabaseConfig(params.env);
+  if (!sb.configured || sb.keyRole === "anon" || !isValidEmail(params.attribution.buyerEmail)) {
+    return;
+  }
+  const authHeaders: Record<string, string> = {
+    apikey: sb.serviceKey,
+    Authorization: `Bearer ${sb.serviceKey}`,
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  };
+  try {
+    const listRes = await fetchWithTimeout(
+      `${sb.baseUrl}/auth/v1/admin/users?filter=${encodeURIComponent(
+        params.attribution.buyerEmail
+      )}&page=1&per_page=20`,
+      { method: "GET", headers: authHeaders },
+      3000
+    );
+    if (!listRes.ok) return;
+    const data = (await listRes.json().catch(() => null)) as {
+      users?: Array<{ id?: string; email?: string; user_metadata?: Record<string, unknown> }>;
+    } | null;
+    const match = (data?.users || []).find(
+      (u) =>
+        typeof u.email === "string" &&
+        u.email.trim().toLowerCase() === params.attribution.buyerEmail &&
+        u.id
+    );
+    if (!match?.id) return;
+    const prevMeta = match.user_metadata || {};
+    const existingAttr =
+      prevMeta.superlingo_referred_by && typeof prevMeta.superlingo_referred_by === "object"
+        ? (prevMeta.superlingo_referred_by as Record<string, unknown>)
+        : null;
+    if (existingAttr && typeof existingAttr.partnerCode === "string" && existingAttr.partnerCode) {
+      return; // preserve first-touch attribution
+    }
+    await fetchWithTimeout(
+      `${sb.baseUrl}/auth/v1/admin/users/${encodeURIComponent(match.id)}`,
+      {
+        method: "PUT",
+        headers: authHeaders,
+        body: JSON.stringify({
+          user_metadata: {
+            ...prevMeta,
+            superlingo_referred_by: {
+              partnerCode: params.attribution.partnerCode,
+              buyerUid: params.attribution.buyerUid,
+              buyerName: params.attribution.buyerName,
+              capturedAtMs: params.attribution.capturedAtMs,
+            },
+          },
+        }),
+      },
+      3000
+    );
+  } catch {
+    // ignore non-blocking auth metadata attribution failure
+  }
+}
+
+// Optional Node-side Firestore Admin SDK bridge (set from server.ts if running under Node with ADC)
+export interface NodeFirestoreAffiliateSnapshot {
+  affiliates: Array<Record<string, unknown>>;
+  affiliateCodes: Array<Record<string, unknown>>;
+  users: Array<Record<string, unknown>>;
+  affiliateReferrals: Array<Record<string, unknown>>;
+  affiliateWithdrawals: Array<Record<string, unknown>>;
+}
+
+type NodeFirestoreReaderFn = () => Promise<NodeFirestoreAffiliateSnapshot | null>;
+let nodeFirestoreReader: NodeFirestoreReaderFn | null = null;
+
+export function registerNodeFirestoreAffiliateReader(fn: NodeFirestoreReaderFn): void {
+  nodeFirestoreReader = fn;
+}
+
+let cachedFirestoreOAuthToken: {
+  token: string;
+  clientEmail: string;
+  expiresAtMs: number;
+} | null = null;
+
+function base64UrlToBytes(input: string): Uint8Array {
+  const clean = input.trim().replace(/\s+/g, "");
+  const padded =
+    clean.replace(/-/g, "+").replace(/_/g, "/") +
+    "=".repeat((4 - (clean.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function pemToArrayBuffer(pem: string): ArrayBuffer {
+  const normalized = pem
+    .replace(/\\n/g, "\n")
+    .replace(/-----BEGIN [^-]+-----/g, "")
+    .replace(/-----END [^-]+-----/g, "")
+    .replace(/\s+/g, "");
+  const bytes = base64UrlToBytes(normalized);
+  return bytes.slice().buffer as ArrayBuffer;
+}
+
+async function getFirestoreServiceAccountAccessToken(env: AffiliateEnv): Promise<string | null> {
+  const clientEmail = typeof env.FIREBASE_CLIENT_EMAIL === "string" ? env.FIREBASE_CLIENT_EMAIL.trim() : "";
+  const privateKeyPem = typeof env.FIREBASE_PRIVATE_KEY === "string" ? env.FIREBASE_PRIVATE_KEY.trim() : "";
+  if (!clientEmail || !privateKeyPem) return null;
+
+  const nowMs = Date.now();
+  if (
+    cachedFirestoreOAuthToken &&
+    cachedFirestoreOAuthToken.clientEmail === clientEmail &&
+    cachedFirestoreOAuthToken.expiresAtMs > nowMs + 60_000
+  ) {
+    return cachedFirestoreOAuthToken.token;
+  }
+
+  try {
+    const iat = Math.floor(nowMs / 1000);
+    const exp = iat + 3600;
+    const encoder = new TextEncoder();
+    const headerB64 = bytesToBase64Url(encoder.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })));
+    const claimB64 = bytesToBase64Url(
+      encoder.encode(
+        JSON.stringify({
+          iss: clientEmail,
+          scope: "https://www.googleapis.com/auth/datastore",
+          aud: "https://oauth2.googleapis.com/token",
+          iat,
+          exp,
+        })
+      )
+    );
+    const signingInput = `${headerB64}.${claimB64}`;
+    const key = await crypto.subtle.importKey(
+      "pkcs8",
+      pemToArrayBuffer(privateKeyPem),
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["sign"]
+    );
+    const sigBuf = await crypto.subtle.sign(
+      "RSASSA-PKCS1-v1_5",
+      key,
+      encoder.encode(signingInput)
+    );
+    const assertion = `${signingInput}.${bytesToBase64Url(new Uint8Array(sigBuf))}`;
+    const tokenRes = await fetchWithTimeout(
+      "https://oauth2.googleapis.com/token",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+          assertion,
+        }).toString(),
+      },
+      4500
+    );
+    if (!tokenRes.ok) return null;
+    const tokenData = (await tokenRes.json().catch(() => null)) as {
+      access_token?: string;
+      expires_in?: number;
+    } | null;
+    if (!tokenData?.access_token) return null;
+    cachedFirestoreOAuthToken = {
+      token: tokenData.access_token,
+      clientEmail,
+      expiresAtMs: nowMs + (Number(tokenData.expires_in) || 3500) * 1000,
+    };
+    return cachedFirestoreOAuthToken.token;
+  } catch {
+    return null;
+  }
+}
+
+function decodeFirestoreValue(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object") return undefined;
+  const v = raw as Record<string, unknown>;
+  if ("stringValue" in v) return v.stringValue;
+  if ("booleanValue" in v) return v.booleanValue;
+  if ("integerValue" in v) return Number(v.integerValue);
+  if ("doubleValue" in v) return Number(v.doubleValue);
+  if ("timestampValue" in v) return v.timestampValue;
+  if ("nullValue" in v) return null;
+  if ("mapValue" in v && v.mapValue && typeof v.mapValue === "object") {
+    const fields = (v.mapValue as { fields?: Record<string, unknown> }).fields || {};
+    const out: Record<string, unknown> = {};
+    for (const [k, fv] of Object.entries(fields)) {
+      out[k] = decodeFirestoreValue(fv);
+    }
+    return out;
+  }
+  if ("arrayValue" in v && v.arrayValue && typeof v.arrayValue === "object") {
+    const vals = (v.arrayValue as { values?: unknown[] }).values || [];
+    return vals.map(decodeFirestoreValue);
+  }
+  return undefined;
+}
+
+function decodeFirestoreDocument(doc: {
+  name?: string;
+  createTime?: string;
+  updateTime?: string;
+  fields?: Record<string, unknown>;
+}): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (doc.name) {
+    const parts = doc.name.split("/");
+    out._docId = parts[parts.length - 1] || "";
+  }
+  if (doc.createTime) out._createTime = doc.createTime;
+  if (doc.updateTime) out._updateTime = doc.updateTime;
+  for (const [k, v] of Object.entries(doc.fields || {})) {
+    out[k] = decodeFirestoreValue(v);
+  }
+  return out;
+}
+
+async function listFirestoreCollectionRest(params: {
+  projectId: string;
+  databaseId: string;
+  collectionName: string;
+  accessToken: string;
+}): Promise<Array<Record<string, unknown>>> {
+  const out: Array<Record<string, unknown>> = [];
+  let pageToken = "";
+  for (let page = 0; page < 4; page += 1) {
+    try {
+      const url = new URL(
+        `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          params.projectId
+        )}/databases/${encodeURIComponent(params.databaseId)}/documents/${encodeURIComponent(
+          params.collectionName
+        )}`
+      );
+      url.searchParams.set("pageSize", "300");
+      if (pageToken) url.searchParams.set("pageToken", pageToken);
+
+      const res = await fetchWithTimeout(
+        url.toString(),
+        {
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+            Authorization: `Bearer ${params.accessToken}`,
+          },
+        },
+        4500
+      );
+      if (!res.ok) break;
+      const json = (await res.json().catch(() => null)) as {
+        documents?: Array<{
+          name?: string;
+          createTime?: string;
+          updateTime?: string;
+          fields?: Record<string, unknown>;
+        }>;
+        nextPageToken?: string;
+      } | null;
+      if (Array.isArray(json?.documents)) {
+        for (const doc of json.documents) {
+          out.push(decodeFirestoreDocument(doc));
+        }
+      }
+      if (!json?.nextPageToken) break;
+      pageToken = json.nextPageToken;
+    } catch {
+      break;
+    }
+  }
+  return out;
+}
+
+function readFirstStr(row: Record<string, unknown>, keys: string[]): string {
+  for (const k of keys) {
+    const val = row[k];
+    if (typeof val === "string" && val.trim()) {
+      return val.trim();
+    }
+  }
+  return "";
+}
+
+function readFirstBool(row: Record<string, unknown>, keys: string[]): boolean | undefined {
+  for (const k of keys) {
+    const val = row[k];
+    if (typeof val === "boolean") return val;
+    if (typeof val === "string") {
+      const lower = val.trim().toLowerCase();
+      if (lower === "true" || lower === "1" || lower === "yes" || lower === "active" || lower === "aktif") {
+        return true;
+      }
+      if (lower === "false" || lower === "0" || lower === "no" || lower === "inactive" || lower === "nonaktif") {
+        return false;
+      }
+    }
+    if (typeof val === "number") {
+      return val !== 0;
+    }
+  }
+  return undefined;
+}
+
+function upsertDiscoveredPartner(
+  ledger: AffiliateLedgerStore,
+  candidate: {
+    partnerCode: string;
+    partnerUid?: string;
+    partnerEmail?: string;
+    partnerName?: string;
+    active?: boolean;
+    createdAtMs?: number;
+    updatedAtMs?: number;
+  }
+): void {
+  const code = sanitizePartnerCode(candidate.partnerCode);
+  if (!isValidPartnerCode(code)) return;
+  const cleanUid = (candidate.partnerUid || "").trim().slice(0, 128);
+  const cleanEmail = normalizeEmail(candidate.partnerEmail);
+  const rawName = (candidate.partnerName || "").trim().slice(0, 100);
+  const existing = ledger.partners[code];
+  const nowMs = Date.now();
+
+  if (!existing) {
+    ledger.partners[code] = {
+      partnerCode: code,
+      partnerUid: cleanUid,
+      partnerEmail: isValidEmail(cleanEmail) ? cleanEmail : "",
+      partnerName: rawName || (cleanEmail ? cleanEmail.split("@")[0] : "") || code,
+      active: candidate.active !== false,
+      commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
+      createdAtMs: candidate.createdAtMs && candidate.createdAtMs > 0 ? candidate.createdAtMs : nowMs,
+      updatedAtMs: candidate.updatedAtMs && candidate.updatedAtMs > 0 ? candidate.updatedAtMs : nowMs,
+    };
+    return;
+  }
+
+  const nextUid = existing.partnerUid || cleanUid;
+  const nextEmail = existing.partnerEmail || (isValidEmail(cleanEmail) ? cleanEmail : "");
+  const nextName =
+    existing.partnerName && existing.partnerName !== code
+      ? existing.partnerName
+      : rawName || existing.partnerName || code;
+
+  ledger.partners[code] = {
+    ...existing,
+    partnerUid: nextUid,
+    partnerEmail: nextEmail,
+    partnerName: nextName,
+    active: candidate.active === undefined ? existing.active !== false : candidate.active,
+    createdAtMs:
+      existing.createdAtMs > 0 && candidate.createdAtMs && candidate.createdAtMs > 0
+        ? Math.min(existing.createdAtMs, candidate.createdAtMs)
+        : existing.createdAtMs || candidate.createdAtMs || nowMs,
+    updatedAtMs: Math.max(existing.updatedAtMs || 0, candidate.updatedAtMs || 0),
+  };
+}
+
+interface DiscoveredAffiliateState {
+  ledger: AffiliateLedgerStore;
+  storageMode: "supabase" | "memory";
+  dataSources: string[];
+}
+
+async function discoverComprehensiveAffiliateState(
+  env: AffiliateEnv
+): Promise<DiscoveredAffiliateState> {
+  const { ledger: baseLedger, storageMode: initialStorageMode } = await readAffiliateLedger(env);
+  const ledger: AffiliateLedgerStore = {
+    version: 1,
+    partners: { ...baseLedger.partners },
+    attributions: { ...baseLedger.attributions },
+    closings: { ...baseLedger.closings },
+    payoutSettings: { ...baseLedger.payoutSettings },
+    withdrawals: { ...baseLedger.withdrawals },
+    updatedAtMs: baseLedger.updatedAtMs,
+  };
+
+  let storageMode = initialStorageMode;
+  const dataSources = new Set<string>();
+  if (initialStorageMode === "supabase") {
+    dataSources.add("Supabase");
+  }
+
+  const identityByUid = new Map<string, { email: string; name: string }>();
+  const identityByEmail = new Map<string, { uid: string; name: string }>();
+  const rememberIdentity = (uid: string, email: string, name: string) => {
+    const cleanUid = uid.trim();
+    const cleanEmail = normalizeEmail(email);
+    const cleanName = name.trim();
+    if (cleanUid) {
+      const prev = identityByUid.get(cleanUid);
+      identityByUid.set(cleanUid, {
+        email: cleanEmail && isValidEmail(cleanEmail) ? cleanEmail : prev?.email || "",
+        name: cleanName || prev?.name || "",
+      });
+    }
+    if (cleanEmail && isValidEmail(cleanEmail)) {
+      const prev = identityByEmail.get(cleanEmail);
+      identityByEmail.set(cleanEmail, {
+        uid: cleanUid || prev?.uid || "",
+        name: cleanName || prev?.name || "",
+      });
+    }
+  };
+
+  const sb = getSupabaseConfig(env);
+
+  // 1. Discover from Supabase (Auth Admin API + active user tables + dedicated affiliate tables)
+  if (sb.configured) {
+    const sbHeaders: Record<string, string> = {
+      apikey: sb.serviceKey,
+      Authorization: `Bearer ${sb.serviceKey}`,
+      Accept: "application/json",
+    };
+
+    const discoverSupabaseAuth = async () => {
+      if (sb.keyRole === "anon") return;
+      for (let page = 1; page <= 2; page += 1) {
+        try {
+          const res = await fetchWithTimeout(
+            `${sb.baseUrl}/auth/v1/admin/users?page=${page}&per_page=500`,
+            { method: "GET", headers: sbHeaders },
+            4000
+          );
+          if (!res.ok) break;
+          const data = (await res.json().catch(() => null)) as {
+            users?: Array<{
+              id?: string;
+              email?: string;
+              created_at?: string;
+              updated_at?: string;
+              user_metadata?: Record<string, unknown>;
+            }>;
+          } | null;
+          const list = Array.isArray(data?.users) ? data.users : [];
+          if (list.length > 0) {
+            storageMode = "supabase";
+            dataSources.add("Supabase Auth");
+          }
+          for (const u of list) {
+            const email = normalizeEmail(u.email);
+            const uid = typeof u.id === "string" ? u.id.trim() : "";
+            const meta = (u.user_metadata && typeof u.user_metadata === "object"
+              ? u.user_metadata
+              : {}) as Record<string, unknown>;
+            const name =
+              readFirstStr(meta, ["full_name", "name", "display_name", "displayName"]) ||
+              (email ? email.split("@")[0] : "");
+            if (email && !email.endsWith("@internal.local")) {
+              rememberIdentity(uid, email, name);
+            }
+
+            const affMeta =
+              meta.superlingo_affiliate &&
+              typeof meta.superlingo_affiliate === "object" &&
+              !Array.isArray(meta.superlingo_affiliate)
+                ? (meta.superlingo_affiliate as Record<string, unknown>)
+                : null;
+            if (affMeta) {
+              const code = sanitizePartnerCode(
+                readFirstStr(affMeta, ["partnerCode", "partner_code", "code"])
+              );
+              if (isValidPartnerCode(code)) {
+                upsertDiscoveredPartner(ledger, {
+                  partnerCode: code,
+                  partnerUid: readFirstStr(affMeta, ["partnerUid", "partner_uid", "uid"]) || uid,
+                  partnerEmail: readFirstStr(affMeta, ["partnerEmail", "partner_email", "email"]) || email,
+                  partnerName: readFirstStr(affMeta, ["partnerName", "partner_name", "displayName"]) || name,
+                  active: readFirstBool(affMeta, ["active", "is_active"]) ?? true,
+                  createdAtMs: parseTimestampMs(affMeta.createdAtMs) || parseTimestampMs(u.created_at),
+                  updatedAtMs: parseTimestampMs(affMeta.updatedAtMs) || parseTimestampMs(u.updated_at),
+                });
+              }
+            }
+
+            const directCode = sanitizePartnerCode(
+              readFirstStr(meta, [
+                "partnerCode",
+                "partner_code",
+                "affiliateCode",
+                "affiliate_code",
+                "kode_mitra",
+                "kodeMitra",
+              ])
+            );
+            if (isValidPartnerCode(directCode)) {
+              upsertDiscoveredPartner(ledger, {
+                partnerCode: directCode,
+                partnerUid: uid,
+                partnerEmail: email,
+                partnerName: name,
+                active: true,
+                createdAtMs: parseTimestampMs(u.created_at),
+                updatedAtMs: parseTimestampMs(u.updated_at),
+              });
+            }
+
+            const refMeta =
+              meta.superlingo_referred_by &&
+              typeof meta.superlingo_referred_by === "object" &&
+              !Array.isArray(meta.superlingo_referred_by)
+                ? (meta.superlingo_referred_by as Record<string, unknown>)
+                : null;
+            const referredCode = sanitizePartnerCode(
+              (refMeta && readFirstStr(refMeta, ["partnerCode", "partner_code"])) ||
+                readFirstStr(meta, ["referred_by", "referredBy", "referrer_code", "affiliate_ref"])
+            );
+            if (isValidEmail(email) && isValidPartnerCode(referredCode) && !ledger.attributions[email]) {
+              ledger.attributions[email] = {
+                buyerEmail: email,
+                buyerUid: uid,
+                buyerName: name,
+                partnerCode: referredCode,
+                capturedAtMs:
+                  (refMeta && parseTimestampMs(refMeta.capturedAtMs)) ||
+                  parseTimestampMs(u.created_at) ||
+                  Date.now(),
+                updatedAtMs: parseTimestampMs(u.updated_at) || Date.now(),
+              };
+            }
+          }
+          if (list.length < 500) break;
+        } catch {
+          break;
+        }
+      }
+    };
+
+    const discoverSupabaseUserTables = async () => {
+      const tableCandidates = Array.from(
+        new Set([sb.usersTable, "users", "profiles", "subscribers"])
+      );
+      for (const tbl of tableCandidates) {
+        try {
+          const res = await fetchWithTimeout(
+            `${sb.baseUrl}/rest/v1/${tbl}?select=*&limit=1000`,
+            { method: "GET", headers: sbHeaders },
+            3500
+          );
+          if (!res.ok) continue;
+          const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
+          if (!Array.isArray(rows)) continue;
+          storageMode = "supabase";
+          dataSources.add("Supabase");
+          let foundRealUserRows = false;
+          for (const row of rows) {
+            const rawEmail = readFirstStr(row, [
+              sb.emailCol,
+              "email",
+              "user_email",
+              "email_address",
+              "customer_email",
+            ]);
+            const email = normalizeEmail(rawEmail);
+            if (!email || email.endsWith("@internal.local")) continue;
+            foundRealUserRows = true;
+            const uid = readFirstStr(row, ["user_id", "uid", "auth_id", "id"]);
+            const name =
+              readFirstStr(row, [
+                "name",
+                "full_name",
+                "fullName",
+                "display_name",
+                "displayName",
+                "username",
+                "nama",
+              ]) || email.split("@")[0];
+            rememberIdentity(uid, email, name);
+
+            const explicitPartnerCode = sanitizePartnerCode(
+              readFirstStr(row, [
+                "partner_code",
+                "partnerCode",
+                "affiliate_code",
+                "affiliateCode",
+                "kode_mitra",
+                "kodeMitra",
+                "own_referral_code",
+                "my_referral_code",
+              ])
+            );
+            const flagPartner = readFirstBool(row, [
+              "is_affiliate",
+              "isAffiliate",
+              "is_partner",
+              "isPartner",
+              "is_mitra",
+              "affiliate_active",
+              "partner_active",
+            ]);
+            const roleStr = readFirstStr(row, ["role", "account_role"]).toLowerCase();
+            const isRolePartner =
+              roleStr === "partner" || roleStr === "affiliate" || roleStr === "mitra";
+            const fallbackReferralCode =
+              flagPartner === true || isRolePartner
+                ? sanitizePartnerCode(readFirstStr(row, ["referral_code", "referralCode", "ref_code"]))
+                : "";
+            const resolvedCode = explicitPartnerCode || fallbackReferralCode;
+
+            if (isValidPartnerCode(resolvedCode)) {
+              upsertDiscoveredPartner(ledger, {
+                partnerCode: resolvedCode,
+                partnerUid: uid,
+                partnerEmail: email,
+                partnerName: name,
+                active: flagPartner ?? true,
+                createdAtMs: parseTimestampMs(row.created_at ?? row.inserted_at),
+                updatedAtMs: parseTimestampMs(row.updated_at),
+              });
+            }
+
+            const referredByCode = sanitizePartnerCode(
+              readFirstStr(row, [
+                "referred_by",
+                "referredBy",
+                "referrer_code",
+                "referrerCode",
+                "invited_by",
+                "invitedBy",
+                "affiliate_ref",
+                "affiliateRef",
+                "href_code",
+                "sales_code",
+              ])
+            );
+            if (isValidEmail(email) && isValidPartnerCode(referredByCode) && !ledger.attributions[email]) {
+              ledger.attributions[email] = {
+                buyerEmail: email,
+                buyerUid: uid,
+                buyerName: name,
+                partnerCode: referredByCode,
+                capturedAtMs: parseTimestampMs(row.created_at) || Date.now(),
+                updatedAtMs: parseTimestampMs(row.updated_at) || Date.now(),
+              };
+            }
+          }
+          if (foundRealUserRows) break;
+        } catch {
+          // ignore table probe error
+        }
+      }
+    };
+
+    const discoverDedicatedAffiliateTables = async () => {
+      const partnerTables = ["affiliates", "affiliate_partners", "partners", "mitra", "affiliate_codes"];
+      for (const tbl of partnerTables) {
+        try {
+          const res = await fetchWithTimeout(
+            `${sb.baseUrl}/rest/v1/${tbl}?select=*&limit=1000`,
+            { method: "GET", headers: sbHeaders },
+            2500
+          );
+          if (!res.ok) continue;
+          const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
+          if (!Array.isArray(rows) || rows.length === 0) continue;
+          storageMode = "supabase";
+          dataSources.add(`Supabase (${tbl})`);
+          for (const row of rows) {
+            const code = sanitizePartnerCode(
+              readFirstStr(row, [
+                "partner_code",
+                "partnerCode",
+                "code",
+                "affiliate_code",
+                "affiliateCode",
+                "kode_mitra",
+                "kodeMitra",
+                "referral_code",
+                "slug",
+              ])
+            );
+            if (!isValidPartnerCode(code)) continue;
+            const uid = readFirstStr(row, [
+              "partner_uid",
+              "partnerUid",
+              "owner_uid",
+              "ownerUid",
+              "user_id",
+              "userId",
+              "uid",
+              "id",
+            ]);
+            const email = normalizeEmail(
+              readFirstStr(row, ["partner_email", "partnerEmail", "email", "user_email"])
+            );
+            const name = readFirstStr(row, [
+              "partner_name",
+              "partnerName",
+              "display_name",
+              "displayName",
+              "full_name",
+              "fullName",
+              "name",
+            ]);
+            const active = readFirstBool(row, ["active", "is_active", "isActive"]) ?? true;
+            upsertDiscoveredPartner(ledger, {
+              partnerCode: code,
+              partnerUid: uid,
+              partnerEmail: email,
+              partnerName: name,
+              active,
+              createdAtMs: parseTimestampMs(row.created_at ?? row.createdAt),
+              updatedAtMs: parseTimestampMs(row.updated_at ?? row.updatedAt),
+            });
+          }
+        } catch {
+          // ignore missing optional table
+        }
+      }
+    };
+
+    await Promise.all([
+      discoverSupabaseAuth(),
+      discoverSupabaseUserTables(),
+      discoverDedicatedAffiliateTables(),
+    ]);
+  }
+
+  // 2. Discover from Firestore (via Service Account REST API OR Node Admin SDK bridge)
+  const applyFirestoreSnapshot = (snap: {
+    affiliates: Array<Record<string, unknown>>;
+    affiliateCodes: Array<Record<string, unknown>>;
+    users: Array<Record<string, unknown>>;
+    affiliateReferrals: Array<Record<string, unknown>>;
+    affiliateWithdrawals: Array<Record<string, unknown>>;
+  }) => {
+    const hasAny =
+      snap.affiliates.length > 0 ||
+      snap.affiliateCodes.length > 0 ||
+      snap.affiliateReferrals.length > 0 ||
+      snap.affiliateWithdrawals.length > 0;
+    if (hasAny) {
+      dataSources.add("Firestore");
+    }
+
+    for (const u of snap.users) {
+      const uid = readFirstStr(u, ["uid", "_docId"]);
+      const email = normalizeEmail(readFirstStr(u, ["email"]));
+      const name = readFirstStr(u, ["fullName", "name", "displayName"]);
+      if (uid || isValidEmail(email)) {
+        rememberIdentity(uid, email, name);
+      }
+    }
+
+    for (const aff of snap.affiliates) {
+      const code = sanitizePartnerCode(readFirstStr(aff, ["partnerCode", "code"]));
+      if (!isValidPartnerCode(code)) continue;
+      const uid = readFirstStr(aff, ["uid", "_docId"]);
+      const idInfo = uid ? identityByUid.get(uid) : undefined;
+      const name = readFirstStr(aff, ["displayName", "partnerName", "fullName"]) || idInfo?.name || "";
+      upsertDiscoveredPartner(ledger, {
+        partnerCode: code,
+        partnerUid: uid,
+        partnerEmail: readFirstStr(aff, ["email", "partnerEmail"]) || idInfo?.email || "",
+        partnerName: name,
+        active: readFirstBool(aff, ["active"]) ?? true,
+        createdAtMs: parseTimestampMs(aff.createdAt ?? aff._createTime),
+        updatedAtMs: parseTimestampMs(aff.updatedAt ?? aff._updateTime),
+      });
+    }
+
+    for (const ac of snap.affiliateCodes) {
+      const code = sanitizePartnerCode(readFirstStr(ac, ["code", "_docId"]));
+      if (!isValidPartnerCode(code)) continue;
+      const ownerUid = readFirstStr(ac, ["ownerUid", "uid"]);
+      const idInfo = ownerUid ? identityByUid.get(ownerUid) : undefined;
+      upsertDiscoveredPartner(ledger, {
+        partnerCode: code,
+        partnerUid: ownerUid,
+        partnerEmail: idInfo?.email || "",
+        partnerName: idInfo?.name || "",
+        active: readFirstBool(ac, ["active"]) ?? true,
+        createdAtMs: parseTimestampMs(ac.createdAt ?? ac._createTime),
+        updatedAtMs: parseTimestampMs(ac._updateTime),
+      });
+    }
+
+    const existingBuyerUids = new Set(
+      Object.values(ledger.closings)
+        .map((c) => c.buyerUid)
+        .filter(Boolean)
+    );
+    const existingOrderRefs = new Set(
+      Object.values(ledger.closings)
+        .map((c) => c.orderRef.trim().toUpperCase())
+        .filter(Boolean)
+    );
+
+    for (const ref of snap.affiliateReferrals) {
+      const code = sanitizePartnerCode(readFirstStr(ref, ["partnerCode"]));
+      if (!isValidPartnerCode(code)) continue;
+      const buyerUid = readFirstStr(ref, ["buyerUid", "_docId"]);
+      const buyerUserInfo = buyerUid ? identityByUid.get(buyerUid) : undefined;
+      const buyerEmail = normalizeEmail(buyerUserInfo?.email || readFirstStr(ref, ["buyerEmail"]));
+      const buyerLabel =
+        readFirstStr(ref, ["buyerLabel"]) ||
+        maskBuyerLabel(buyerUserInfo?.name, buyerEmail) ||
+        "Member Premium";
+      const partnerUid = readFirstStr(ref, ["partnerUid"]);
+      const partnerInfo = partnerUid ? identityByUid.get(partnerUid) : undefined;
+      const status = readFirstStr(ref, ["status"]).toLowerCase();
+      const orderRef = readFirstStr(ref, ["orderRef"]) || `FS-${buyerUid.slice(0, 8)}`;
+
+      if (buyerEmail && isValidEmail(buyerEmail) && !ledger.attributions[buyerEmail]) {
+        ledger.attributions[buyerEmail] = {
+          buyerEmail,
+          buyerUid,
+          buyerName: buyerUserInfo?.name || buyerLabel,
+          partnerCode: code,
+          pendingOrderRef: orderRef,
+          capturedAtMs: parseTimestampMs(ref.createdAt ?? ref._createTime) || Date.now(),
+          updatedAtMs: parseTimestampMs(ref.updatedAt ?? ref._updateTime) || Date.now(),
+        };
+      }
+
+      if (status === "approved") {
+        const alreadyInClosings =
+          (buyerEmail && Boolean(ledger.closings[buyerEmail])) ||
+          (buyerUid && existingBuyerUids.has(buyerUid)) ||
+          (orderRef && existingOrderRefs.has(orderRef.trim().toUpperCase()));
+        if (!alreadyInClosings) {
+          const closingKey = isValidEmail(buyerEmail) ? buyerEmail : `uid:${buyerUid || orderRef}`;
+          const pricing = resolvePlanFromDurationOrId({ planId: readFirstStr(ref, ["planId"]) });
+          const priceIdr =
+            typeof ref.planPriceIdr === "number" && ref.planPriceIdr > 0
+              ? Math.round(ref.planPriceIdr)
+              : pricing.planPriceIdr;
+          const commissionIdr =
+            typeof ref.commissionIdr === "number" && ref.commissionIdr >= 0
+              ? Math.round(ref.commissionIdr)
+              : Math.round((priceIdr * AFFILIATE_DEFAULT_COMMISSION_RATE) / 100);
+          const approvedAtMs =
+            parseTimestampMs(ref.approvedAtMs) ||
+            parseTimestampMs(ref.updatedAt ?? ref._updateTime) ||
+            Date.now();
+          ledger.closings[closingKey] = {
+            id: `fs_${buyerUid || orderRef}`,
+            buyerEmail: isValidEmail(buyerEmail) ? buyerEmail : buyerLabel,
+            buyerUid,
+            buyerLabel,
+            partnerCode: code,
+            partnerUid,
+            partnerEmail: partnerInfo?.email || ledger.partners[code]?.partnerEmail || "",
+            partnerName: partnerInfo?.name || ledger.partners[code]?.partnerName || code,
+            planId: pricing.planId,
+            planLabel: readFirstStr(ref, ["planLabel"]) || pricing.planLabel,
+            planPriceIdr: priceIdr,
+            commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
+            commissionIdr,
+            status: "approved",
+            source: "admin_activate",
+            orderRef,
+            createdAtMs: parseTimestampMs(ref.createdAt ?? ref._createTime) || approvedAtMs,
+            approvedAtMs,
+          };
+          if (buyerUid) existingBuyerUids.add(buyerUid);
+          existingOrderRefs.add(orderRef.trim().toUpperCase());
+        }
+      }
+    }
+
+    for (const wd of snap.affiliateWithdrawals) {
+      const id = readFirstStr(wd, ["id", "_docId"]);
+      const partnerUid = readFirstStr(wd, ["partnerUid"]);
+      const partnerCode = sanitizePartnerCode(readFirstStr(wd, ["partnerCode"]));
+      const amountIdr =
+        typeof wd.amountIdr === "number" && Number.isFinite(wd.amountIdr)
+          ? Math.round(wd.amountIdr)
+          : 0;
+      if (!id || !partnerUid || amountIdr < 10000 || ledger.withdrawals[id]) continue;
+      const partnerInfo = identityByUid.get(partnerUid);
+      const rawStatus = readFirstStr(wd, ["status"]);
+      const status: AffiliateWithdrawalStatus =
+        rawStatus === "processing" || rawStatus === "completed" || rawStatus === "rejected"
+          ? rawStatus
+          : "pending_admin";
+      ledger.withdrawals[id] = {
+        id,
+        partnerUid,
+        partnerEmail: partnerInfo?.email || ledger.partners[partnerCode]?.partnerEmail || "",
+        partnerName:
+          partnerInfo?.name ||
+          ledger.partners[partnerCode]?.partnerName ||
+          readFirstStr(wd, ["accountHolderName"]) ||
+          partnerCode ||
+          "Mitra Superlingo",
+        partnerCode,
+        payoutType: readFirstStr(wd, ["payoutType"]) === "ewallet" ? "ewallet" : "bank",
+        providerName: readFirstStr(wd, ["providerName"]),
+        accountNumber: readFirstStr(wd, ["accountNumber"]),
+        accountHolderName: readFirstStr(wd, ["accountHolderName"]),
+        amountIdr,
+        status,
+        partnerNote: readFirstStr(wd, ["note"]) || undefined,
+        createdAtMs: parseTimestampMs(wd.createdAtMs ?? wd.createdAt ?? wd._createTime) || Date.now(),
+        updatedAtMs: parseTimestampMs(wd.updatedAt ?? wd._updateTime) || Date.now(),
+      };
+    }
+  };
+
+  let firestoreLoaded = false;
+  const fsToken = await getFirestoreServiceAccountAccessToken(env);
+  if (fsToken) {
+    const projectId =
+      (typeof env.FIREBASE_PROJECT_ID === "string" && env.FIREBASE_PROJECT_ID.trim()) ||
+      firebaseConfig.projectId ||
+      "gen-lang-client-0567877745";
+    const databaseId =
+      (typeof env.FIREBASE_DATABASE_ID === "string" && env.FIREBASE_DATABASE_ID.trim()) ||
+      firebaseConfig.firestoreDatabaseId ||
+      "(default)";
+    const [affiliates, affiliateCodes, users, affiliateReferrals, affiliateWithdrawals] =
+      await Promise.all([
+        listFirestoreCollectionRest({ projectId, databaseId, collectionName: "affiliates", accessToken: fsToken }),
+        listFirestoreCollectionRest({ projectId, databaseId, collectionName: "affiliateCodes", accessToken: fsToken }),
+        listFirestoreCollectionRest({ projectId, databaseId, collectionName: "users", accessToken: fsToken }),
+        listFirestoreCollectionRest({ projectId, databaseId, collectionName: "affiliateReferrals", accessToken: fsToken }),
+        listFirestoreCollectionRest({ projectId, databaseId, collectionName: "affiliateWithdrawals", accessToken: fsToken }),
+      ]);
+    applyFirestoreSnapshot({
+      affiliates,
+      affiliateCodes,
+      users,
+      affiliateReferrals,
+      affiliateWithdrawals,
+    });
+    firestoreLoaded = true;
+  }
+
+  if (!firestoreLoaded && nodeFirestoreReader) {
+    try {
+      const nodeSnap = await nodeFirestoreReader();
+      if (nodeSnap) {
+        applyFirestoreSnapshot(nodeSnap);
+      }
+    } catch {
+      // non-fatal Node Firestore fallback
+    }
+  }
+
+  // 3. Final enrichment pass: populate missing email/name on all partners from identity maps, payoutSettings, and withdrawals
+  for (const [code, partner] of Object.entries(ledger.partners)) {
+    const byUid = partner.partnerUid ? identityByUid.get(partner.partnerUid) : undefined;
+    const byEmail = partner.partnerEmail ? identityByEmail.get(partner.partnerEmail) : undefined;
+    const payout = partner.partnerUid ? ledger.payoutSettings[partner.partnerUid] : undefined;
+
+    const resolvedUid = partner.partnerUid || byEmail?.uid || "";
+    const resolvedEmail = partner.partnerEmail || byUid?.email || payout?.partnerEmail || "";
+    const resolvedName =
+      partner.partnerName && partner.partnerName !== code
+        ? partner.partnerName
+        : byUid?.name || byEmail?.name || payout?.accountHolderName || (resolvedEmail ? resolvedEmail.split("@")[0] : "") || code;
+
+    ledger.partners[code] = {
+      ...partner,
+      partnerUid: resolvedUid,
+      partnerEmail: resolvedEmail,
+      partnerName: resolvedName,
+    };
+  }
+
+  if (dataSources.size === 0) {
+    dataSources.add("Memori Sesi Server");
+  }
+
+  return {
+    ledger,
+    storageMode,
+    dataSources: Array.from(dataSources),
+  };
+}
+
 export async function registerAffiliatePartnerInStore(params: {
-  env: SupabaseActivationEnv;
+  env: AffiliateEnv;
   partnerCode: string;
   partnerUid: string;
   partnerEmail: string;
@@ -738,6 +2215,7 @@ export async function registerAffiliatePartnerInStore(params: {
     partnerUid: cleanUid || existing?.partnerUid || "",
     partnerEmail: cleanEmail || existing?.partnerEmail || "",
     partnerName: cleanName || existing?.partnerName || code,
+    active: true,
     commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
     createdAtMs: existing?.createdAtMs || nowMs,
     updatedAtMs: nowMs,
@@ -762,12 +2240,18 @@ export async function registerAffiliatePartnerInStore(params: {
     }
   }
 
-  const storageMode = await writeAffiliateLedger(params.env, ledger);
-  return { partner: nextRecord, storageMode };
+  const [ledgerMode, authOrRowSynced] = await Promise.all([
+    writeAffiliateLedger(params.env, ledger),
+    syncPartnerToSupabaseAuthAndTable({ env: params.env, partner: nextRecord }),
+  ]);
+  return {
+    partner: nextRecord,
+    storageMode: ledgerMode === "supabase" || authOrRowSynced ? "supabase" : "memory",
+  };
 }
 
 export async function recordBuyerAffiliateAttributionInStore(params: {
-  env: SupabaseActivationEnv;
+  env: AffiliateEnv;
   buyerEmail: string;
   buyerUid?: string;
   buyerName?: string;
@@ -832,7 +2316,10 @@ export async function recordBuyerAffiliateAttributionInStore(params: {
   };
 
   ledger.attributions[buyerEmail] = nextAttr;
-  const writeMode = await writeAffiliateLedger(params.env, ledger);
+  const [writeMode] = await Promise.all([
+    writeAffiliateLedger(params.env, ledger),
+    syncAttributionToSupabaseAuthMeta({ env: params.env, attribution: nextAttr }),
+  ]);
   return {
     recorded: true,
     attribution: nextAttr,
@@ -841,7 +2328,7 @@ export async function recordBuyerAffiliateAttributionInStore(params: {
 }
 
 export async function approveAffiliateCommissionForAdminActivation(params: {
-  env: SupabaseActivationEnv;
+  env: AffiliateEnv;
   buyerEmail: string;
   buyerName?: string;
   durationDays: number;
@@ -857,7 +2344,7 @@ export async function approveAffiliateCommissionForAdminActivation(params: {
     };
   }
 
-  const { ledger, storageMode: readMode } = await readAffiliateLedger(params.env);
+  const { ledger, storageMode: readMode } = await discoverComprehensiveAffiliateState(params.env);
 
   // Strict anti-duplication: if an approved closing already exists for this buyer, return immediately without adding commission
   const existingClosing = ledger.closings[cleanEmail];
@@ -956,9 +2443,9 @@ export async function approveAffiliateCommissionForAdminActivation(params: {
 }
 
 export async function getAffiliateRecapForAdmin(
-  env: SupabaseActivationEnv
+  env: AffiliateEnv
 ): Promise<AdminAffiliateRecapPayload> {
-  const { ledger, storageMode } = await readAffiliateLedger(env);
+  const { ledger, storageMode, dataSources } = await discoverComprehensiveAffiliateState(env);
 
   const referralCountByPartner = new Map<string, Set<string>>();
   for (const attr of Object.values(ledger.attributions)) {
@@ -989,7 +2476,7 @@ export async function getAffiliateRecapForAdmin(
     closingsByPartner.set(enriched.partnerCode, list);
 
     const refSet = referralCountByPartner.get(enriched.partnerCode) || new Set<string>();
-    refSet.add(enriched.buyerEmail);
+    refSet.add(enriched.buyerEmail || enriched.buyerUid || enriched.id);
     referralCountByPartner.set(enriched.partnerCode, refSet);
   }
 
@@ -1007,6 +2494,7 @@ export async function getAffiliateRecapForAdmin(
   let partnersWithClosings = 0;
 
   for (const code of allPartnerCodes) {
+    if (!isValidPartnerCode(code)) continue;
     const meta = ledger.partners[code];
     const partnerClosings = (closingsByPartner.get(code) || []).sort(
       (a, b) => b.approvedAtMs - a.approvedAtMs
@@ -1026,11 +2514,20 @@ export async function getAffiliateRecapForAdmin(
     totalVolumeIdr += partnerVolume;
     totalCommissionIdr += partnerCommission;
 
+    const registeredAtMs =
+      meta?.createdAtMs && meta.createdAtMs > 0
+        ? meta.createdAtMs
+        : meta?.updatedAtMs && meta.updatedAtMs > 0
+          ? meta.updatedAtMs
+          : partnerClosings[partnerClosings.length - 1]?.createdAtMs || null;
+
     partners.push({
       partnerCode: code,
       partnerUid: meta?.partnerUid || partnerClosings[0]?.partnerUid || "",
       partnerEmail: meta?.partnerEmail || partnerClosings[0]?.partnerEmail || "",
       partnerName: meta?.partnerName || partnerClosings[0]?.partnerName || code,
+      status: meta?.active === false ? "inactive" : "active",
+      registeredAtMs,
       commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
       closingCount: partnerClosings.length,
       referredUserCount: referralCountByPartner.get(code)?.size || partnerClosings.length,
@@ -1048,7 +2545,10 @@ export async function getAffiliateRecapForAdmin(
     if (b.closingCount !== a.closingCount) {
       return b.closingCount - a.closingCount;
     }
-    return (b.lastClosingAtMs || 0) - (a.lastClosingAtMs || 0);
+    if (b.referredUserCount !== a.referredUserCount) {
+      return b.referredUserCount - a.referredUserCount;
+    }
+    return (b.registeredAtMs || b.lastClosingAtMs || 0) - (a.registeredAtMs || a.lastClosingAtMs || 0);
   });
 
   const withdrawals = Object.values(ledger.withdrawals).sort(
@@ -1065,6 +2565,7 @@ export async function getAffiliateRecapForAdmin(
 
   return {
     storageMode,
+    dataSources,
     totals: {
       totalPartners: partners.length,
       partnersWithClosings,
@@ -1106,7 +2607,7 @@ function findPartnerMatchesForIdentity(
 }
 
 export async function saveAffiliatePayoutSettingInStore(params: {
-  env: SupabaseActivationEnv;
+  env: AffiliateEnv;
   uid: string;
   email: string;
   partnerCode?: string;
@@ -1163,7 +2664,7 @@ export async function saveAffiliatePayoutSettingInStore(params: {
 }
 
 export async function requestAffiliateWithdrawalInStore(params: {
-  env: SupabaseActivationEnv;
+  env: AffiliateEnv;
   uid: string;
   email: string;
   partnerName?: string;
@@ -1191,10 +2692,17 @@ export async function requestAffiliateWithdrawalInStore(params: {
     throw new Error("Nominal penarikan melebihi batas per transaksi.");
   }
 
-  const { ledger } = await readAffiliateLedger(params.env);
+  const [{ ledger: discoveredLedger }, { ledger }] = await Promise.all([
+    discoverComprehensiveAffiliateState(params.env),
+    readAffiliateLedger(params.env),
+  ]);
   const payoutSetting =
     ledger.payoutSettings[cleanUid] ||
+    discoveredLedger.payoutSettings[cleanUid] ||
     Object.values(ledger.payoutSettings).find(
+      (item) => cleanEmail && item.partnerEmail === cleanEmail
+    ) ||
+    Object.values(discoveredLedger.payoutSettings).find(
       (item) => cleanEmail && item.partnerEmail === cleanEmail
     );
 
@@ -1203,7 +2711,7 @@ export async function requestAffiliateWithdrawalInStore(params: {
   }
 
   const { matchedPartnerCodes, matchedPartnerName } = findPartnerMatchesForIdentity(
-    ledger,
+    discoveredLedger,
     cleanUid,
     cleanEmail
   );
@@ -1213,7 +2721,7 @@ export async function requestAffiliateWithdrawalInStore(params: {
   }
 
   let approvedTotalIdr = 0;
-  for (const item of Object.values(ledger.closings)) {
+  for (const item of Object.values(discoveredLedger.closings)) {
     const matchesOwner =
       (cleanUid && item.partnerUid && item.partnerUid === cleanUid) ||
       (cleanEmail && item.partnerEmail && item.partnerEmail === cleanEmail) ||
@@ -1224,7 +2732,7 @@ export async function requestAffiliateWithdrawalInStore(params: {
   }
 
   let committedWithdrawalsIdr = 0;
-  for (const wd of Object.values(ledger.withdrawals)) {
+  for (const wd of Object.values(discoveredLedger.withdrawals)) {
     const matchesOwner =
       (cleanUid && wd.partnerUid === cleanUid) ||
       (cleanEmail && wd.partnerEmail === cleanEmail);
@@ -1290,7 +2798,7 @@ export async function requestAffiliateWithdrawalInStore(params: {
 }
 
 export async function updateAffiliateWithdrawalStatusByAdmin(params: {
-  env: SupabaseActivationEnv;
+  env: AffiliateEnv;
   withdrawalId: string;
   status: AffiliateWithdrawalStatus;
   adminNote?: string;
@@ -1310,7 +2818,11 @@ export async function updateAffiliateWithdrawalStatusByAdmin(params: {
       : "pending_admin";
 
   const { ledger } = await readAffiliateLedger(params.env);
-  const existing = ledger.withdrawals[cleanId];
+  let existing = ledger.withdrawals[cleanId];
+  if (!existing) {
+    const discovered = await discoverComprehensiveAffiliateState(params.env);
+    existing = discovered.ledger.withdrawals[cleanId];
+  }
   if (!existing) {
     throw new Error("Data pengajuan penarikan komisi tidak ditemukan.");
   }
@@ -1336,7 +2848,7 @@ export async function updateAffiliateWithdrawalStatusByAdmin(params: {
 }
 
 export async function getOwnAffiliateClosingsForPartner(params: {
-  env: SupabaseActivationEnv;
+  env: AffiliateEnv;
   uid: string;
   email: string;
 }): Promise<{
@@ -1348,7 +2860,7 @@ export async function getOwnAffiliateClosingsForPartner(params: {
 }> {
   const cleanUid = (params.uid || "").trim();
   const cleanEmail = normalizeEmail(params.email);
-  const { ledger, storageMode } = await readAffiliateLedger(params.env);
+  const { ledger, storageMode } = await discoverComprehensiveAffiliateState(params.env);
 
   const { matchedPartnerCodes } = findPartnerMatchesForIdentity(ledger, cleanUid, cleanEmail);
 
@@ -1408,7 +2920,7 @@ export async function getOwnAffiliateClosingsForPartner(params: {
 }
 
 export async function resolveAffiliatePartnerPublicInfo(params: {
-  env: SupabaseActivationEnv;
+  env: AffiliateEnv;
   partnerCode?: string | null;
   buyerEmail?: string | null;
 }): Promise<{
@@ -1423,7 +2935,7 @@ export async function resolveAffiliatePartnerPublicInfo(params: {
       return null;
     }
 
-    const { ledger } = await readAffiliateLedger(params.env);
+    const { ledger } = await discoverComprehensiveAffiliateState(params.env);
 
     let resolvedCode = isValidPartnerCode(requestedCode) ? requestedCode : "";
     if (!resolvedCode && isValidEmail(buyerEmail)) {

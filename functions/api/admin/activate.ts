@@ -7,12 +7,13 @@ import {
 import {
   approveAffiliateCommissionForAdminActivation,
   type AdminActivationCommissionResult,
+  type AffiliateEnv,
 } from "../../../shared/affiliate";
 import { buildCorsHeaders } from "../../../shared/edgeAuthEmail";
 
 interface AdminActivateContext {
   request: Request;
-  env: AdminEnv;
+  env: AdminEnv & AffiliateEnv;
 }
 
 function jsonRes(

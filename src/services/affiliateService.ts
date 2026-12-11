@@ -177,6 +177,7 @@ export async function syncPartnerToBackend(params: {
     if (!idToken) return;
     await fetch(buildApiUrl("/api/affiliate/register-partner"), {
       method: "POST",
+      keepalive: true,
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
@@ -209,6 +210,7 @@ export async function syncReferralAttributionToBackend(params: {
     if (!idToken) return;
     await fetch(buildApiUrl("/api/affiliate/attribute"), {
       method: "POST",
+      keepalive: true,
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
@@ -332,6 +334,8 @@ export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRec
       cache: "no-store",
       headers: {
         Accept: "application/json",
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        Pragma: "no-cache",
         Authorization: `Bearer ${idToken}`,
       },
     });
@@ -822,10 +826,14 @@ export async function activatePartnerAccount(params: {
     handleFirestoreError(error, OperationType.WRITE, `affiliates/${uid}`);
   }
 
-  void syncPartnerToBackend({
-    partnerCode: profilePayload.partnerCode,
-    displayName: profilePayload.displayName,
-  });
+  try {
+    await syncPartnerToBackend({
+      partnerCode: profilePayload.partnerCode,
+      displayName: profilePayload.displayName,
+    });
+  } catch {
+    // non-blocking sync fallback
+  }
 
   return profilePayload;
 }

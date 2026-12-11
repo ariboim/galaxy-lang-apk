@@ -387,6 +387,7 @@ export function AdminDashboardPage({
   const [notifStatusLoading, setNotifStatusLoading] = useState(false);
   const [affiliateRecap, setAffiliateRecap] = useState<AdminAffiliateRecapPayload | null>(null);
   const [affiliateRecapLoading, setAffiliateRecapLoading] = useState(false);
+  const [affiliateRecapError, setAffiliateRecapError] = useState<string | null>(null);
   const [updatingWithdrawalId, setUpdatingWithdrawalId] = useState<string | null>(null);
   const [notifTestScope, setNotifTestScope] = useState<
     "webhook_pipeline" | "active_subscriptions" | "target" | "current_device"
@@ -533,18 +534,45 @@ export function AdminDashboardPage({
     }
   }, [adminToken]);
 
-  const loadAffiliateRecap = useCallback(async () => {
-    if (!adminToken) return;
-    setAffiliateRecapLoading(true);
-    try {
-      const recap = await fetchAdminAffiliateRecap(adminToken);
-      setAffiliateRecap(recap);
-    } catch {
-      // keep existing recap safely without interrupting user management
-    } finally {
-      setAffiliateRecapLoading(false);
-    }
-  }, [adminToken]);
+  const loadAffiliateRecap = useCallback(
+    async (isManual = false) => {
+      if (!adminToken) return;
+      setAffiliateRecapLoading(true);
+      if (isManual) {
+        setAffiliateRecapError(null);
+      }
+      try {
+        const recap = await fetchAdminAffiliateRecap(adminToken);
+        setAffiliateRecap(recap);
+        setAffiliateRecapError(null);
+        if (isManual) {
+          showToast(
+            "success",
+            "Rekap Mitra Diperbarui",
+            `${recap.totals.totalPartners} mitra terdaftar · ${recap.totals.totalClosings} closing sah berhasil dimuat ulang.`
+          );
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "Gagal memuat rekap program mitra.";
+        if (
+          msg.toLowerCase().includes("sesi admin") ||
+          msg.toLowerCase().includes("kedaluwarsa")
+        ) {
+          setAdminToken(null);
+          setLoginError("Sesi admin telah berakhir. Silakan login kembali.");
+          return;
+        }
+        setAffiliateRecapError(msg);
+        if (isManual) {
+          showToast("error", "Gagal Memuat Rekap Mitra", msg);
+        }
+      } finally {
+        setAffiliateRecapLoading(false);
+      }
+    },
+    [adminToken, setAdminToken, showToast]
+  );
 
   const handleUpdateAffiliateWithdrawalStatus = async (
     withdrawalId: string,
@@ -622,16 +650,19 @@ export function AdminDashboardPage({
     const handleFocusOrVisibility = () => {
       if (document.visibilityState === "visible") {
         void loadUsers({ silent: true, force: true });
+        void loadAffiliateRecap(false);
       }
     };
 
     const handleOnline = () => {
       void loadUsers({ silent: true, force: true });
+      void loadAffiliateRecap(false);
     };
 
     const handleStorageEvent = (event: StorageEvent) => {
       if (event.key === ADMIN_SYNC_PING_STORAGE_KEY) {
         void loadUsers({ silent: true, force: true });
+        void loadAffiliateRecap(false);
       }
     };
 
@@ -646,6 +677,7 @@ export function AdminDashboardPage({
         channel = new BroadcastChannel("superlingo-admin-sync");
         channel.onmessage = () => {
           void loadUsers({ silent: true, force: true });
+          void loadAffiliateRecap(false);
         };
       } catch {
         channel = null;
@@ -662,7 +694,7 @@ export function AdminDashboardPage({
         channel.close();
       }
     };
-  }, [adminToken, loadUsers]);
+  }, [adminToken, loadAffiliateRecap, loadNotifStatus, loadUsers]);
 
   const handleLoginSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -719,6 +751,8 @@ export function AdminDashboardPage({
     setNotifStatus(null);
     setNotifTestResult(null);
     setNotifTesting(false);
+    setAffiliateRecap(null);
+    setAffiliateRecapError(null);
   };
 
   const handleRunPushNotificationTest = async (e: FormEvent) => {
@@ -2115,7 +2149,8 @@ export function AdminDashboardPage({
         <AdminAffiliateRecapSection
           recap={affiliateRecap}
           loading={affiliateRecapLoading}
-          onRefresh={() => void loadAffiliateRecap()}
+          error={affiliateRecapError}
+          onRefresh={() => void loadAffiliateRecap(true)}
           onUpdateWithdrawalStatus={handleUpdateAffiliateWithdrawalStatus}
           updatingWithdrawalId={updatingWithdrawalId}
         />

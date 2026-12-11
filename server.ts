@@ -7,6 +7,7 @@ import { fileURLToPath } from "url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
+import { getFirestore } from "firebase-admin/firestore";
 import firebaseConfig from "./firebase-applet-config.json" with { type: "json" };
 import {
   activateVerifiedPaymentInSupabase,
@@ -40,11 +41,13 @@ import {
   getOwnAffiliateClosingsForPartner,
   recordBuyerAffiliateAttributionInStore,
   registerAffiliatePartnerInStore,
+  registerNodeFirestoreAffiliateReader,
   requestAffiliateWithdrawalInStore,
   resolveAffiliatePartnerPublicInfo,
   saveAffiliatePayoutSettingInStore,
   updateAffiliateWithdrawalStatusByAdmin,
   type AdminActivationCommissionResult,
+  type AffiliateEnv,
   type AffiliatePayoutType,
   type AffiliateWithdrawalStatus,
 } from "./shared/affiliate.ts";
@@ -96,6 +99,60 @@ const firebaseAdminApp =
         projectId: firebaseConfig.projectId,
       });
 const firebaseAdminAuth = getAuth(firebaseAdminApp);
+
+registerNodeFirestoreAffiliateReader(async () => {
+  const readCollection = async (fsDb: ReturnType<typeof getFirestore>, colName: string) => {
+    try {
+      const snap = await fsDb.collection(colName).limit(1000).get();
+      return snap.docs.map((docSnap) => ({
+        _docId: docSnap.id,
+        _createTime: docSnap.createTime ? docSnap.createTime.toMillis() : undefined,
+        _updateTime: docSnap.updateTime ? docSnap.updateTime.toMillis() : undefined,
+        ...(docSnap.data() as Record<string, unknown>),
+      }));
+    } catch {
+      return [];
+    }
+  };
+
+  let fsDb = firebaseConfig.firestoreDatabaseId
+    ? getFirestore(firebaseAdminApp, firebaseConfig.firestoreDatabaseId)
+    : getFirestore(firebaseAdminApp);
+
+  let [affiliates, affiliateCodes, users, affiliateReferrals, affiliateWithdrawals] =
+    await Promise.all([
+      readCollection(fsDb, "affiliates"),
+      readCollection(fsDb, "affiliateCodes"),
+      readCollection(fsDb, "users"),
+      readCollection(fsDb, "affiliateReferrals"),
+      readCollection(fsDb, "affiliateWithdrawals"),
+    ]);
+
+  if (
+    firebaseConfig.firestoreDatabaseId &&
+    affiliates.length === 0 &&
+    affiliateCodes.length === 0 &&
+    users.length === 0
+  ) {
+    fsDb = getFirestore(firebaseAdminApp);
+    [affiliates, affiliateCodes, users, affiliateReferrals, affiliateWithdrawals] =
+      await Promise.all([
+        readCollection(fsDb, "affiliates"),
+        readCollection(fsDb, "affiliateCodes"),
+        readCollection(fsDb, "users"),
+        readCollection(fsDb, "affiliateReferrals"),
+        readCollection(fsDb, "affiliateWithdrawals"),
+      ]);
+  }
+
+  return {
+    affiliates,
+    affiliateCodes,
+    users,
+    affiliateReferrals,
+    affiliateWithdrawals,
+  };
+});
 
 function escapeHtml(raw: string): string {
   return raw
@@ -2124,7 +2181,7 @@ Include:
     }
   });
 
-  const getServerAdminEnv = (): AdminEnv & NotificationEnv => ({
+  const getServerAdminEnv = (): AdminEnv & NotificationEnv & AffiliateEnv => ({
     ADMIN_USERNAME: process.env.ADMIN_USERNAME,
     ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
     ADMIN_PASSWORD_HASH: process.env.ADMIN_PASSWORD_HASH,
@@ -2137,6 +2194,7 @@ Include:
     SUPABASE_EMAIL_COLUMN: process.env.SUPABASE_EMAIL_COLUMN,
     SUPABASE_ACTIVE_STATUS: process.env.SUPABASE_ACTIVE_STATUS,
     FIREBASE_PROJECT_ID: process.env.FIREBASE_PROJECT_ID,
+    FIREBASE_DATABASE_ID: process.env.FIREBASE_DATABASE_ID,
     WEB_PUSH_VAPID_PUBLIC_KEY: process.env.WEB_PUSH_VAPID_PUBLIC_KEY,
     WEB_PUSH_VAPID_PRIVATE_KEY: process.env.WEB_PUSH_VAPID_PRIVATE_KEY,
     WEB_PUSH_SUBJECT: process.env.WEB_PUSH_SUBJECT,
@@ -2459,7 +2517,9 @@ Include:
     }
 
     try {
-      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Expires", "0");
       const recap = await getAffiliateRecapForAdmin(env);
       res.json({
         ok: true,
@@ -2577,7 +2637,9 @@ Include:
         return;
       }
 
-      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Expires", "0");
       const result = await getOwnAffiliateClosingsForPartner({
         env: getServerAdminEnv(),
         uid: decoded.uid,

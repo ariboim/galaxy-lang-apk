@@ -1836,7 +1836,8 @@ export async function fetchAdminAffiliateRecap(
       signal,
       headers: {
         Accept: "application/json",
-        "Cache-Control": "no-cache",
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        Pragma: "no-cache",
         Authorization: `Bearer ${token}`,
       },
     },

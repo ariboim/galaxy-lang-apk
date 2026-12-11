@@ -9,6 +9,7 @@ import {
   resolveAffiliatePartnerPublicInfo,
   saveAffiliatePayoutSettingInStore,
   updateAffiliateWithdrawalStatusByAdmin,
+  type AffiliateEnv,
   type AffiliatePayoutType,
   type AffiliateWithdrawalStatus,
 } from "./affiliate.ts";
@@ -16,7 +17,7 @@ import { buildCorsHeaders, verifyFirebaseIdTokenEdge } from "./edgeAuthEmail.ts"
 
 export interface EdgeAffiliateContext {
   request: Request;
-  env: AdminEnv & { FIREBASE_PROJECT_ID?: string };
+  env: AdminEnv & AffiliateEnv;
 }
 
 function jsonResponse(
@@ -28,7 +29,9 @@ function jsonResponse(
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
+      "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+      Pragma: "no-cache",
+      Expires: "0",
       ...buildCorsHeaders(request),
     },
   });
