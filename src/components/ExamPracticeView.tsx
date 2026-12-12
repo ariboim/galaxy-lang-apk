@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Award,
+  BookOpen,
   CheckCircle2,
   ClipboardCheck,
   Info,
@@ -15,6 +16,7 @@ import {
   calculateExamScoreSimulation,
   EXAM_XP_REWARD,
   getExamProfileForLanguage,
+  getRecommendedAudioRate,
   resolveDefaultExamTrack,
   type ExamTrackMode,
 } from "../data/examPracticeData";
@@ -33,6 +35,7 @@ const TRACK_OPTIONS: Array<{ id: ExamTrackMode; label: string }> = [
   { id: "beginner", label: "Dasar" },
   { id: "intermediate", label: "Menengah" },
   { id: "advanced", label: "Lanjut" },
+  { id: "kids", label: "For Kids" },
 ];
 
 export function ExamPracticeView({
@@ -48,21 +51,52 @@ export function ExamPracticeView({
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<Array<number | null>>([]);
   const [isFinished, setIsFinished] = useState(false);
-  const [speakingStimulus, setSpeakingStimulus] = useState(false);
+  const [isTransitioning, setIsTransitioning] = useState(false);
+  const [speakingTarget, setSpeakingTarget] = useState<"stimulus" | "passage" | null>(
+    null
+  );
   const [bannerFailed, setBannerFailed] = useState(false);
   const [xpClaimedThisSession, setXpClaimedThisSession] = useState(false);
   const [xpNoticeError, setXpNoticeError] = useState<string | null>(null);
 
   const claimedSessionKeysRef = useRef<Set<string>>(new Set());
+  const transitionTimerRef = useRef<number | null>(null);
+  const prevActiveLevelRef = useRef<DifficultyLevel>(activeLevel);
 
   const profile = useMemo(() => getExamProfileForLanguage(language), [language]);
 
-  const questions = useMemo(
-    () => buildExamPracticeSession(language, track, sessionSeed),
-    [language, track, sessionSeed]
-  );
+  const questions = useMemo(() => {
+    try {
+      return buildExamPracticeSession(language, track, sessionSeed);
+    } catch {
+      return buildExamPracticeSession(null, "standard", 0);
+    }
+  }, [language, track, sessionSeed]);
 
   const sessionKey = `${language.code}::${track}::${sessionSeed}`;
+  const activeTrackLabel = useMemo(
+    () => TRACK_OPTIONS.find((opt) => opt.id === track)?.label || "Campuran Tes",
+    [track]
+  );
+
+  // Sync automatically if user changes global level selector externally
+  useEffect(() => {
+    if (prevActiveLevelRef.current !== activeLevel) {
+      prevActiveLevelRef.current = activeLevel;
+      try {
+        stopSpeaking();
+        setSpeakingTarget(null);
+        setTrack(resolveDefaultExamTrack(activeLevel));
+        setCurrentIndex(0);
+        setAnswers([]);
+        setIsFinished(false);
+        setXpClaimedThisSession(false);
+        setXpNoticeError(null);
+      } catch {
+        // ignore external sync error
+      }
+    }
+  }, [activeLevel]);
 
   // Reset session safely whenever active language changes
   useEffect(() => {
@@ -71,6 +105,7 @@ export function ExamPracticeView({
     setIsFinished(false);
     setXpClaimedThisSession(false);
     setXpNoticeError(null);
+    setSpeakingTarget(null);
     try {
       stopSpeaking();
     } catch {
@@ -78,8 +113,12 @@ export function ExamPracticeView({
     }
   }, [language.code]);
 
+  // Cleanup audio and transition timer on unmount
   useEffect(() => {
     return () => {
+      if (transitionTimerRef.current !== null) {
+        window.clearTimeout(transitionTimerRef.current);
+      }
       try {
         stopSpeaking();
       } catch {
@@ -95,43 +134,66 @@ export function ExamPracticeView({
 
   const simulationResult = useMemo(() => {
     if (!isFinished) return null;
-    return calculateExamScoreSimulation({
-      language,
-      questions,
-      answers,
-      track,
-    });
+    try {
+      return calculateExamScoreSimulation({
+        language,
+        questions,
+        answers,
+        track,
+      });
+    } catch {
+      return calculateExamScoreSimulation({
+        language: null,
+        questions: [],
+        answers: [],
+        track,
+      });
+    }
   }, [answers, isFinished, language, questions, track]);
 
-  const handlePlayStimulus = useCallback(
-    (text?: string) => {
+  const handlePlayAudio = useCallback(
+    (text: string | undefined, target: "stimulus" | "passage") => {
       if (!text) return;
       try {
+        const rate = currentQuestion?.recommendedRate || getRecommendedAudioRate(track);
         speakNativeText(
           text,
           language.speechLang,
-          () => setSpeakingStimulus(true),
-          () => setSpeakingStimulus(false)
+          () => setSpeakingTarget(target),
+          () => setSpeakingTarget(null),
+          {
+            rate,
+            onError: () => setSpeakingTarget(null),
+          }
         );
       } catch {
-        setSpeakingStimulus(false);
+        setSpeakingTarget(null);
       }
     },
-    [language.speechLang]
+    [currentQuestion?.recommendedRate, language.speechLang, track]
   );
 
   const handleSelectTrack = (nextTrack: ExamTrackMode) => {
     try {
       stopSpeaking();
+      setSpeakingTarget(null);
+      if (transitionTimerRef.current !== null) {
+        window.clearTimeout(transitionTimerRef.current);
+      }
+      setIsTransitioning(true);
+      setTrack(nextTrack);
+      setCurrentIndex(0);
+      setAnswers([]);
+      setIsFinished(false);
+      setXpClaimedThisSession(false);
+      setXpNoticeError(null);
+      transitionTimerRef.current = window.setTimeout(() => {
+        setIsTransitioning(false);
+        transitionTimerRef.current = null;
+      }, 170);
     } catch {
-      // ignore
+      setIsTransitioning(false);
     }
-    setTrack(nextTrack);
-    setCurrentIndex(0);
-    setAnswers([]);
-    setIsFinished(false);
-    setXpClaimedThisSession(false);
-    setXpNoticeError(null);
   };
 
   const handleSelectAnswer = (optionIdx: number) => {
@@ -146,6 +208,7 @@ export function ExamPracticeView({
   const handleAdvanceOrFinish = () => {
     try {
       stopSpeaking();
+      setSpeakingTarget(null);
     } catch {
       // ignore
     }
@@ -172,15 +235,24 @@ export function ExamPracticeView({
   const handleStartNewSession = () => {
     try {
       stopSpeaking();
+      setSpeakingTarget(null);
+      if (transitionTimerRef.current !== null) {
+        window.clearTimeout(transitionTimerRef.current);
+      }
+      setIsTransitioning(true);
+      setSessionSeed((s) => s + 1);
+      setCurrentIndex(0);
+      setAnswers([]);
+      setIsFinished(false);
+      setXpClaimedThisSession(false);
+      setXpNoticeError(null);
+      transitionTimerRef.current = window.setTimeout(() => {
+        setIsTransitioning(false);
+        transitionTimerRef.current = null;
+      }, 170);
     } catch {
-      // ignore
+      setIsTransitioning(false);
     }
-    setSessionSeed((s) => s + 1);
-    setCurrentIndex(0);
-    setAnswers([]);
-    setIsFinished(false);
-    setXpClaimedThisSession(false);
-    setXpNoticeError(null);
   };
 
   const progressPct = Math.round(
@@ -188,6 +260,11 @@ export function ExamPracticeView({
       Math.max(1, questions.length)) *
       100
   );
+
+  const isKidsPresentation = track === "kids" || Boolean(currentQuestion?.emojiCue);
+  const currentRate = currentQuestion?.recommendedRate || getRecommendedAudioRate(track);
+  const audioTempoNote =
+    currentRate <= 0.87 ? "Tempo lambat & jelas" : currentRate < 0.98 ? "Tempo percakapan" : "Tempo alami ujian";
 
   return (
     <div className="w-full min-w-0 max-w-full space-y-5">
@@ -208,7 +285,7 @@ export function ExamPracticeView({
               {language.flag} {language.name}
             </span>
             <span aria-hidden="true">·</span>
-            <span>{profile.examShortName}</span>
+            <span>{profile.tierLabels[track]}</span>
             <span aria-hidden="true">·</span>
             <span className="text-emerald-700 font-extrabold tabular-nums">
               +{EXAM_XP_REWARD} XP / Sesi
@@ -234,7 +311,7 @@ export function ExamPracticeView({
               <div
                 role="tablist"
                 aria-label="Pilih fokus tingkat latihan ujian"
-                className="inline-flex flex-wrap items-center gap-1 p-1 bg-white/10 border border-white/15 rounded-xl"
+                className="inline-flex flex-wrap items-center gap-1.5 p-1.5 bg-slate-950/35 border border-white/15 rounded-xl"
               >
                 {TRACK_OPTIONS.map((opt) => {
                   const active = track === opt.id;
@@ -245,10 +322,10 @@ export function ExamPracticeView({
                       role="tab"
                       aria-selected={active}
                       onClick={() => handleSelectTrack(opt.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         active
-                          ? "bg-white text-slate-900 shadow-xs"
-                          : "text-sky-100 hover:bg-white/10"
+                          ? "bg-white text-slate-900 shadow-sm"
+                          : "bg-white/10 text-sky-100/85 hover:bg-white/20"
                       }`}
                     >
                       {opt.label}
@@ -264,6 +341,7 @@ export function ExamPracticeView({
               <img
                 src="/assets/aistudio/1797055871185_599cbb8b.jpg"
                 alt="Exam and Proficiency Practice — Simulasi Estimasi Skor"
+                referrerPolicy="no-referrer"
                 onError={() => setBannerFailed(true)}
                 className="w-full h-full max-h-[210px] md:max-h-full object-cover select-none"
               />
@@ -279,8 +357,26 @@ export function ExamPracticeView({
         </div>
       </section>
 
-      {/* Active Question Stage OR End-of-Session Score Simulation */}
-      {!isFinished && currentQuestion ? (
+      {/* Micro-Loading Skeleton on Level Switch */}
+      {isTransitioning ? (
+        <section
+          aria-live="polite"
+          aria-label="Memuat soal sesuai tingkat kesulitan"
+          className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4 shadow-xs"
+        >
+          <div className="flex items-center justify-between text-xs font-bold text-slate-500">
+            <span>Menyiapkan paket soal {activeTrackLabel}...</span>
+            <span className="tabular-nums">{profile.tierLabels[track]}</span>
+          </div>
+          <div className="h-2.5 w-full rounded-full bg-slate-100 animate-pulse" />
+          <div className="h-24 w-full rounded-2xl bg-slate-100 animate-pulse" />
+          <div className="space-y-2.5">
+            <div className="h-12 w-full rounded-2xl bg-slate-100 animate-pulse" />
+            <div className="h-12 w-full rounded-2xl bg-slate-100 animate-pulse" />
+            <div className="h-12 w-full rounded-2xl bg-slate-100 animate-pulse" />
+          </div>
+        </section>
+      ) : !isFinished && currentQuestion ? (
         <section
           aria-label="Sesi Latihan Exam dan Profisiensi"
           className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5 shadow-xs"
@@ -288,14 +384,23 @@ export function ExamPracticeView({
           {/* Progress Header */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 text-slate-500 font-semibold">
+              <div className="flex flex-wrap items-center gap-2 text-slate-500 font-semibold">
                 <span className="font-extrabold text-sky-700">
                   {currentQuestion.skillLabelId}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span>{currentQuestion.contextBannerId}</span>
+                <span className="text-slate-700 font-bold">
+                  {currentQuestion.tierTagId}
+                </span>
+                {currentQuestion.contextBannerId &&
+                  currentQuestion.contextBannerId !== currentQuestion.tierTagId && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{currentQuestion.contextBannerId}</span>
+                    </>
+                  )}
               </div>
-              <span className="font-extrabold text-slate-800 tabular-nums">
+              <span className="font-extrabold text-slate-800 tabular-nums shrink-0">
                 Soal {currentIndex + 1} / {questions.length}
               </span>
             </div>
@@ -308,25 +413,89 @@ export function ExamPracticeView({
             </div>
           </div>
 
-          {/* Stimulus Box (with optional Native Audio) */}
+          {/* Reading Passage Box (Menengah 2–3 lines / Lanjut 4–6 lines) */}
+          {currentQuestion.readingPassage && (
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-700">
+                  <BookOpen className="w-4 h-4 text-sky-700 shrink-0" />
+                  <span>Teks Bacaan</span>
+                  <span aria-hidden="true" className="text-slate-400">
+                    ·
+                  </span>
+                  <span className="font-semibold text-slate-500">{audioTempoNote}</span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handlePlayAudio(currentQuestion.readingPassage, "passage")}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
+                    speakingTarget === "passage"
+                      ? "bg-sky-600 border-sky-700 text-white"
+                      : "bg-white border-slate-200 text-sky-700 hover:bg-sky-50"
+                  }`}
+                >
+                  <Volume2 className="w-4 h-4 shrink-0" />
+                  <span>Dengar Bacaan</span>
+                </button>
+              </div>
+
+              <p className="text-sm sm:text-base font-semibold text-slate-900 leading-relaxed whitespace-pre-line break-words">
+                {currentQuestion.readingPassage}
+              </p>
+            </div>
+          )}
+
+          {/* Stimulus Box (with Kids Emoji Cue & Rate-Calibrated Native Audio) */}
           {currentQuestion.targetStimulus && (
-            <div className="rounded-2xl border border-sky-100 bg-sky-50/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-1 min-w-0">
-                <p className="text-base sm:text-lg font-extrabold text-slate-900 break-words">
-                  {currentQuestion.targetStimulus}
-                </p>
-                {currentQuestion.romanization && (
-                  <p className="text-xs font-medium text-slate-500">
-                    Cara baca: {currentQuestion.romanization}
-                  </p>
+            <div
+              className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                isKidsPresentation
+                  ? "border-amber-200 bg-amber-50/60"
+                  : "border-sky-100 bg-sky-50/60"
+              }`}
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                {currentQuestion.emojiCue && (
+                  <span
+                    aria-hidden="true"
+                    className="text-3xl sm:text-4xl leading-none select-none shrink-0 mt-0.5"
+                  >
+                    {currentQuestion.emojiCue}
+                  </span>
                 )}
+                <div className="space-y-1 min-w-0">
+                  <p
+                    className={`${
+                      isKidsPresentation
+                        ? "text-xl sm:text-2xl font-extrabold"
+                        : "text-base sm:text-lg font-extrabold"
+                    } text-slate-900 break-words leading-snug`}
+                  >
+                    {currentQuestion.targetStimulus}
+                  </p>
+                  {currentQuestion.romanization && (
+                    <p
+                      className={`${
+                        isKidsPresentation
+                          ? "text-xs sm:text-sm font-bold text-slate-600"
+                          : "text-xs font-medium text-slate-500"
+                      }`}
+                    >
+                      Cara baca: {currentQuestion.romanization}
+                    </p>
+                  )}
+                  <p className="text-[11px] font-semibold text-slate-400">
+                    {audioTempoNote}
+                  </p>
+                </div>
               </div>
 
               <button
                 type="button"
-                onClick={() => handlePlayStimulus(currentQuestion.targetStimulus)}
+                onClick={() => handlePlayAudio(currentQuestion.targetStimulus, "stimulus")}
                 className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 self-start sm:self-center whitespace-nowrap ${
-                  speakingStimulus
+                  speakingTarget === "stimulus"
                     ? "bg-sky-600 border-sky-700 text-white"
                     : "bg-white border-sky-200 text-sky-700 hover:bg-sky-100"
                 }`}
@@ -355,8 +524,7 @@ export function ExamPracticeView({
                   btnStyle =
                     "border-emerald-500 bg-emerald-50 text-emerald-950 font-bold";
                 } else if (isSelected) {
-                  btnStyle =
-                    "border-rose-400 bg-rose-50 text-rose-950";
+                  btnStyle = "border-rose-400 bg-rose-50 text-rose-950";
                 } else {
                   btnStyle = "border-slate-200 bg-slate-50/60 text-slate-400";
                 }
@@ -449,7 +617,8 @@ export function ExamPracticeView({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">
               <div className="space-y-1">
                 <p className="text-xs font-extrabold text-sky-700">
-                  Simulasi Selesai · {language.flag} {language.name} · {simulationResult.examName}
+                  Simulasi Selesai · {language.flag} {language.name} ·{" "}
+                  {simulationResult.trackLabelId}
                 </p>
                 <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
                   {simulationResult.scaleLabel}
@@ -504,7 +673,7 @@ export function ExamPracticeView({
             {/* Per-Skill Breakdown */}
             {simulationResult.skillBreakdown.length > 0 && (
               <div className="space-y-3">
-                <h3 className="text-xs font-extrabold text-slate-700 uppercase tracking-wider">
+                <h3 className="text-xs font-extrabold text-slate-700 tracking-wide">
                   Rincian Kemampuan Sesi
                 </h3>
                 <div className="space-y-2.5">
@@ -540,7 +709,10 @@ export function ExamPracticeView({
             {xpClaimedThisSession && (
               <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex items-center gap-2 text-xs font-extrabold text-emerald-800">
                 <Award className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Selamat! +{EXAM_XP_REWARD} XP sesi selesai telah ditambahkan ke progres belajarmu.</span>
+                <span>
+                  Selamat! +{EXAM_XP_REWARD} XP sesi selesai telah ditambahkan ke progres
+                  belajarmu.
+                </span>
               </div>
             )}
             {xpNoticeError && (
