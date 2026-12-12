@@ -8,6 +8,7 @@ import {
   Check,
   Crown,
   Gamepad2,
+  Info,
   Languages,
   Lock,
   MessageSquareHeart,
@@ -19,6 +20,7 @@ import {
   Sparkles,
   Type,
   Volume2,
+  X,
 } from "lucide-react";
 import { getLevelMetaForFunGame } from "../data/funGameData";
 import { getJourneyUnitsForLevel } from "../data/languages";
@@ -124,6 +126,8 @@ export function JourneyPath({
   const [mascotFailed, setMascotFailed] = useState(false);
   const [kidsBannerFailed, setKidsBannerFailed] = useState(false);
   const [examBannerFailed, setExamBannerFailed] = useState(false);
+  const [certBannerThumbFailed, setCertBannerThumbFailed] = useState(false);
+  const [certInfoOpen, setCertInfoOpen] = useState(false);
   const [chestFailed, setChestFailed] = useState(false);
   const [speakingGreeting, setSpeakingGreeting] = useState(false);
 
@@ -381,6 +385,57 @@ export function JourneyPath({
             )}
           </button>
         )}
+      </section>
+
+      {/* Banner E-Certificate Halaman Utama */}
+      <section aria-label="Banner Informasi E-Certificate">
+        <button
+          type="button"
+          onClick={() => {
+            try {
+              setCertInfoOpen(true);
+            } catch {
+              // ignore click error
+            }
+          }}
+          aria-label="Informasi E-Certificate Superlingo — Ketuk untuk melihat syarat unduh sertifikat"
+          className="group w-full rounded-2xl sm:rounded-3xl border border-amber-300/60 bg-gradient-to-r from-[#0f2d4c] via-[#123960] to-teal-900 p-4 sm:p-5 text-white shadow-xs hover:shadow-md hover:border-amber-300 active:scale-[0.997] transition-all cursor-pointer text-left flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+            <div className="w-20 sm:w-24 aspect-[4/3] rounded-xl overflow-hidden border border-amber-300/70 bg-[#fbf7ec] shrink-0 shadow-sm flex items-center justify-center">
+              {!certBannerThumbFailed ? (
+                <img
+                  src="/assets/aistudio/1797071361925_bad1a894.jpg"
+                  alt="Contoh E-Certificate Resmi Superlingo"
+                  onError={() => setCertBannerThumbFailed(true)}
+                  className="w-full h-full object-cover select-none transition-transform duration-300 group-hover:scale-105"
+                />
+              ) : (
+                <Award className="w-7 h-7 text-amber-600" />
+              )}
+            </div>
+
+            <div className="space-y-1 min-w-0">
+              <p className="text-[11px] sm:text-xs font-extrabold text-amber-300 tracking-wide">
+                E-CERTIFICATE RESMI · LEVEL ADVANCE
+              </p>
+              <h2 className="text-sm sm:text-base font-extrabold text-white leading-snug">
+                {advanceCertificate
+                  ? `E-Certificate Advance Siap Diunduh (${advanceCertificate.certificateNumber})`
+                  : "Dapatkan E-Certificate Kelulusan Superlingo"}
+              </h2>
+              <p className="text-xs text-sky-100/90 leading-relaxed">
+                Ketuk banner ini untuk melihat syarat unduh E-Certificate level Advance &amp; Final Exam.
+              </p>
+            </div>
+          </div>
+
+          <div className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-400 group-hover:bg-amber-300 text-slate-950 text-xs font-extrabold whitespace-nowrap shrink-0 self-start sm:self-center transition-colors">
+            <Info className="w-4 h-4 shrink-0" />
+            <span>{advanceCertificate ? "Lihat & Info Sertifikat" : "Info E-Certificate"}</span>
+            <ArrowRight className="w-4 h-4 shrink-0 transition-transform group-hover:translate-x-0.5" />
+          </div>
+        </button>
       </section>
 
       {onOpenFunGame && (() => {
@@ -884,6 +939,167 @@ export function JourneyPath({
             )}
           </div>
         </section>
+      )}
+
+      {/* Papan Informasi E-Certificate Modal */}
+      {certInfoOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ecert-info-board-title"
+          onClick={() => setCertInfoOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-11 h-11 rounded-2xl bg-[#0f2d4c] text-amber-300 flex items-center justify-center shrink-0">
+                  <Award className="w-6 h-6" />
+                </div>
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-xs font-extrabold text-amber-700">
+                    Papan Informasi E-Certificate
+                  </p>
+                  <h2
+                    id="ecert-info-board-title"
+                    className="text-lg font-extrabold text-slate-900 leading-snug"
+                  >
+                    Syarat Unduh E-Certificate Superlingo
+                  </h2>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setCertInfoOpen(false)}
+                aria-label="Tutup papan informasi E-Certificate"
+                className="min-h-[38px] min-w-[38px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-500 flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/75 p-4 text-xs sm:text-sm text-slate-800 leading-relaxed space-y-1.5">
+              <p className="font-extrabold text-slate-900">
+                Ketentuan Kelulusan &amp; Unduh Sertifikat
+              </p>
+              <p>
+                <strong>E-Certificate</strong> resmi Superlingo ({language.flag} {language.name}) dapat diunduh dan dicetak dalam format PDF/PNG{" "}
+                <strong>
+                  setelah menyelesaikan semua section di level Advance dan lulus Final Exam
+                </strong>
+                .
+              </p>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 flex items-start justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-xs font-extrabold text-slate-900">
+                    1. Selesaikan Semua Section Level Advance
+                  </p>
+                  <p className="text-xs text-slate-600">
+                    Tuntaskan seluruh materi pada Unit 1, Unit 2, dan Unit 3 di level Advance.
+                  </p>
+                </div>
+                <span className="text-xs font-extrabold text-sky-700 tabular-nums shrink-0 whitespace-nowrap">
+                  {advanceProgress?.completedSectionsCount ?? 0}/{advanceProgress?.totalSections ?? 3}{" "}
+                  Section
+                </span>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 flex items-start justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-xs font-extrabold text-slate-900">
+                    2. Lulus Final Exam
+                  </p>
+                  <p className="text-xs text-slate-600">
+                    Selesaikan Quiz Evaluasi Akhir Section 3 level Advance &amp; uji kesiapan di Final Exam.
+                  </p>
+                </div>
+                <span
+                  className={`text-xs font-extrabold shrink-0 whitespace-nowrap ${
+                    advanceCertificate || (level === "advanced" && passedSectionQuizzes.includes(3))
+                      ? "text-emerald-700"
+                      : "text-slate-500"
+                  }`}
+                >
+                  {advanceCertificate || (level === "advanced" && passedSectionQuizzes.includes(3))
+                    ? "Lulus"
+                    : "Belum Lulus"}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setCertInfoOpen(false)}
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                Tutup
+              </button>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {advanceCertificate && onOpenAdvanceCertificate ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCertInfoOpen(false);
+                      onOpenAdvanceCertificate();
+                    }}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Award className="w-4 h-4 shrink-0" />
+                    <span>Buka &amp; Unduh E-Certificate</span>
+                  </button>
+                ) : (
+                  <>
+                    {onOpenExamPractice && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCertInfoOpen(false);
+                          onOpenExamPractice();
+                        }}
+                        className="min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                      >
+                        Buka Exam Practice
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCertInfoOpen(false);
+                        if (level !== "advanced") {
+                          onChangeLevel("advanced");
+                        }
+                        if (typeof window !== "undefined") {
+                          window.setTimeout(() => {
+                            try {
+                              document
+                                .getElementById("journey-section-1")
+                                ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                            } catch {
+                              // ignore scroll fallback
+                            }
+                          }, 80);
+                        }
+                      }}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0f2d4c] hover:bg-[#143d66] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <span>Mulai Level Advance</span>
+                      <ArrowRight className="w-4 h-4 shrink-0" />
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
