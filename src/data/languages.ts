@@ -1,4 +1,5 @@
 import type { DifficultyLevel, ExerciseItem, JourneyUnit, LanguageItem, LeaderboardEntry } from "../types";
+import { KIDS_JOURNEY_UNITS } from "./kidsLessons";
 
 export const LANGUAGES: LanguageItem[] = [
   { code: "es", speechLang: "es-ES", name: "Spanish", nativeName: "Español", flag: "🇪🇸", region: "Europe & Americas", greeting: "¡Hola! ¿Qué tal todo?", greetingId: "Halo! Apa kabar semuanya?" },
@@ -488,6 +489,7 @@ export const ADVANCED_JOURNEY_UNITS: JourneyUnit[] = [
 ];
 
 export const JOURNEY_UNITS_BY_LEVEL: Record<DifficultyLevel, JourneyUnit[]> = {
+  kids: KIDS_JOURNEY_UNITS,
   beginner: JOURNEY_UNITS,
   intermediate: INTERMEDIATE_JOURNEY_UNITS,
   advanced: ADVANCED_JOURNEY_UNITS,

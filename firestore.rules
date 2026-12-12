@@ -106,7 +106,7 @@ service cloud.firestore {
       && data.activeLanguageName is string
       && data.activeLanguageName.size() >= 2
       && data.activeLanguageName.size() <= 60
-      && data.languageLevel in ['beginner', 'intermediate', 'advanced']
+      && data.languageLevel in ['kids', 'beginner', 'intermediate', 'advanced']
       && data.modulesCompleted is number
       && data.modulesCompleted >= 0
       && data.modulesCompleted <= 500
@@ -182,7 +182,7 @@ service cloud.firestore {
       && data.languageName is string
       && data.languageName.size() >= 2
       && data.languageName.size() <= 60
-      && data.languageLevel in ['beginner', 'intermediate', 'advanced']
+      && data.languageLevel in ['kids', 'beginner', 'intermediate', 'advanced']
       && data.completedNodeIds is list
       && data.completedNodeIds.size() <= 50
       && (data.completedNodeIds.size() == 0 || (data.completedNodeIds[0] is string && data.completedNodeIds[0].size() <= 64))

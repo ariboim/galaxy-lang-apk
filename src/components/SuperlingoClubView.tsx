@@ -78,6 +78,7 @@ import { playClubMessageSound } from "../utils/notificationSound";
 
 interface SuperlingoClubViewProps {
   activeLanguage: LanguageItem;
+  isKidsMode?: boolean;
   userName?: string;
   userEmail?: string;
   userPhotoDataUrl?: string;
@@ -194,6 +195,7 @@ function mergeUniqueMessages(
 
 export function SuperlingoClubView({
   activeLanguage,
+  isKidsMode = false,
   userName,
   userEmail,
   userPhotoDataUrl,
@@ -217,7 +219,9 @@ export function SuperlingoClubView({
   const [dailyTopic, setDailyTopic] = useState<ClubDailyTopic | null>(null);
   const [topicCollapsed, setTopicCollapsed] = useState(false);
 
-  const [channelType, setChannelType] = useState<ClubChannelType>("group");
+  const [channelType, setChannelType] = useState<ClubChannelType>(
+    isKidsMode ? "dm" : "group"
+  );
   const [activeDmPeer, setActiveDmPeer] = useState<{
     uid: string;
     name: string;
@@ -459,6 +463,16 @@ export function SuperlingoClubView({
     }
   }, [currentMessages, scrollFeedToBottom]);
 
+  useEffect(() => {
+    try {
+      if (isKidsMode && channelType !== "dm") {
+        setChannelType("dm");
+      }
+    } catch {
+      // ignore
+    }
+  }, [channelType, isKidsMode]);
+
   const loadBootstrap = useCallback(async () => {
     setLoadingBootstrap(true);
     setBootstrapError(null);
@@ -466,41 +480,58 @@ export function SuperlingoClubView({
       const data = await fetchClubBootstrap({
         langCode: practiceLangCode,
         limit: 25,
+        isKidsMode: Boolean(isKidsMode),
+        kidsDmOnly: Boolean(isKidsMode),
       });
-      setSelfUid(data.selfUid || "");
+      const currentSelfUid = data.selfUid || "";
+      const safeOnline = (data.onlineMembers || []).filter(
+        (m) => m.uid === currentSelfUid || Boolean(m.isKidsMode) === Boolean(isKidsMode)
+      );
+      const safeThreads = (data.dmThreads || []).filter(
+        (t) => Boolean(t.isPeerKidsMode) === Boolean(isKidsMode)
+      );
+      setSelfUid(currentSelfUid);
       setSelfName(data.selfName || userName || "Member");
       setDailyTopic(data.dailyTopic);
-      setOnlineMembers(data.onlineMembers || []);
-      setOnlineCount(data.onlineCount || data.onlineMembers?.length || 1);
-      recordSeenMessages(data.messages);
-      groupHistoryReadyRef.current = true;
-      setGroupMessages(data.messages || []);
-      setGroupHasMore(Boolean(data.hasMore));
-      setDmThreads(data.dmThreads || []);
+      setOnlineMembers(safeOnline);
+      setOnlineCount(safeOnline.length || 1);
+      if (isKidsMode) {
+        setGroupMessages([]);
+        setGroupHasMore(false);
+        groupHistoryReadyRef.current = false;
+      } else {
+        recordSeenMessages(data.messages);
+        groupHistoryReadyRef.current = true;
+        setGroupMessages(data.messages || []);
+        setGroupHasMore(Boolean(data.hasMore));
+      }
+      setDmThreads(safeThreads);
       setBlockedUids(data.blockedUids || []);
       setBlockedPeers(data.blockedPeers || []);
 
       const nextAvatars: Record<string, string> = {
         ...(data.avatarsByUid || {}),
       };
-      if (data.selfUid && userPhotoDataUrl) {
-        nextAvatars[data.selfUid] = userPhotoDataUrl;
+      if (currentSelfUid && userPhotoDataUrl) {
+        nextAvatars[currentSelfUid] = userPhotoDataUrl;
       }
       const nextVersions: Record<string, number> = {};
-      for (const m of data.onlineMembers || []) {
+      for (const m of safeOnline) {
         if (typeof m.avatarVersion === "number" && m.avatarVersion > 0) {
           nextVersions[m.uid] = m.avatarVersion;
         }
       }
-      for (const msg of data.messages || []) {
-        if (
-          typeof msg.senderAvatarVersion === "number" &&
-          msg.senderAvatarVersion > 0
-        ) {
-          nextVersions[msg.senderUid] = Math.max(
-            nextVersions[msg.senderUid] || 0,
-            msg.senderAvatarVersion
-          );
+      if (!isKidsMode) {
+        for (const msg of data.messages || []) {
+          if (
+            typeof msg.senderAvatarVersion === "number" &&
+            msg.senderAvatarVersion > 0
+          ) {
+            nextVersions[msg.senderUid] = Math.max(
+              nextVersions[msg.senderUid] || 0,
+              msg.senderAvatarVersion
+            );
+          }
         }
       }
       avatarVersionsRef.current = nextVersions;
@@ -513,12 +544,12 @@ export function SuperlingoClubView({
     } finally {
       setLoadingBootstrap(false);
     }
-  }, [practiceLangCode, userName, userPhotoDataUrl]);
+  }, [isKidsMode, practiceLangCode, recordSeenMessages, userName, userPhotoDataUrl]);
 
   useEffect(() => {
     void loadBootstrap();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isKidsMode]);
 
   useEffect(() => {
     if (!selfUid) return;
@@ -629,7 +660,7 @@ export function SuperlingoClubView({
 
     const runHeartbeat = () => {
       if (document.visibilityState !== "visible") return;
-      const reqChannel = channelType;
+      const reqChannel: ClubChannelType = isKidsMode ? "dm" : channelType;
       const reqPeerUid = reqChannel === "dm" ? activeDmPeer?.uid : undefined;
       const afterMs =
         reqChannel === "dm"
@@ -640,11 +671,18 @@ export function SuperlingoClubView({
         channelType: reqChannel,
         peerUid: reqPeerUid,
         afterMs: afterMs > 0 ? afterMs : undefined,
+        isKidsMode: Boolean(isKidsMode),
       })
         .then((res) => {
-          setOnlineMembers(res.onlineMembers || []);
-          setOnlineCount(res.onlineCount || res.onlineMembers?.length || 1);
-          setDmThreads(res.dmThreads || []);
+          const safeOnline = (res.onlineMembers || []).filter(
+            (m) => m.uid === selfUidRef.current || Boolean(m.isKidsMode) === Boolean(isKidsMode)
+          );
+          const safeThreads = (res.dmThreads || []).filter(
+            (t) => Boolean(t.isPeerKidsMode) === Boolean(isKidsMode)
+          );
+          setOnlineMembers(safeOnline);
+          setOnlineCount(safeOnline.length || 1);
+          setDmThreads(safeThreads);
           setBlockedUids(res.blockedUids || []);
           if (res.newMessages && res.newMessages.length > 0) {
             const nonDeleted = res.newMessages.filter(
@@ -656,7 +694,7 @@ export function SuperlingoClubView({
                 setDmMessages((prev) =>
                   mergeUniqueMessages(prev, nonDeleted, "append")
                 );
-              } else {
+              } else if (!isKidsMode) {
                 setGroupMessages((prev) =>
                   mergeUniqueMessages(prev, nonDeleted, "append")
                 );
@@ -683,6 +721,7 @@ export function SuperlingoClubView({
     bootstrapError,
     channelType,
     handleIncomingDeltaMessages,
+    isKidsMode,
     loadingBootstrap,
     practiceLangCode,
   ]);
@@ -690,11 +729,11 @@ export function SuperlingoClubView({
   // Lightweight delta polling every 5s only while visible & mounted
   useEffect(() => {
     if (loadingBootstrap || bootstrapError) return;
-    if (channelType === "dm" && !activeDmPeer?.uid) return;
+    if ((isKidsMode || channelType === "dm") && !activeDmPeer?.uid) return;
 
     const timer = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
-      const reqChannel = channelType;
+      const reqChannel: ClubChannelType = isKidsMode ? "dm" : channelType;
       const reqPeerUid = reqChannel === "dm" ? activeDmPeer?.uid : undefined;
       const afterMs =
         reqChannel === "dm"
@@ -705,6 +744,7 @@ export function SuperlingoClubView({
         peerUid: reqPeerUid,
         afterMs: afterMs > 0 ? afterMs : undefined,
         limit: 25,
+        isKidsMode: Boolean(isKidsMode),
       })
         .then((res) => {
           if (res.messages && res.messages.length > 0) {
@@ -717,7 +757,7 @@ export function SuperlingoClubView({
                 setDmMessages((prev) =>
                   mergeUniqueMessages(prev, nonDeleted, "append")
                 );
-              } else {
+              } else if (!isKidsMode) {
                 setGroupMessages((prev) =>
                   mergeUniqueMessages(prev, nonDeleted, "append")
                 );
@@ -734,6 +774,7 @@ export function SuperlingoClubView({
     bootstrapError,
     channelType,
     handleIncomingDeltaMessages,
+    isKidsMode,
     loadingBootstrap,
   ]);
 
@@ -832,6 +873,7 @@ export function SuperlingoClubView({
           channelType: "dm",
           peerUid: peer.uid,
           limit: 25,
+          isKidsMode: Boolean(isKidsMode),
         });
         recordSeenMessages(res.messages);
         dmReadyPeerUidRef.current = peer.uid;
@@ -847,7 +889,7 @@ export function SuperlingoClubView({
         setLoadingDmRoom(false);
       }
     },
-    [blockedSet, selfUid]
+    [blockedSet, isKidsMode, recordSeenMessages, selfUid]
   );
 
   useEffect(() => {
@@ -900,6 +942,9 @@ export function SuperlingoClubView({
         name: initialDeepLink.peerName || "Member",
         langCode: initialDeepLink.peerLangCode || "en",
       });
+    } else if (isKidsMode) {
+      setActiveDmPeer(null);
+      setChannelType("dm");
     } else {
       setActiveDmPeer(null);
       setChannelType("group");
@@ -909,6 +954,7 @@ export function SuperlingoClubView({
     bootstrapError,
     handleOpenDmWithPeer,
     initialDeepLink,
+    isKidsMode,
     loadingBootstrap,
     onDeepLinkConsumed,
     selfUid,
@@ -922,14 +968,16 @@ export function SuperlingoClubView({
     const prevScrollTop = feedEl?.scrollTop || 0;
     setLoadingOlder(true);
     try {
+      const effectiveChannel: ClubChannelType = isKidsMode ? "dm" : channelType;
       const res = await fetchClubMessages({
-        channelType,
-        peerUid: channelType === "dm" ? activeDmPeer?.uid : undefined,
+        channelType: effectiveChannel,
+        peerUid: effectiveChannel === "dm" ? activeDmPeer?.uid : undefined,
         beforeMs: oldest.createdAtMs,
         limit: 25,
+        isKidsMode: Boolean(isKidsMode),
       });
       recordSeenMessages(res.messages);
-      if (channelType === "dm") {
+      if (effectiveChannel === "dm") {
         setDmMessages((prev) => mergeUniqueMessages(prev, res.messages, "prepend"));
         setDmHasMore(Boolean(res.hasMore));
       } else {
@@ -980,15 +1028,17 @@ export function SuperlingoClubView({
     forceScrollNextRef.current = true;
 
     try {
+      const effectiveChannel: ClubChannelType = isKidsMode ? "dm" : channelType;
       const created = await sendClubMessage({
-        channelType,
-        recipientUid: channelType === "dm" ? activeDmPeer?.uid : undefined,
-        recipientName: channelType === "dm" ? activeDmPeer?.name : undefined,
+        channelType: effectiveChannel,
+        recipientUid: effectiveChannel === "dm" ? activeDmPeer?.uid : undefined,
+        recipientName: effectiveChannel === "dm" ? activeDmPeer?.name : undefined,
         langCode: practiceLangCode,
         content: cleanText,
+        isKidsMode: Boolean(isKidsMode),
       });
       recordSeenMessages([created]);
-      if (channelType === "dm") {
+      if (effectiveChannel === "dm") {
         setDmMessages((prev) => mergeUniqueMessages(prev, [created], "append"));
       } else {
         setGroupMessages((prev) => mergeUniqueMessages(prev, [created], "append"));
@@ -1305,13 +1355,20 @@ export function SuperlingoClubView({
               <h1 className="text-sm sm:text-base font-extrabold text-slate-900 tracking-tight truncate">
                 SUPERLINGO CLUB
               </h1>
+              {isKidsMode && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-600 text-white text-[10px] font-extrabold shrink-0">
+                  FOR KIDS
+                </span>
+              )}
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-extrabold shrink-0">
                 <Crown className="w-2.5 h-2.5 text-amber-300 fill-amber-300" />
                 <span>PREMIUM</span>
               </span>
             </div>
             <p className="text-[11px] text-slate-500 truncate">
-              Komunitas praktik bahasa aktif · {selfName}
+              {isKidsMode
+                ? `Chat Privat 1-on-1 · Khusus Mode For Kids · ${selfName}`
+                : `Komunitas praktik bahasa aktif · ${selfName}`}
             </p>
           </div>
         </div>
@@ -1355,45 +1412,57 @@ export function SuperlingoClubView({
         </div>
       </div>
 
-      {/* Channel Switcher */}
-      <div className="shrink-0 px-2.5 sm:px-4 py-1.5 bg-slate-50/80 border-b border-slate-100 grid grid-cols-2 gap-1.5">
-        <button
-          type="button"
-          onClick={() => setChannelType("group")}
-          className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-            channelType === "group"
-              ? "bg-sky-500 text-white"
-              : "bg-white text-slate-600 border border-slate-200 hover:text-slate-900"
-          }`}
-        >
-          <Globe className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">Room Rame-Rame</span>
-        </button>
+      {/* Channel Switcher (Room Rame-Rame hidden completely in For Kids mode) */}
+      {isKidsMode ? (
+        <div className="shrink-0 px-2.5 sm:px-4 py-2 bg-amber-50/90 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-2 text-xs font-extrabold text-amber-900">
+            <MessageCircle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>Chat Privat 1-on-1 · Khusus Mode For Kids</span>
+          </div>
+          <span className="text-[11px] font-semibold text-amber-800">
+            Room komunitas (Rame-Rame) dinonaktifkan dalam mode For Kids
+          </span>
+        </div>
+      ) : (
+        <div className="shrink-0 px-2.5 sm:px-4 py-1.5 bg-slate-50/80 border-b border-slate-100 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => setChannelType("group")}
+            className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+              channelType === "group"
+                ? "bg-sky-500 text-white"
+                : "bg-white text-slate-600 border border-slate-200 hover:text-slate-900"
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Room Rame-Rame</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setChannelType("dm")}
-          className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-            channelType === "dm"
-              ? "bg-sky-500 text-white"
-              : "bg-white text-slate-600 border border-slate-200 hover:text-slate-900"
-          }`}
-        >
-          <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">Chat Privat (1-on-1)</span>
-          {dmThreads.length > 0 && (
-            <span
-              className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold tabular-nums ${
-                channelType === "dm"
-                  ? "bg-white/25 text-white"
-                  : "bg-sky-100 text-sky-700"
-              }`}
-            >
-              {dmThreads.length}
-            </span>
-          )}
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => setChannelType("dm")}
+            className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+              channelType === "dm"
+                ? "bg-sky-500 text-white"
+                : "bg-white text-slate-600 border border-slate-200 hover:text-slate-900"
+            }`}
+          >
+            <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Chat Privat (1-on-1)</span>
+            {dmThreads.length > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold tabular-nums ${
+                  channelType === "dm"
+                    ? "bg-white/25 text-white"
+                    : "bg-sky-100 text-sky-700"
+                }`}
+              >
+                {dmThreads.length}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
 
       {/* Compact Push Notification Prompt (Visible if supported and not yet active/dismissed) */}
       {isPushSupportedInBrowser() &&
@@ -1476,7 +1545,7 @@ export function SuperlingoClubView({
       ) : (
         <>
           {/* Collapsible Daily Topic Banner (Group Chat) */}
-          {channelType === "group" && dailyTopic && (
+          {!isKidsMode && channelType === "group" && dailyTopic && (
             <div className="shrink-0 px-2.5 sm:px-4 py-2 bg-sky-50/70 border-b border-sky-100">
               <div className="flex items-center justify-between gap-2">
                 <button
@@ -1603,10 +1672,14 @@ export function SuperlingoClubView({
               <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="space-y-0.5">
                   <p className="text-xs font-extrabold text-sky-900">
-                    Chat Privat 1-on-1 Sesama Member Premium
+                    {isKidsMode
+                      ? "Chat Privat 1-on-1 Khusus Mode For Kids"
+                      : "Chat Privat 1-on-1 Sesama Member Premium"}
                   </p>
                   <p className="text-[11px] text-slate-600 leading-relaxed">
-                    Gunakan chat privat untuk saling berkenalan &amp; berlatih bahasa dengan sopan. Dilarang spam atau promosi.
+                    {isKidsMode
+                      ? "Hanya sesama pengguna mode For Kids yang terlihat di daftar ini. Tetap gunakan bahasa yang sopan & ramah anak."
+                      : "Gunakan chat privat untuk saling berkenalan & berlatih bahasa dengan sopan. Dilarang spam atau promosi."}
                   </p>
                 </div>
                 <button
@@ -1628,7 +1701,15 @@ export function SuperlingoClubView({
                     Belum Ada Percakapan Privat
                   </h2>
                   <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
-                    Tap nama member di <strong>Room Rame-Rame</strong> atau buka daftar <strong>{onlineCount} Online</strong> untuk memulai latihan privat 1-on-1.
+                    {isKidsMode ? (
+                      <>
+                        Buka daftar <strong>{onlineCount} Online</strong> untuk memulai chat privat 1-on-1 sesama pengguna mode For Kids.
+                      </>
+                    ) : (
+                      <>
+                        Tap nama member di <strong>Room Rame-Rame</strong> atau buka daftar <strong>{onlineCount} Online</strong> untuk memulai latihan privat 1-on-1.
+                      </>
+                    )}
                   </p>
                 </div>
               ) : (
@@ -2461,13 +2542,15 @@ export function SuperlingoClubView({
 
                         {!isSelf && (
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleInsertMention(member.displayName)}
-                              className="min-h-[36px] px-2.5 py-1 rounded-xl border border-slate-200 hover:bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
-                            >
-                              @Mention
-                            </button>
+                            {!isKidsMode && (
+                              <button
+                                type="button"
+                                onClick={() => handleInsertMention(member.displayName)}
+                                className="min-h-[36px] px-2.5 py-1 rounded-xl border border-slate-200 hover:bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
+                              >
+                                @Mention
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() =>

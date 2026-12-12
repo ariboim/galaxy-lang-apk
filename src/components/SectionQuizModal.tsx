@@ -402,7 +402,7 @@ export function SectionQuizModal({
                 {nextSectionNumber ? ` → Section ${nextSectionNumber}` : ""}
               </p>
               <p className="text-[11px] font-medium text-slate-500 truncate">
-                {language.name} · {level === "advanced" ? "Advanced" : level === "intermediate" ? "Intermediate" : "Beginner"} · Syarat Lulus ≥ {SECTION_QUIZ_PASS_PERCENT}% · Bonus +{SECTION_QUIZ_XP_BONUS} XP
+                {language.name} · {level === "kids" ? "For Kids" : level === "advanced" ? "Advanced" : level === "intermediate" ? "Intermediate" : "Beginner"} · Syarat Lulus ≥ {SECTION_QUIZ_PASS_PERCENT}% · Bonus +{SECTION_QUIZ_XP_BONUS} XP
               </p>
             </div>
           </div>

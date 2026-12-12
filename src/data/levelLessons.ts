@@ -5,12 +5,14 @@ import type {
   JourneyNode,
   LanguageItem,
 } from "../types";
-import { CURATED_EXERCISES } from "./languages";
+import { getKidsExercisesForNode } from "./kidsLessons";
+import { CURATED_EXERCISES, LANGUAGES } from "./languages";
 
 const LEVEL_CURATED_EXERCISES: Record<
   DifficultyLevel,
   Record<string, Record<string, ExerciseItem[]>>
 > = {
+  kids: {},
   beginner: CURATED_EXERCISES,
   intermediate: {
     ja: {
@@ -450,19 +452,29 @@ export function getCuratedExercisesForLevel(
   nodeId: string,
   level: DifficultyLevel
 ): ExerciseItem[] | null {
-  const byLevel = LEVEL_CURATED_EXERCISES[level]?.[languageCode]?.[nodeId];
-  if (byLevel && byLevel.length > 0) {
-    return byLevel;
-  }
-  // If user is on intermediate/advanced and taps a specific unit node, check unit-1 opener for that level too
-  if (level !== "beginner" && nodeId.endsWith("-n1")) {
-    const unitOneKey = level === "intermediate" ? "int-u1-n1" : "adv-u1-n1";
-    const match = LEVEL_CURATED_EXERCISES[level]?.[languageCode]?.[unitOneKey];
-    if (match && match.length > 0 && nodeId === unitOneKey) {
-      return match;
+  try {
+    if (level === "kids") {
+      const langObj =
+        LANGUAGES.find((l) => l.code === languageCode) || LANGUAGES[0];
+      const kidsEx = getKidsExercisesForNode(langObj, nodeId);
+      return kidsEx.length > 0 ? kidsEx : null;
     }
+    const byLevel = LEVEL_CURATED_EXERCISES[level]?.[languageCode]?.[nodeId];
+    if (byLevel && byLevel.length > 0) {
+      return byLevel;
+    }
+    // If user is on intermediate/advanced and taps a specific unit node, check unit-1 opener for that level too
+    if (level !== "beginner" && nodeId.endsWith("-n1")) {
+      const unitOneKey = level === "intermediate" ? "int-u1-n1" : "adv-u1-n1";
+      const match = LEVEL_CURATED_EXERCISES[level]?.[languageCode]?.[unitOneKey];
+      if (match && match.length > 0 && nodeId === unitOneKey) {
+        return match;
+      }
+    }
+    return null;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 export function buildFallbackLevelExercises(
@@ -470,6 +482,13 @@ export function buildFallbackLevelExercises(
   node: JourneyNode,
   level: DifficultyLevel
 ): ExerciseItem[] {
+  if (level === "kids") {
+    try {
+      return getKidsExercisesForNode(language, node.id);
+    } catch {
+      // fall through cleanly
+    }
+  }
   const pack = ROLEPLAY_SCRIPTS[language.code] || ROLEPLAY_SCRIPTS.en;
   const lowerTitle = `${node.title} ${node.scenarioTitle}`.toLowerCase();
   const scenarioId =

@@ -240,10 +240,17 @@ export interface ClubSummaryResponse {
   dailyTopic: ClubDailyTopic;
 }
 
-export async function fetchClubSummary(): Promise<ClubSummaryResponse | null> {
+export async function fetchClubSummary(params?: {
+  isKidsMode?: boolean;
+}): Promise<ClubSummaryResponse | null> {
   try {
     const headers = await getBearerHeaders();
-    const res = await fetch(buildApiUrl("/api/club/summary"), {
+    const qs = new URLSearchParams();
+    if (typeof params?.isKidsMode === "boolean") {
+      qs.set("kidsMode", params.isKidsMode ? "true" : "false");
+    }
+    const url = buildApiUrl(`/api/club/summary${qs.toString() ? `?${qs.toString()}` : ""}`);
+    const res = await fetch(url, {
       method: "GET",
       headers,
     });
@@ -258,18 +265,31 @@ export async function fetchClubSummary(): Promise<ClubSummaryResponse | null> {
 export async function fetchClubBootstrap(params?: {
   langCode?: string;
   limit?: number;
+  isKidsMode?: boolean;
+  kidsDmOnly?: boolean;
 }): Promise<ClubBootstrapResponse> {
   const headers = await getBearerHeaders();
   const qs = new URLSearchParams();
   if (params?.langCode) qs.set("langCode", params.langCode);
   if (params?.limit) qs.set("limit", String(params.limit));
+  if (typeof params?.isKidsMode === "boolean") {
+    qs.set("kidsMode", params.isKidsMode ? "true" : "false");
+  }
+  if (params?.kidsDmOnly) {
+    qs.set("kidsDmOnly", "true");
+  }
   const url = buildApiUrl(`/api/club/bootstrap${qs.toString() ? `?${qs.toString()}` : ""}`);
   const res = await fetch(url, { method: "GET", headers });
   const data = (await res.json().catch(() => ({}))) as ClubBootstrapResponse & {
     error?: string;
+    kidsRestricted?: boolean;
   };
   if (!res.ok || !data.ok) {
-    throw new Error(data.error || "Gagal memuat Superlingo Club.");
+    const err = new Error(data.error || "Gagal memuat Superlingo Club.") as Error & {
+      kidsRestricted?: boolean;
+    };
+    if (data.kidsRestricted) err.kidsRestricted = true;
+    throw err;
   }
   return data;
 }
@@ -288,6 +308,7 @@ export async function sendClubHeartbeat(params: {
   channelType?: ClubChannelType;
   peerUid?: string;
   afterMs?: number;
+  isKidsMode?: boolean;
 }): Promise<ClubHeartbeatResponse> {
   const headers = await getBearerHeaders();
   const res = await fetch(buildApiUrl("/api/club/heartbeat"), {
@@ -297,9 +318,14 @@ export async function sendClubHeartbeat(params: {
   });
   const data = (await res.json().catch(() => ({}))) as ClubHeartbeatResponse & {
     error?: string;
+    kidsRestricted?: boolean;
   };
   if (!res.ok || !data.ok) {
-    throw new Error(data.error || "Gagal menyinkronkan status online Club.");
+    const err = new Error(data.error || "Gagal menyinkronkan status online Club.") as Error & {
+      kidsRestricted?: boolean;
+    };
+    if (data.kidsRestricted) err.kidsRestricted = true;
+    throw err;
   }
   return data;
 }
@@ -319,6 +345,7 @@ export async function fetchClubMessages(params: {
   beforeMs?: number;
   afterMs?: number;
   limit?: number;
+  isKidsMode?: boolean;
 }): Promise<ClubMessagesResponse> {
   const headers = await getBearerHeaders();
   const qs = new URLSearchParams();
@@ -333,15 +360,23 @@ export async function fetchClubMessages(params: {
   if (typeof params.limit === "number" && params.limit > 0) {
     qs.set("limit", String(params.limit));
   }
+  if (typeof params.isKidsMode === "boolean") {
+    qs.set("kidsMode", params.isKidsMode ? "true" : "false");
+  }
   const res = await fetch(buildApiUrl(`/api/club/messages?${qs.toString()}`), {
     method: "GET",
     headers,
   });
   const data = (await res.json().catch(() => ({}))) as ClubMessagesResponse & {
     error?: string;
+    kidsRestricted?: boolean;
   };
   if (!res.ok || !data.ok) {
-    throw new Error(data.error || "Gagal memuat pesan Club.");
+    const err = new Error(data.error || "Gagal memuat pesan Club.") as Error & {
+      kidsRestricted?: boolean;
+    };
+    if (data.kidsRestricted) err.kidsRestricted = true;
+    throw err;
   }
   return data;
 }
@@ -352,6 +387,7 @@ export async function sendClubMessage(params: {
   recipientName?: string;
   langCode: string;
   content: string;
+  isKidsMode?: boolean;
 }): Promise<ClubMessage> {
   const headers = await getBearerHeaders();
   const res = await fetch(buildApiUrl("/api/club/messages"), {
@@ -363,9 +399,14 @@ export async function sendClubMessage(params: {
     ok?: boolean;
     message?: ClubMessage;
     error?: string;
+    kidsRestricted?: boolean;
   };
   if (!res.ok || !data.ok || !data.message) {
-    throw new Error(data.error || "Gagal mengirim pesan.");
+    const err = new Error(data.error || "Gagal mengirim pesan.") as Error & {
+      kidsRestricted?: boolean;
+    };
+    if (data.kidsRestricted) err.kidsRestricted = true;
+    throw err;
   }
   return data.message;
 }

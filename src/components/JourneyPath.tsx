@@ -59,6 +59,12 @@ const LEVELS: {
   activeClass: string;
 }[] = [
   {
+    id: "kids",
+    label: "For Kids",
+    tagline: "Materi ceria anak: sapaan, angka 1–20, warna, hewan, keluarga & kalimat pendek",
+    activeClass: "bg-amber-600 text-white shadow-sm",
+  },
+  {
     id: "beginner",
     label: "Beginner",
     tagline: "Dasar aksara, kosakata inti & kalimat sederhana",
@@ -104,6 +110,7 @@ export function JourneyPath({
   onOpenClub,
 }: JourneyPathProps) {
   const [mascotFailed, setMascotFailed] = useState(false);
+  const [kidsBannerFailed, setKidsBannerFailed] = useState(false);
   const [chestFailed, setChestFailed] = useState(false);
   const [speakingGreeting, setSpeakingGreeting] = useState(false);
 
@@ -118,6 +125,28 @@ export function JourneyPath({
       () => setSpeakingGreeting(true),
       () => setSpeakingGreeting(false)
     );
+  };
+
+  const handleOpenForKidsBanner = () => {
+    try {
+      if (level !== "kids") {
+        onChangeLevel("kids");
+      }
+      if (typeof window !== "undefined") {
+        window.setTimeout(() => {
+          try {
+            const firstKidsSection = document.getElementById("journey-section-1");
+            if (firstKidsSection) {
+              firstKidsSection.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+          } catch {
+            // Safe fallback if smooth scroll is unsupported
+          }
+        }, 80);
+      }
+    } catch {
+      onChangeLevel("kids");
+    }
   };
 
   return (
@@ -195,7 +224,7 @@ export function JourneyPath({
             <div
               role="tablist"
               aria-label="Pilih level pembelajaran"
-              className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-2xl max-w-full"
+              className="w-full sm:w-auto grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-2xl max-w-full"
             >
               {LEVELS.map((lvl) => {
                 const active = level === lvl.id;
@@ -271,6 +300,37 @@ export function JourneyPath({
         </div>
       </section>
 
+      {/* Banner Superlingo For Kids -> Direct ke Lesson For Kids */}
+      <section aria-label="Banner Superlingo For Kids" className="w-full min-w-0 max-w-full">
+        <button
+          type="button"
+          onClick={handleOpenForKidsBanner}
+          aria-label="Buka Lesson For Kids — Fun & Safe Language Lessons for Kids"
+          className="group w-full block rounded-2xl sm:rounded-3xl overflow-hidden border border-amber-200/90 bg-gradient-to-r from-sky-100 via-sky-50 to-amber-50 shadow-xs hover:shadow-md hover:border-amber-300 active:scale-[0.995] transition-all cursor-pointer text-left"
+        >
+          {!kidsBannerFailed ? (
+            <img
+              src="/assets/aistudio/1797052821219_03b6a233.jpg"
+              alt="Superlingo For Kids — Fun & Safe Language Lessons for Kids"
+              onError={() => setKidsBannerFailed(true)}
+              className="w-full h-auto block object-cover select-none transition-transform duration-300 group-hover:scale-[1.01]"
+            />
+          ) : (
+            <div className="p-5 sm:p-6 flex items-center justify-between gap-4">
+              <div className="space-y-1 min-w-0">
+                <p className="text-lg sm:text-xl font-extrabold text-slate-900">
+                  SUPERLINGO FOR KIDS
+                </p>
+                <p className="text-xs sm:text-sm font-semibold text-slate-600">
+                  Fun &amp; Safe Language Lessons for Kids — ketuk untuk mulai belajar!
+                </p>
+              </div>
+              <ArrowRight className="w-5 h-5 text-amber-700 shrink-0" />
+            </div>
+          )}
+        </button>
+      </section>
+
       {onOpenFunGame && (() => {
         const gameMeta = getLevelMetaForFunGame(level);
         return (
@@ -337,9 +397,13 @@ export function JourneyPath({
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    {hasActivePass
-                      ? "18 klip Business, Media & Social lengkap level Beginner, Intermediate & Advanced."
-                      : "Gratis 1 video per level (Beginner, Intermediate & Advanced). Upgrade untuk buka semua 18 video."}
+                    {level === "kids"
+                      ? hasActivePass
+                        ? "Klip ceria For Kids + 18 video lengkap di 4 level: For Kids, Beginner, Intermediate & Advanced."
+                        : "Gratis 1 video per level (For Kids, Beginner, Intermediate & Advanced). Upgrade untuk buka semua video."
+                      : hasActivePass
+                        ? "Klip lengkap 4 level: For Kids, Beginner, Intermediate & Advanced."
+                        : "Gratis 1 video per level (For Kids, Beginner, Intermediate & Advanced). Upgrade untuk buka semua video."}
                   </p>
                 </div>
               </div>
@@ -359,10 +423,18 @@ export function JourneyPath({
             <button
               type="button"
               onClick={onOpenClub}
-              className="group w-full min-h-[44px] text-left rounded-2xl sm:rounded-3xl border border-emerald-200 bg-gradient-to-br from-emerald-50/90 via-white to-white hover:border-emerald-300 hover:shadow-sm p-4 flex flex-col justify-between gap-3 transition-all cursor-pointer"
+              className={`group w-full min-h-[44px] text-left rounded-2xl sm:rounded-3xl border p-4 flex flex-col justify-between gap-3 transition-all cursor-pointer ${
+                level === "kids"
+                  ? "border-amber-200 bg-gradient-to-br from-amber-50/80 via-white to-white hover:border-amber-300"
+                  : "border-emerald-200 bg-gradient-to-br from-emerald-50/90 via-white to-white hover:border-emerald-300 hover:shadow-sm"
+              }`}
             >
               <div className="flex items-start gap-3 min-w-0">
-                <div className="w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                <div
+                  className={`w-11 h-11 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-xs ${
+                    level === "kids" ? "bg-amber-600" : "bg-emerald-600"
+                  }`}
+                >
                   <MessageSquareHeart className="w-5 h-5" />
                 </div>
                 <div className="min-w-0 space-y-1">
@@ -372,25 +444,43 @@ export function JourneyPath({
                     </span>
                     <span
                       className={`text-[11px] font-extrabold ${
-                        hasActivePass ? "text-emerald-700" : "text-amber-700"
+                        level === "kids"
+                          ? "text-amber-700"
+                          : hasActivePass
+                            ? "text-emerald-700"
+                            : "text-amber-700"
                       }`}
                     >
-                      {hasActivePass ? "PREMIUM" : "Khusus PREMIUM"}
+                      {level === "kids"
+                        ? "Mode For Kids · Room Komunitas Dinonaktifkan"
+                        : hasActivePass
+                          ? "PREMIUM"
+                          : "Khusus PREMIUM"}
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    {hasActivePass
-                      ? "Room Rame-Rame, Chat Privat 1-on-1, terjemahan otomatis & Cek Kalimat AI."
-                      : "Khusus akun PREMIUM — Room Rame-Rame, Chat Privat 1-on-1, terjemahan otomatis & Cek Kalimat AI."}
+                    {level === "kids"
+                      ? "Chat komunitas (Room Rame-Rame) tidak tersedia di mode For Kids demi keamanan anak. Ketuk untuk info & chat 1-on-1 sesama For Kids."
+                      : hasActivePass
+                        ? "Room Rame-Rame, Chat Privat 1-on-1, terjemahan otomatis & Cek Kalimat AI."
+                        : "Khusus akun PREMIUM — Room Rame-Rame, Chat Privat 1-on-1, terjemahan otomatis & Cek Kalimat AI."}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between pt-2 border-t border-emerald-100 text-xs font-extrabold text-emerald-700">
+              <div
+                className={`flex items-center justify-between pt-2 border-t text-xs font-extrabold ${
+                  level === "kids"
+                    ? "border-amber-100 text-amber-800"
+                    : "border-emerald-100 text-emerald-700"
+                }`}
+              >
                 <span>
-                  {hasActivePass
-                    ? "Masuk ke Superlingo Club"
-                    : "Lihat Aturan & Upgrade"}
+                  {level === "kids"
+                    ? "Info Mode For Kids"
+                    : hasActivePass
+                      ? "Masuk ke Superlingo Club"
+                      : "Lihat Aturan & Upgrade"}
                 </span>
                 <ArrowRight className="w-4 h-4 shrink-0 transition-transform group-hover:translate-x-0.5" />
               </div>
@@ -646,7 +736,7 @@ export function JourneyPath({
                           : "Selamat! Kamu telah menuntaskan seluruh Section pada level ini."
                         : nextSectionNumber
                           ? `Jawab minimal 80% benar untuk membuka Section ${nextSectionNumber} dan meraih bonus +50 XP.`
-                          : "Jawab minimal 80% benar untuk menyelesaikan Section 3 dan meraih bonus +50 XP."}
+                          : `Jawab minimal 80% benar untuk menyelesaikan Section ${sectionNumber} dan meraih bonus +50 XP.`}
                     </p>
                   </div>
                 </div>

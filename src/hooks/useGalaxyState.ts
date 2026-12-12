@@ -56,8 +56,16 @@ export function useGalaxyState() {
 
   const [level, setLevel] = useState<DifficultyLevel>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_KEYS.LEVEL) as DifficultyLevel | null;
-      return saved || "beginner";
+      const saved = localStorage.getItem(STORAGE_KEYS.LEVEL);
+      if (
+        saved === "kids" ||
+        saved === "beginner" ||
+        saved === "intermediate" ||
+        saved === "advanced"
+      ) {
+        return saved;
+      }
+      return "beginner";
     } catch {
       return "beginner";
     }

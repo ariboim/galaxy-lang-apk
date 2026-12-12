@@ -43,6 +43,7 @@ export const CLUB_RATE_LIMIT_MS = 2_500;
 const CLUB_MESSAGES_MARKER_EMAIL = "__superlingo_club_messages__@internal.local";
 const CLUB_PRESENCE_MARKER_EMAIL = "__superlingo_club_presence__@internal.local";
 const CLUB_MODERATION_MARKER_EMAIL = "__superlingo_club_moderation__@internal.local";
+const CLUB_KIDS_MODE_MARKER_EMAIL = "__superlingo_club_kids_mode__@internal.local";
 const CLUB_AVATAR_MARKER_PREFIX = "__superlingo_avatar__";
 const MAX_AVATAR_DATA_URL_LENGTH = 80_000;
 
@@ -96,6 +97,8 @@ const memoryModeration: ClubFallbackModerationSnapshot = {
   reports: [],
 };
 const memoryAvatars = new Map<string, StoredUserAvatar>();
+const memoryKidsRegistry = new Map<string, boolean>();
+let kidsRegistryHydratedFromMarker = false;
 const lastSendByUid = new Map<string, { atMs: number; text: string }>();
 
 const sentenceCheckCache = new Map<string, ClubSentenceCheckResult>();
@@ -732,6 +735,60 @@ export async function verifyClubMemberAccess(params: {
   };
 }
 
+async function loadKidsModeRegistry(env: ClubEnv): Promise<Map<string, boolean>> {
+  try {
+    const sb = getSupabaseConfig(env);
+    if (sb.configured && !kidsRegistryHydratedFromMarker) {
+      kidsRegistryHydratedFromMarker = true;
+      const stored = await readInternalMarkerJson<{ flags?: Record<string, boolean> }>(
+        sb,
+        CLUB_KIDS_MODE_MARKER_EMAIL
+      );
+      if (stored.data?.flags && typeof stored.data.flags === "object") {
+        for (const [uid, val] of Object.entries(stored.data.flags)) {
+          if (uid && typeof val === "boolean" && !memoryKidsRegistry.has(uid)) {
+            memoryKidsRegistry.set(uid, val);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return memoryKidsRegistry;
+}
+
+async function syncCallerKidsModeStatus(
+  env: ClubEnv,
+  uid: string,
+  explicitIsKids?: boolean
+): Promise<boolean> {
+  const registry = await loadKidsModeRegistry(env);
+  if (typeof explicitIsKids === "boolean") {
+    const prev = registry.get(uid);
+    registry.set(uid, explicitIsKids);
+    if (prev !== explicitIsKids) {
+      try {
+        const sb = getSupabaseConfig(env);
+        if (sb.configured) {
+          const flagsObj: Record<string, boolean> = {};
+          for (const [k, v] of Array.from(registry.entries()).slice(-300)) {
+            flagsObj[k] = Boolean(v);
+          }
+          await writeInternalMarkerJson(sb, CLUB_KIDS_MODE_MARKER_EMAIL, {
+            flags: flagsObj,
+            updatedAtMs: Date.now(),
+          });
+        }
+      } catch {
+        // ignore marker write errors
+      }
+    }
+    return explicitIsKids;
+  }
+  return Boolean(registry.get(uid) ?? memoryPresence.get(uid)?.isKidsMode ?? false);
+}
+
 function pruneOnlineMembersMap(
   entries: ClubOnlineMember[],
   nowMs: number,
@@ -789,6 +846,7 @@ async function upsertAndListPresence(params: {
           display_name: params.member.displayName,
           lang_code: params.member.langCode,
           is_premium: true,
+          is_kids_mode: Boolean(params.member.isKidsMode),
           active_channel_type: params.member.activeChannelType || "group",
           active_peer_uid: params.member.activePeerUid || null,
           last_seen_at_ms: nowMs,
@@ -808,10 +866,13 @@ async function upsertAndListPresence(params: {
             markDedicatedTablesMissing();
           } else if (
             upRes.status === 400 &&
-            (errText.includes("active_channel_type") || errText.includes("active_peer_uid"))
+            (errText.includes("active_channel_type") ||
+              errText.includes("active_peer_uid") ||
+              errText.includes("is_kids_mode"))
           ) {
             delete presenceRow.active_channel_type;
             delete presenceRow.active_peer_uid;
+            delete presenceRow.is_kids_mode;
             upRes = await fetchWithTimeout(
               `${sb.baseUrl}/rest/v1/club_presence?on_conflict=uid`,
               {
@@ -863,6 +924,10 @@ async function upsertAndListPresence(params: {
                 langName: lang.name,
                 isPremium: true,
                 isAdmin: isClubAdminEmail(r.email, params.env),
+                isKidsMode:
+                  typeof r.is_kids_mode === "boolean"
+                    ? r.is_kids_mode
+                    : Boolean(memFallback?.isKidsMode ?? memoryKidsRegistry.get(uid) ?? false),
                 lastSeenAtMs: Number(r.last_seen_at_ms) || nowMs,
                 activeChannelType,
                 activePeerUid,
@@ -1159,6 +1224,8 @@ async function listUserDmThreads(params: {
   viewerUid: string;
   blockedSet: Set<string>;
   onlineMembers: ClubOnlineMember[];
+  kidsRegistry?: Map<string, boolean>;
+  callerIsKidsMode?: boolean;
 }): Promise<ClubDirectThreadSummary[]> {
   const sb = getSupabaseConfig(params.env);
   let dmMessages: ClubMessage[] = [];
@@ -1219,6 +1286,16 @@ async function listUserDmThreads(params: {
       continue;
     }
     const onlinePeer = onlineMap.get(peerUid);
+    const knownPeerKids =
+      onlinePeer?.isKidsMode ??
+      params.kidsRegistry?.get(peerUid) ??
+      memoryKidsRegistry.get(peerUid);
+    if (
+      typeof params.callerIsKidsMode === "boolean" &&
+      Boolean(knownPeerKids) !== params.callerIsKidsMode
+    ) {
+      continue;
+    }
     const peerName =
       msg.senderUid === params.viewerUid
         ? msg.recipientName || onlinePeer?.displayName || "Member"
@@ -1236,6 +1313,7 @@ async function listUserDmThreads(params: {
         lastMessage: msg.content,
         lastMessageAtMs: msg.createdAtMs,
         isPeerOnline: Boolean(onlinePeer),
+        isPeerKidsMode: Boolean(knownPeerKids),
       });
     }
   }
@@ -1246,6 +1324,7 @@ async function listUserDmThreads(params: {
 export async function getClubSummary(params: {
   env: ClubEnv;
   caller: ClubCallerIdentity | null;
+  isKidsMode?: boolean;
 }): Promise<{
   ok: boolean;
   premiumRequired: boolean;
@@ -1262,14 +1341,23 @@ export async function getClubSummary(params: {
       dailyTopic,
     };
   }
-  const presence = await upsertAndListPresence({
-    env: params.env,
-    selfUid: access.uid,
-  });
+  const [presence, kidsRegistry] = await Promise.all([
+    upsertAndListPresence({
+      env: params.env,
+      selfUid: access.uid,
+    }),
+    loadKidsModeRegistry(params.env),
+  ]);
+  const callerIsKids = Boolean(params.isKidsMode);
+  const matchingOnlineCount = presence.members.filter((m) => {
+    if (m.uid === access.uid) return true;
+    const peerIsKids = Boolean(m.isKidsMode ?? kidsRegistry.get(m.uid) ?? false);
+    return peerIsKids === callerIsKids;
+  }).length;
   return {
     ok: true,
     premiumRequired: false,
-    onlineCount: presence.members.length,
+    onlineCount: matchingOnlineCount,
     dailyTopic,
   };
 }
@@ -1279,7 +1367,9 @@ export async function getClubBootstrap(params: {
   caller: ClubCallerIdentity | null;
   langCode?: string;
   limit?: number;
-}): Promise<{ status: number; body: ClubBootstrapResponse | { ok: false; error: string; blocked?: boolean; premiumRequired?: boolean } }> {
+  isKidsMode?: boolean;
+  kidsDmOnly?: boolean;
+}): Promise<{ status: number; body: ClubBootstrapResponse | { ok: false; error: string; blocked?: boolean; premiumRequired?: boolean; kidsRestricted?: boolean } }> {
   const access = await verifyClubMemberAccess({ env: params.env, caller: params.caller });
   if (!access.ok) {
     return {
@@ -1293,6 +1383,23 @@ export async function getClubBootstrap(params: {
     };
   }
 
+  const callerIsKidsMode = await syncCallerKidsModeStatus(
+    params.env,
+    access.uid,
+    params.isKidsMode
+  );
+  if (callerIsKidsMode && !params.kidsDmOnly) {
+    return {
+      status: 403,
+      body: {
+        ok: false,
+        kidsRestricted: true,
+        error: "Superlingo Club (Room Rame-Rame) tidak tersedia dalam mode For Kids.",
+      },
+    };
+  }
+
+  const kidsRegistry = await loadKidsModeRegistry(params.env);
   const lang = getClubLanguageInfo(params.langCode);
   const [presenceRes, modRes, messagesRes] = await Promise.all([
     upsertAndListPresence({
@@ -1307,18 +1414,25 @@ export async function getClubBootstrap(params: {
         langName: lang.name,
         isPremium: true,
         isAdmin: isClubAdminEmail(access.email, params.env),
+        isKidsMode: callerIsKidsMode,
         lastSeenAtMs: Date.now(),
-        activeChannelType: "group",
+        activeChannelType: callerIsKidsMode ? "dm" : "group",
         activePeerUid: undefined,
       },
     }),
     loadModerationSnapshot(params.env),
-    loadMessagesFromStore({
-      env: params.env,
-      channelType: "group",
-      roomId: "global",
-      limit: params.limit || CLUB_DEFAULT_PAGE_SIZE,
-    }),
+    callerIsKidsMode
+      ? Promise.resolve({
+          messages: [] as ClubMessage[],
+          hasMore: false,
+          storageMode: "memory" as const,
+        })
+      : loadMessagesFromStore({
+          env: params.env,
+          channelType: "group",
+          roomId: "global",
+          limit: params.limit || CLUB_DEFAULT_PAGE_SIZE,
+        }),
   ]);
 
   const mutualBlocked = getMutualBlockedSet(modRes.snapshot.blocks, access.uid);
@@ -1326,10 +1440,19 @@ export async function getClubBootstrap(params: {
     (m) => !mutualBlocked.has(m.senderUid)
   );
   const visibleOnlineBase = presenceRes.members
-    .filter((m) => m.uid === access.uid || !mutualBlocked.has(m.uid))
+    .filter((m) => {
+      if (m.uid === access.uid) return true;
+      if (mutualBlocked.has(m.uid)) return false;
+      const peerIsKids = Boolean(m.isKidsMode ?? kidsRegistry.get(m.uid) ?? false);
+      return peerIsKids === callerIsKidsMode;
+    })
     .map((m) => ({
       ...m,
       isAdmin: Boolean(m.isAdmin || isClubAdminEmail(m.email, params.env)),
+      isKidsMode:
+        m.uid === access.uid
+          ? callerIsKidsMode
+          : Boolean(m.isKidsMode ?? kidsRegistry.get(m.uid) ?? false),
       email: m.isSelf ? m.email : "",
     }));
   const dmThreads = await listUserDmThreads({
@@ -1337,6 +1460,8 @@ export async function getClubBootstrap(params: {
     viewerUid: access.uid,
     blockedSet: mutualBlocked,
     onlineMembers: visibleOnlineBase,
+    kidsRegistry,
+    callerIsKidsMode,
   });
 
   const avatarUids = Array.from(
@@ -1399,6 +1524,7 @@ export async function postClubHeartbeat(params: {
   channelType?: ClubChannelType;
   peerUid?: string;
   afterMs?: number;
+  isKidsMode?: boolean;
 }): Promise<{
   status: number;
   body: Record<string, unknown>;
@@ -1416,11 +1542,47 @@ export async function postClubHeartbeat(params: {
     };
   }
 
+  const callerIsKidsMode = await syncCallerKidsModeStatus(
+    params.env,
+    access.uid,
+    params.isKidsMode
+  );
+  const kidsRegistry = await loadKidsModeRegistry(params.env);
   const lang = getClubLanguageInfo(params.langCode);
   const channelType: ClubChannelType = params.channelType === "dm" ? "dm" : "group";
+  if (callerIsKidsMode && channelType === "group") {
+    return {
+      status: 403,
+      body: {
+        ok: false,
+        kidsRestricted: true,
+        error: "Superlingo Club (Room Rame-Rame) tidak tersedia dalam mode For Kids.",
+      },
+    };
+  }
+
+  const cleanPeerUid = params.peerUid ? params.peerUid.trim() : "";
+  if (channelType === "dm" && cleanPeerUid) {
+    const peerIsKids = Boolean(
+      memoryPresence.get(cleanPeerUid)?.isKidsMode ?? kidsRegistry.get(cleanPeerUid) ?? false
+    );
+    if (peerIsKids !== callerIsKidsMode) {
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          kidsRestricted: true,
+          error: callerIsKidsMode
+            ? "Chat privat 1-on-1 dalam mode For Kids hanya diizinkan sesama pengguna mode For Kids."
+            : "Pengguna tujuan sedang berada dalam mode For Kids dan tidak dapat menerima chat dari mode reguler.",
+        },
+      };
+    }
+  }
+
   const roomId =
-    channelType === "dm" && params.peerUid
-      ? buildDmRoomId(access.uid, params.peerUid.trim())
+    channelType === "dm" && cleanPeerUid
+      ? buildDmRoomId(access.uid, cleanPeerUid)
       : "global";
 
   const [presenceRes, modRes, deltaRes] = await Promise.all([
@@ -1436,10 +1598,10 @@ export async function postClubHeartbeat(params: {
         langName: lang.name,
         isPremium: true,
         isAdmin: isClubAdminEmail(access.email, params.env),
+        isKidsMode: callerIsKidsMode,
         lastSeenAtMs: Date.now(),
         activeChannelType: channelType,
-        activePeerUid:
-          channelType === "dm" && params.peerUid ? params.peerUid.trim() : undefined,
+        activePeerUid: channelType === "dm" && cleanPeerUid ? cleanPeerUid : undefined,
       },
     }),
     loadModerationSnapshot(params.env),
@@ -1456,10 +1618,19 @@ export async function postClubHeartbeat(params: {
 
   const mutualBlocked = getMutualBlockedSet(modRes.snapshot.blocks, access.uid);
   const visibleOnlineBase = presenceRes.members
-    .filter((m) => m.uid === access.uid || !mutualBlocked.has(m.uid))
+    .filter((m) => {
+      if (m.uid === access.uid) return true;
+      if (mutualBlocked.has(m.uid)) return false;
+      const peerIsKids = Boolean(m.isKidsMode ?? kidsRegistry.get(m.uid) ?? false);
+      return peerIsKids === callerIsKidsMode;
+    })
     .map((m) => ({
       ...m,
       isAdmin: Boolean(m.isAdmin || isClubAdminEmail(m.email, params.env)),
+      isKidsMode:
+        m.uid === access.uid
+          ? callerIsKidsMode
+          : Boolean(m.isKidsMode ?? kidsRegistry.get(m.uid) ?? false),
       email: m.isSelf ? m.email : "",
     }));
   const newMessagesBase = deltaRes.messages.filter((m) => !mutualBlocked.has(m.senderUid));
@@ -1486,6 +1657,8 @@ export async function postClubHeartbeat(params: {
     viewerUid: access.uid,
     blockedSet: mutualBlocked,
     onlineMembers: visibleOnline,
+    kidsRegistry,
+    callerIsKidsMode,
   });
 
   return {
@@ -1509,6 +1682,7 @@ export async function getClubMessages(params: {
   beforeMs?: number;
   afterMs?: number;
   limit?: number;
+  isKidsMode?: boolean;
 }): Promise<{ status: number; body: Record<string, unknown> }> {
   const access = await verifyClubMemberAccess({ env: params.env, caller: params.caller });
   if (!access.ok) {
@@ -1523,13 +1697,48 @@ export async function getClubMessages(params: {
     };
   }
 
+  const callerIsKidsMode = await syncCallerKidsModeStatus(
+    params.env,
+    access.uid,
+    params.isKidsMode
+  );
   const channelType: ClubChannelType = params.channelType === "dm" ? "dm" : "group";
+  if (callerIsKidsMode && channelType === "group") {
+    return {
+      status: 403,
+      body: {
+        ok: false,
+        kidsRestricted: true,
+        error: "Superlingo Club (Room Rame-Rame) tidak tersedia dalam mode For Kids.",
+      },
+    };
+  }
+
   const peerUid = (params.peerUid || "").trim();
   if (channelType === "dm" && (!peerUid || peerUid === access.uid)) {
     return {
       status: 400,
       body: { ok: false, error: "ID member tujuan chat privat tidak valid." },
     };
+  }
+
+  const kidsRegistry = await loadKidsModeRegistry(params.env);
+  if (channelType === "dm") {
+    const peerIsKids = Boolean(
+      memoryPresence.get(peerUid)?.isKidsMode ?? kidsRegistry.get(peerUid) ?? false
+    );
+    if (peerIsKids !== callerIsKidsMode) {
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          kidsRestricted: true,
+          error: callerIsKidsMode
+            ? "Chat privat 1-on-1 dalam mode For Kids hanya diizinkan sesama pengguna mode For Kids."
+            : "Pengguna tujuan sedang berada dalam mode For Kids dan tidak dapat menerima chat dari mode reguler.",
+        },
+      };
+    }
   }
 
   const modRes = await loadModerationSnapshot(params.env);
@@ -1570,6 +1779,7 @@ export async function getClubMessages(params: {
             langFlag: lang.flag,
             langName: lang.name,
             isPremium: true,
+            isKidsMode: callerIsKidsMode,
             lastSeenAtMs: Date.now(),
             activeChannelType: "dm",
             activePeerUid: peerUid,
@@ -1609,6 +1819,7 @@ export async function postClubMessage(params: {
   recipientName?: string;
   langCode?: string;
   content: unknown;
+  isKidsMode?: boolean;
   waitUntil?: (promise: Promise<unknown>) => void;
 }): Promise<{ status: number; body: Record<string, unknown> }> {
   const access = await verifyClubMemberAccess({ env: params.env, caller: params.caller });
@@ -1620,6 +1831,23 @@ export async function postClubMessage(params: {
         blocked: access.blocked,
         premiumRequired: access.premiumRequired,
         error: access.error,
+      },
+    };
+  }
+
+  const callerIsKidsMode = await syncCallerKidsModeStatus(
+    params.env,
+    access.uid,
+    params.isKidsMode
+  );
+  const channelType: ClubChannelType = params.channelType === "dm" ? "dm" : "group";
+  if (callerIsKidsMode && channelType === "group") {
+    return {
+      status: 403,
+      body: {
+        ok: false,
+        kidsRestricted: true,
+        error: "Superlingo Club (Room Rame-Rame) tidak tersedia dalam mode For Kids.",
       },
     };
   }
@@ -1655,14 +1883,29 @@ export async function postClubMessage(params: {
     }
   }
 
-  const channelType: ClubChannelType = params.channelType === "dm" ? "dm" : "group";
   const recipientUid = (params.recipientUid || "").trim();
+  const kidsRegistry = await loadKidsModeRegistry(params.env);
   let moderationSnapshot: ClubFallbackModerationSnapshot | null = null;
   if (channelType === "dm") {
     if (!recipientUid || recipientUid === access.uid) {
       return {
         status: 400,
         body: { ok: false, error: "Penerima chat privat tidak valid." },
+      };
+    }
+    const peerIsKids = Boolean(
+      memoryPresence.get(recipientUid)?.isKidsMode ?? kidsRegistry.get(recipientUid) ?? false
+    );
+    if (peerIsKids !== callerIsKidsMode) {
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          kidsRestricted: true,
+          error: callerIsKidsMode
+            ? "Chat privat 1-on-1 dalam mode For Kids hanya diizinkan sesama pengguna mode For Kids."
+            : "Pengguna tujuan sedang berada dalam mode For Kids dan tidak dapat menerima chat dari mode reguler.",
+        },
       };
     }
     const modRes = await loadModerationSnapshot(params.env);

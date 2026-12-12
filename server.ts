@@ -1126,6 +1126,12 @@ async function startServer() {
     }
   });
 
+  const parseOptBool = (val: unknown): boolean | undefined => {
+    if (val === true || val === "true") return true;
+    if (val === false || val === "false") return false;
+    return undefined;
+  };
+
   app.get("/api/club/summary", async (req, res) => {
     try {
       res.setHeader("Cache-Control", "no-store");
@@ -1133,6 +1139,7 @@ async function startServer() {
       const summary = await getClubSummary({
         env: getServerTutorEnv(),
         caller,
+        isKidsMode: parseOptBool(req.query.kidsMode),
       });
       res.json(summary);
     } catch (error) {
@@ -1160,6 +1167,8 @@ async function startServer() {
         caller,
         langCode,
         limit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : undefined,
+        isKidsMode: parseOptBool(req.query.kidsMode),
+        kidsDmOnly: parseOptBool(req.query.kidsDmOnly) === true,
       });
       res.status(result.status).json(result.body);
     } catch (error) {
@@ -1185,6 +1194,7 @@ async function startServer() {
         channelType: body.channelType === "dm" ? "dm" : "group",
         peerUid: typeof body.peerUid === "string" ? body.peerUid : undefined,
         afterMs: typeof body.afterMs === "number" ? body.afterMs : undefined,
+        isKidsMode: parseOptBool(body.isKidsMode ?? body.kidsMode),
       });
       res.status(result.status).json(result.body);
     } catch (error) {
@@ -1218,6 +1228,7 @@ async function startServer() {
         beforeMs: Number.isFinite(beforeRaw) && beforeRaw > 0 ? beforeRaw : undefined,
         afterMs: Number.isFinite(afterRaw) && afterRaw > 0 ? afterRaw : undefined,
         limit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : undefined,
+        isKidsMode: parseOptBool(req.query.kidsMode),
       });
       res.status(result.status).json(result.body);
     } catch (error) {
@@ -1246,6 +1257,7 @@ async function startServer() {
           typeof body.recipientName === "string" ? body.recipientName : undefined,
         langCode: typeof body.langCode === "string" ? body.langCode : undefined,
         content: body.content,
+        isKidsMode: parseOptBool(body.isKidsMode ?? body.kidsMode),
       });
       res.status(result.status).json(result.body);
     } catch (error) {

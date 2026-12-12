@@ -19,11 +19,13 @@ import {
   buildAdvancedGameQuestions,
   buildBeginnerGameQuestions,
   buildIntermediateGameQuestions,
+  buildKidsFunGameQuestions,
   getLevelMetaForFunGame,
   type AdvancedChallengeQuestion,
   type BeginnerMatchQuestion,
   type FunGameItemId,
   type IntermediateBuilderQuestion,
+  type KidsGameQuestion,
 } from "../data/funGameData";
 import type { DifficultyLevel, LanguageItem } from "../types";
 import { prefetchNativeAudio, speakNativeText, stopSpeaking } from "../utils/speech";
@@ -45,6 +47,7 @@ const TOTAL_ROUNDS = 5;
 const INTERMEDIATE_SPEED_BONUS_SECONDS = 25;
 
 const GAME_LEVEL_TABS: { id: DifficultyLevel; label: string; shortDesc: string }[] = [
+  { id: "kids", label: "For Kids", shortDesc: "Tebak Kata Ceria" },
   { id: "beginner", label: "Beginner", shortDesc: "Word & Picture" },
   { id: "intermediate", label: "Intermediate", shortDesc: "Sentence Builder" },
   { id: "advanced", label: "Advanced", shortDesc: "Idiom & Context" },
@@ -226,6 +229,7 @@ export function SuperlingoFunGame({
   const [mutedSfx, setMutedSfx] = useState(false);
 
   // Per-round question state
+  const [selectedKidsIdx, setSelectedKidsIdx] = useState<number | null>(null);
   const [selectedBeginnerItem, setSelectedBeginnerItem] =
     useState<FunGameItemId | null>(null);
   const [selectedTokens, setSelectedTokens] = useState<
@@ -265,6 +269,7 @@ export function SuperlingoFunGame({
       setGameLevel(level);
       setRoundSeed((s) => s + 1);
       setRoundIndex(0);
+      setSelectedKidsIdx(null);
       setSelectedBeginnerItem(null);
       setSelectedTokens([]);
       setSelectedAdvancedIdx(null);
@@ -285,6 +290,16 @@ export function SuperlingoFunGame({
   }, [isOpen, language.code, level]);
 
   // Dynamic Question Generation based on current language & gameLevel
+  const kidsQuestions = useMemo<KidsGameQuestion[]>(() => {
+    if (!isOpen || gameLevel !== "kids") return [];
+    try {
+      return buildKidsFunGameQuestions(language, TOTAL_ROUNDS);
+    } catch {
+      return [];
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, gameLevel, language.code, roundSeed]);
+
   const beginnerQuestions = useMemo<BeginnerMatchQuestion[]>(() => {
     if (!isOpen || gameLevel !== "beginner") return [];
     return buildBeginnerGameQuestions(language, TOTAL_ROUNDS);
@@ -303,6 +318,8 @@ export function SuperlingoFunGame({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, gameLevel, language.code, roundSeed]);
 
+  const currentKids =
+    gameLevel === "kids" ? kidsQuestions[roundIndex] || null : null;
   const currentBeginner =
     gameLevel === "beginner" ? beginnerQuestions[roundIndex] || null : null;
   const currentIntermediate =
@@ -324,7 +341,11 @@ export function SuperlingoFunGame({
   useEffect(() => {
     if (!isOpen) return;
     const phrases: { text: string; speechLang: string }[] = [];
-    if (gameLevel === "beginner") {
+    if (gameLevel === "kids") {
+      for (const q of kidsQuestions.slice(roundIndex, roundIndex + 3)) {
+        phrases.push({ text: q.targetWord, speechLang: language.speechLang });
+      }
+    } else if (gameLevel === "beginner") {
       for (const q of beginnerQuestions.slice(roundIndex, roundIndex + 3)) {
         phrases.push({ text: q.targetWord, speechLang: language.speechLang });
       }
@@ -346,6 +367,7 @@ export function SuperlingoFunGame({
     gameLevel,
     intermediateQuestions,
     isOpen,
+    kidsQuestions,
     language.speechLang,
     roundIndex,
   ]);
@@ -370,11 +392,13 @@ export function SuperlingoFunGame({
     (textToSpeak?: string) => {
       const phrase =
         textToSpeak ||
-        (gameLevel === "beginner"
-          ? currentBeginner?.targetWord
-          : gameLevel === "intermediate"
-            ? currentIntermediate?.targetSentence
-            : currentAdvanced?.fullSentence) ||
+        (gameLevel === "kids"
+          ? currentKids?.targetWord
+          : gameLevel === "beginner"
+            ? currentBeginner?.targetWord
+            : gameLevel === "intermediate"
+              ? currentIntermediate?.targetSentence
+              : currentAdvanced?.fullSentence) ||
         "";
       if (!phrase) return;
 
@@ -397,18 +421,25 @@ export function SuperlingoFunGame({
       currentAdvanced?.fullSentence,
       currentBeginner?.targetWord,
       currentIntermediate?.targetSentence,
+      currentKids?.targetWord,
       gameLevel,
       language.speechLang,
     ]
   );
 
-  // Auto-play audio cue on Beginner round start (gentle fail-safe)
+  // Auto-play audio cue on Kids / Beginner round start (gentle fail-safe)
   useEffect(() => {
     if (!isOpen || finished || checkStatus !== "idle") return;
-    if (gameLevel === "beginner" && currentBeginner) {
+    const autoPhrase =
+      gameLevel === "kids"
+        ? currentKids?.targetWord
+        : gameLevel === "beginner"
+          ? currentBeginner?.targetWord
+          : "";
+    if (autoPhrase) {
       const t = window.setTimeout(() => {
         speakNativeText(
-          currentBeginner.targetWord,
+          autoPhrase,
           language.speechLang,
           () => setAudioStatus("playing"),
           () => setAudioStatus("idle")
@@ -419,6 +450,7 @@ export function SuperlingoFunGame({
   }, [
     checkStatus,
     currentBeginner,
+    currentKids,
     finished,
     gameLevel,
     isOpen,
@@ -427,6 +459,7 @@ export function SuperlingoFunGame({
   ]);
 
   const resetRoundInputs = useCallback(() => {
+    setSelectedKidsIdx(null);
     setSelectedBeginnerItem(null);
     setSelectedTokens([]);
     setSelectedAdvancedIdx(null);
@@ -490,7 +523,8 @@ export function SuperlingoFunGame({
 
   const canCheck =
     checkStatus === "idle" &&
-    ((gameLevel === "beginner" && selectedBeginnerItem !== null) ||
+    ((gameLevel === "kids" && selectedKidsIdx !== null) ||
+      (gameLevel === "beginner" && selectedBeginnerItem !== null) ||
       (gameLevel === "intermediate" && selectedTokens.length > 0) ||
       (gameLevel === "advanced" && selectedAdvancedIdx !== null));
 
@@ -498,17 +532,23 @@ export function SuperlingoFunGame({
     if (!canCheck) return;
 
     let isCorrect = false;
-    if (gameLevel === "beginner" && currentBeginner) {
-      isCorrect = selectedBeginnerItem === currentBeginner.correctItemId;
-    } else if (gameLevel === "intermediate" && currentIntermediate) {
-      const joined = selectedTokens.map((t) => t.text).join(" ");
-      const joinedTight = selectedTokens.map((t) => t.text).join("");
-      const expected = normalizeAnswer(currentIntermediate.targetSentence);
-      isCorrect =
-        normalizeAnswer(joined) === expected ||
-        normalizeAnswer(joinedTight) === expected;
-    } else if (gameLevel === "advanced" && currentAdvanced) {
-      isCorrect = selectedAdvancedIdx === currentAdvanced.correctIndex;
+    try {
+      if (gameLevel === "kids" && currentKids) {
+        isCorrect = selectedKidsIdx === currentKids.correctIndex;
+      } else if (gameLevel === "beginner" && currentBeginner) {
+        isCorrect = selectedBeginnerItem === currentBeginner.correctItemId;
+      } else if (gameLevel === "intermediate" && currentIntermediate) {
+        const joined = selectedTokens.map((t) => t.text).join(" ");
+        const joinedTight = selectedTokens.map((t) => t.text).join("");
+        const expected = normalizeAnswer(currentIntermediate.targetSentence);
+        isCorrect =
+          normalizeAnswer(joined) === expected ||
+          normalizeAnswer(joinedTight) === expected;
+      } else if (gameLevel === "advanced" && currentAdvanced) {
+        isCorrect = selectedAdvancedIdx === currentAdvanced.correctIndex;
+      }
+    } catch {
+      isCorrect = false;
     }
 
     if (isCorrect) {
@@ -571,11 +611,13 @@ export function SuperlingoFunGame({
       );
 
   const nextLevelSuggestion: DifficultyLevel | null =
-    gameLevel === "beginner"
-      ? "intermediate"
-      : gameLevel === "intermediate"
-        ? "advanced"
-        : null;
+    gameLevel === "kids"
+      ? "beginner"
+      : gameLevel === "beginner"
+        ? "intermediate"
+        : gameLevel === "intermediate"
+          ? "advanced"
+          : null;
 
   return (
     <div
@@ -647,7 +689,7 @@ export function SuperlingoFunGame({
             <div
               role="tablist"
               aria-label="Pilih level Superlingo Fun Game"
-              className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 shrink-0"
+              className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 shrink-0"
             >
               {GAME_LEVEL_TABS.map((tab) => {
                 const active = gameLevel === tab.id;
@@ -660,11 +702,13 @@ export function SuperlingoFunGame({
                     onClick={() => handleSwitchLevel(tab.id)}
                     className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition-all cursor-pointer whitespace-nowrap ${
                       active
-                        ? tab.id === "beginner"
-                          ? "bg-sky-600 text-white shadow-xs"
-                          : tab.id === "intermediate"
-                            ? "bg-indigo-600 text-white shadow-xs"
-                            : "bg-emerald-600 text-white shadow-xs"
+                        ? tab.id === "kids"
+                          ? "bg-amber-600 text-white shadow-xs"
+                          : tab.id === "beginner"
+                            ? "bg-sky-600 text-white shadow-xs"
+                            : tab.id === "intermediate"
+                              ? "bg-indigo-600 text-white shadow-xs"
+                              : "bg-emerald-600 text-white shadow-xs"
                         : "text-slate-600 hover:text-slate-900"
                     }`}
                   >
@@ -750,7 +794,14 @@ export function SuperlingoFunGame({
                     onClick={() => handleSwitchLevel(nextLevelSuggestion)}
                     className="flex-1 min-h-[44px] px-4 py-2.5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-sm font-extrabold border-b-4 border-sky-700 inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    <span>Lanjut {nextLevelSuggestion === "intermediate" ? "Intermediate" : "Advanced"}</span>
+                    <span>
+                      Lanjut{" "}
+                      {nextLevelSuggestion === "beginner"
+                        ? "Beginner"
+                        : nextLevelSuggestion === "intermediate"
+                          ? "Intermediate"
+                          : "Advanced"}
+                    </span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 ) : (
@@ -762,6 +813,84 @@ export function SuperlingoFunGame({
                     <span>Kembali ke Belajar</span>
                   </button>
                 )}
+              </div>
+            </div>
+          ) : gameLevel === "kids" && currentKids ? (
+            /* FOR KIDS: Cheerful Emoji & Word Match */
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-extrabold">
+                  For Kids · {currentKids.categoryLabel}
+                </span>
+                <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                  Pilih arti kata yang tepat!
+                </h3>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200">
+                <button
+                  type="button"
+                  onClick={() => handlePlayAudio(currentKids.targetWord)}
+                  aria-label="Putar audio kosakata anak"
+                  className="w-12 h-12 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white border-b-4 border-amber-700 flex items-center justify-center shrink-0 active:translate-y-0.5 transition-all cursor-pointer"
+                >
+                  {audioStatus === "loading" ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <Volume2 className="w-6 h-6" />
+                  )}
+                </button>
+                <div className="min-w-0">
+                  <p className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight break-words">
+                    {currentKids.targetWord}
+                  </p>
+                  {currentKids.reading && (
+                    <p className="text-xs font-bold text-amber-800 mt-0.5">
+                      Cara baca: {currentKids.reading}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {audioError && (
+                <p className="text-xs font-semibold text-amber-700">{audioError}</p>
+              )}
+
+              <div className="grid grid-cols-2 gap-3 sm:gap-4">
+                {currentKids.choices.map((choice, idx) => {
+                  const isSelected = selectedKidsIdx === idx;
+                  const isRightCard =
+                    checkStatus !== "idle" && idx === currentKids.correctIndex;
+                  const isWrongSelected =
+                    checkStatus === "wrong" &&
+                    isSelected &&
+                    idx !== currentKids.correctIndex;
+
+                  return (
+                    <button
+                      key={`${choice.id}-${idx}`}
+                      type="button"
+                      disabled={checkStatus !== "idle"}
+                      onClick={() => setSelectedKidsIdx(idx)}
+                      className={`group rounded-2xl border-2 border-b-4 p-4 flex flex-col items-center justify-center gap-2 transition-all cursor-pointer ${
+                        isRightCard
+                          ? "border-emerald-500 bg-emerald-50 text-emerald-900"
+                          : isWrongSelected
+                            ? "border-rose-400 bg-rose-50 text-rose-900"
+                            : isSelected
+                              ? "border-amber-500 bg-amber-50 text-amber-950 shadow-sm"
+                              : "border-slate-200 bg-white hover:border-amber-300 hover:bg-amber-50/40 text-slate-800"
+                      }`}
+                    >
+                      <span className="text-4xl leading-none" aria-hidden="true">
+                        {choice.emoji}
+                      </span>
+                      <span className="text-sm sm:text-base font-extrabold text-center leading-snug">
+                        {choice.labelId}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ) : gameLevel === "beginner" && currentBeginner ? (
@@ -1039,20 +1168,24 @@ export function SuperlingoFunGame({
                   >
                     {checkStatus === "correct"
                       ? "Tepat sekali! Keren!"
-                      : gameLevel === "beginner" && currentBeginner
-                        ? `Jawaban yang benar: "${currentBeginner.meaningId}" (${currentBeginner.targetWord})`
-                        : gameLevel === "intermediate" && currentIntermediate
-                          ? `Susunan tepat: "${currentIntermediate.targetSentence}"`
-                          : currentAdvanced
-                            ? `Jawaban tepat: "${currentAdvanced.options[currentAdvanced.correctIndex]}"`
-                            : "Yuk pelajari jawabannya:"}
+                      : gameLevel === "kids" && currentKids
+                        ? `Jawaban yang benar: "${currentKids.meaningId}" (${currentKids.targetWord})`
+                        : gameLevel === "beginner" && currentBeginner
+                          ? `Jawaban yang benar: "${currentBeginner.meaningId}" (${currentBeginner.targetWord})`
+                          : gameLevel === "intermediate" && currentIntermediate
+                            ? `Susunan tepat: "${currentIntermediate.targetSentence}"`
+                            : currentAdvanced
+                              ? `Jawaban tepat: "${currentAdvanced.options[currentAdvanced.correctIndex]}"`
+                              : "Yuk pelajari jawabannya:"}
                   </p>
                   <p className="text-xs text-slate-700 mt-0.5 leading-relaxed">
-                    {gameLevel === "beginner"
-                      ? currentBeginner?.tipId
-                      : gameLevel === "intermediate"
-                        ? currentIntermediate?.grammarTipId
-                        : currentAdvanced?.culturalNoteId}
+                    {gameLevel === "kids"
+                      ? currentKids?.tipId
+                      : gameLevel === "beginner"
+                        ? currentBeginner?.tipId
+                        : gameLevel === "intermediate"
+                          ? currentIntermediate?.grammarTipId
+                          : currentAdvanced?.culturalNoteId}
                   </p>
                 </div>
               </div>

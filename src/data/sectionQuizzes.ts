@@ -1,5 +1,6 @@
 import { ROLEPLAY_SCRIPTS } from "../../shared/roleplay";
 import { CURATED_BASIC_FOUNDATIONS } from "./basicFoundations";
+import { buildKidsSectionQuizQuestions } from "./kidsLessons";
 import { CURATED_EXERCISES } from "./languages";
 import { getCuratedExercisesForLevel } from "./levelLessons";
 import type { BasicFoundationPack, DifficultyLevel, LanguageItem } from "../types";
@@ -1779,7 +1780,7 @@ function buildDynamicFallbackQuiz(
 function buildLevelSectionQuiz(
   language: LanguageItem,
   sectionNumber: number,
-  level: Exclude<DifficultyLevel, "beginner">
+  level: Exclude<DifficultyLevel, "beginner" | "kids">
 ): SectionQuizQuestion[] {
   const levelLabel = level === "advanced" ? "Advanced" : "Intermediate";
   const questions: SectionQuizQuestion[] = [];
@@ -1985,12 +1986,23 @@ export function getSectionQuizQuestions(
   sectionNumber: number,
   level: DifficultyLevel = "beginner"
 ): SectionQuizQuestion[] {
-  if (level !== "beginner") {
-    return buildLevelSectionQuiz(language, sectionNumber, level);
+  try {
+    if (level === "kids") {
+      const kidsQs = buildKidsSectionQuizQuestions(language, sectionNumber);
+      if (kidsQs.length > 0) {
+        return kidsQs.slice(0, 5);
+      }
+      return buildDynamicFallbackQuiz(language, 1);
+    }
+    if (level !== "beginner") {
+      return buildLevelSectionQuiz(language, sectionNumber, level);
+    }
+    const curated = CURATED_SECTION_QUIZZES[language.code]?.[sectionNumber];
+    if (curated && curated.length >= 5) {
+      return curated.slice(0, 5);
+    }
+    return buildDynamicFallbackQuiz(language, sectionNumber);
+  } catch {
+    return buildDynamicFallbackQuiz(language, 1);
   }
-  const curated = CURATED_SECTION_QUIZZES[language.code]?.[sectionNumber];
-  if (curated && curated.length >= 5) {
-    return curated.slice(0, 5);
-  }
-  return buildDynamicFallbackQuiz(language, sectionNumber);
 }

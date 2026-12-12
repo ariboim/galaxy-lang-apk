@@ -79,6 +79,8 @@ export function LessonPracticeModal({
 
   // Word bank state
   const [selectedTokens, setSelectedTokens] = useState<{ idx: number; word: string }[]>([]);
+  // Multiple choice state (For Kids)
+  const [selectedChoiceIndex, setSelectedChoiceIndex] = useState<number | null>(null);
   // Speaking state
   const [spokenInput, setSpokenInput] = useState("");
   const [isListening, setIsListening] = useState(false);
@@ -104,11 +106,24 @@ export function LessonPracticeModal({
       setLoadingPack(true);
       setPackError(null);
 
-      const curated = getCuratedExercisesForLevel(language.code, node.id, level);
-      if (curated && curated.length > 0) {
-        setExercises(curated);
-        setLoadingPack(false);
-        return;
+      try {
+        const curated = getCuratedExercisesForLevel(language.code, node.id, level);
+        if (curated && curated.length > 0) {
+          setExercises(curated);
+          setLoadingPack(false);
+          return;
+        }
+        if (level === "kids") {
+          setExercises(buildFallbackLevelExercises(language, node, level));
+          setLoadingPack(false);
+          return;
+        }
+      } catch {
+        if (level === "kids") {
+          setExercises(buildFallbackLevelExercises(language, node, level));
+          setLoadingPack(false);
+          return;
+        }
       }
 
       const controller = new AbortController();
@@ -186,6 +201,7 @@ export function LessonPracticeModal({
     stopSpeaking();
     setAudioStatus("idle");
     setSelectedTokens([]);
+    setSelectedChoiceIndex(null);
     setSpokenInput("");
     setCheckResult("idle");
     setExplanation(null);
@@ -196,21 +212,43 @@ export function LessonPracticeModal({
 
   const userBuiltAnswer = useMemo(() => {
     if (!currentExercise) return "";
+    if (currentExercise.type === "multiple-choice") {
+      return selectedChoiceIndex !== null
+        ? currentExercise.choices?.[selectedChoiceIndex]?.text || ""
+        : "";
+    }
     if (currentExercise.type === "speak") return spokenInput.trim();
     return selectedTokens.map((t) => t.word).join(" ").trim();
-  }, [currentExercise, selectedTokens, spokenInput]);
+  }, [currentExercise, selectedChoiceIndex, selectedTokens, spokenInput]);
 
   const handleCheck = () => {
-    if (!currentExercise || !userBuiltAnswer) return;
-    const expectedNorm = normalizeSentence(currentExercise.targetSentence);
-    const actualNorm = normalizeSentence(userBuiltAnswer);
+    try {
+      if (!currentExercise || !userBuiltAnswer) return;
 
-    if (expectedNorm === actualNorm) {
-      setCheckResult("correct");
-      speakNativeText(currentExercise.targetSentence, language.speechLang);
-    } else {
+      if (currentExercise.type === "multiple-choice") {
+        const expectedIdx = currentExercise.correctChoiceIndex ?? 0;
+        if (selectedChoiceIndex === expectedIdx) {
+          setCheckResult("correct");
+          speakNativeText(currentExercise.targetSentence, language.speechLang);
+        } else {
+          setCheckResult("wrong");
+          setMistakeCount((c) => c + 1);
+        }
+        return;
+      }
+
+      const expectedNorm = normalizeSentence(currentExercise.targetSentence);
+      const actualNorm = normalizeSentence(userBuiltAnswer);
+
+      if (expectedNorm === actualNorm) {
+        setCheckResult("correct");
+        speakNativeText(currentExercise.targetSentence, language.speechLang);
+      } else {
+        setCheckResult("wrong");
+        setMistakeCount((c) => c + 1);
+      }
+    } catch {
       setCheckResult("wrong");
-      setMistakeCount((c) => c + 1);
     }
   };
 
@@ -409,9 +447,11 @@ export function LessonPracticeModal({
             <div className="space-y-6 py-2">
               <div className="space-y-2">
                 <p className="text-xs font-bold text-sky-600">
-                  {currentExercise.type === "speak"
-                    ? "Learn to Say It Out Loud"
-                    : "Sentence Translation Builder"}
+                  {currentExercise.type === "multiple-choice"
+                    ? "Pilih Jawaban yang Tepat"
+                    : currentExercise.type === "speak"
+                      ? "Learn to Say It Out Loud"
+                      : "Sentence Translation Builder"}
                 </p>
                 <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 leading-snug">
                   "{currentExercise.indonesianPrompt}"
@@ -569,6 +609,88 @@ export function LessonPracticeModal({
                       );
                     })}
                   </div>
+                </div>
+              ) : currentExercise.type === "multiple-choice" &&
+                currentExercise.choices &&
+                currentExercise.choices.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {currentExercise.choices.map((choice, idx) => {
+                    const isSelected = selectedChoiceIndex === idx;
+                    const isCorrectChoice =
+                      checkResult !== "idle" &&
+                      idx === (currentExercise.correctChoiceIndex ?? 0);
+                    const isWrongSelected =
+                      checkResult === "wrong" &&
+                      isSelected &&
+                      idx !== (currentExercise.correctChoiceIndex ?? 0);
+
+                    return (
+                      <div
+                        key={`${choice.text}-${idx}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => {
+                          if (checkResult === "correct") return;
+                          setCheckResult("idle");
+                          setExplanation(null);
+                          setSelectedChoiceIndex(idx);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            if (checkResult === "correct") return;
+                            setCheckResult("idle");
+                            setExplanation(null);
+                            setSelectedChoiceIndex(idx);
+                          }
+                        }}
+                        className={`p-4 rounded-2xl border-2 border-b-4 flex items-center justify-between gap-3 transition-all cursor-pointer select-none ${
+                          isCorrectChoice
+                            ? "border-emerald-500 bg-emerald-50 text-emerald-950"
+                            : isWrongSelected
+                              ? "border-rose-400 bg-rose-50 text-rose-950"
+                              : isSelected
+                                ? "border-amber-500 bg-amber-50/80 text-slate-900 shadow-xs"
+                                : "border-slate-200 bg-white hover:border-amber-300 hover:bg-amber-50/40 text-slate-900"
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          {choice.emoji && (
+                            <span className="text-2xl leading-none shrink-0" aria-hidden="true">
+                              {choice.emoji}
+                            </span>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-base font-extrabold break-words leading-snug">
+                              {choice.text}
+                            </p>
+                            {choice.reading && (
+                              <p className="text-xs font-semibold text-amber-700 mt-0.5 break-words">
+                                {choice.reading}
+                              </p>
+                            )}
+                            {choice.meaningId && (
+                              <p className="text-xs text-slate-500 mt-0.5 break-words">
+                                {choice.meaningId}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            speakNativeText(choice.text, language.speechLang);
+                          }}
+                          aria-label={`Dengar ${choice.text}`}
+                          className="w-9 h-9 rounded-xl border border-slate-200 bg-white hover:bg-sky-50 text-sky-600 flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          <Volume2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="space-y-4">

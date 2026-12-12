@@ -1,4 +1,4 @@
-export type DifficultyLevel = "beginner" | "intermediate" | "advanced";
+export type DifficultyLevel = "kids" | "beginner" | "intermediate" | "advanced";
 
 export type AppTab = "journey" | "speak" | "leaderboard" | "languages" | "dashboard";
 
@@ -75,12 +75,19 @@ export interface BasicKanjiItem {
 
 export interface ExerciseItem {
   id: string;
-  type: "word-bank" | "speak";
+  type: "word-bank" | "speak" | "multiple-choice";
   indonesianPrompt: string;
   targetSentence: string;
   romanization?: string;
   words: string[];
   distractors: string[];
+  choices?: {
+    text: string;
+    reading?: string;
+    meaningId?: string;
+    emoji?: string;
+  }[];
+  correctChoiceIndex?: number;
   nativeNote: string;
   wordBreakdown?: WordGloss[];
 }
@@ -295,6 +302,7 @@ export interface ClubOnlineMember {
   avatarVersion?: number;
   activeChannelType?: ClubChannelType;
   activePeerUid?: string;
+  isKidsMode?: boolean;
 }
 
 export interface ClubMessage {
@@ -324,6 +332,7 @@ export interface ClubDirectThreadSummary {
   lastMessage: string;
   lastMessageAtMs: number;
   isPeerOnline: boolean;
+  isPeerKidsMode?: boolean;
 }
 
 export interface ClubSentenceCheckResult {
@@ -356,6 +365,7 @@ export interface ClubBootstrapResponse {
   ok: boolean;
   premiumRequired?: boolean;
   blocked?: boolean;
+  kidsRestricted?: boolean;
   selfUid?: string;
   selfName?: string;
   dailyTopic: ClubDailyTopic;

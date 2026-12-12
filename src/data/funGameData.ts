@@ -1,7 +1,10 @@
 import { ROLEPLAY_SCRIPTS, resolveRoleplayLanguageCode } from "../../shared/roleplay";
 import type { DifficultyLevel, LanguageItem } from "../types";
 import { CURATED_BASIC_FOUNDATIONS } from "./basicFoundations";
+import { buildKidsFunGameQuestions, type KidsGameQuestion } from "./kidsLessons";
 import { getCuratedExercisesForLevel } from "./levelLessons";
+
+export { buildKidsFunGameQuestions, type KidsGameQuestion };
 
 export type FunGameItemId =
   | "milk"
@@ -1263,6 +1266,14 @@ export function getLevelMetaForFunGame(level: DifficultyLevel): {
   xpRange: string;
   badgeClass: string;
 } {
+  if (level === "kids") {
+    return {
+      modeTitle: "Kids Word Explorer",
+      modeSubtitle: "Tebak arti kata ceria anak (hewan, warna, buah & angka) plus suara native!",
+      xpRange: "+35 s/d +55 XP",
+      badgeClass: "bg-amber-100 text-amber-800 border-amber-200",
+    };
+  }
   if (level === "intermediate") {
     return {
       modeTitle: "Speed Sentence Builder",

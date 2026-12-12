@@ -32,7 +32,7 @@ import {
   type VideoLessonItem,
   type VideoLevel,
 } from "../data/videoLessons";
-import type { LanguageItem } from "../types";
+import type { DifficultyLevel, LanguageItem } from "../types";
 import {
   prefetchNativeAudio,
   speakNativeText,
@@ -43,6 +43,7 @@ import {
 interface VideoLessonsViewProps {
   userId?: string | null;
   language?: LanguageItem | null;
+  activeLevel?: DifficultyLevel;
   hasActivePass?: boolean;
   onUpgrade?: () => void;
   onAwardVideoXp: (videoId: string, earnedXp: number) => void;
@@ -179,6 +180,46 @@ function VideoSceneFallback({
       </div>
     );
   }
+  if (variant === "kids-greetings") {
+    return (
+      <div className="w-full h-full bg-gradient-to-br from-amber-400 via-orange-400 to-rose-400 flex flex-col items-center justify-center p-4 text-white">
+        <span className="text-3xl mb-1.5 select-none" aria-hidden="true">👋🌞</span>
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-white">
+          For Kids · Sapaan
+        </span>
+      </div>
+    );
+  }
+  if (variant === "kids-colors") {
+    return (
+      <div className="w-full h-full bg-gradient-to-br from-sky-400 via-indigo-400 to-violet-500 flex flex-col items-center justify-center p-4 text-white">
+        <span className="text-3xl mb-1.5 select-none" aria-hidden="true">🌈🔢</span>
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-white">
+          For Kids · Angka &amp; Warna
+        </span>
+      </div>
+    );
+  }
+  if (variant === "kids-animals") {
+    return (
+      <div className="w-full h-full bg-gradient-to-br from-emerald-400 via-teal-500 to-cyan-500 flex flex-col items-center justify-center p-4 text-white">
+        <span className="text-3xl mb-1.5 select-none" aria-hidden="true">🐘🌸</span>
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-white">
+          For Kids · Hewan &amp; Alam
+        </span>
+      </div>
+    );
+  }
+  if (variant === "kids-family") {
+    return (
+      <div className="w-full h-full bg-gradient-to-br from-rose-400 via-pink-500 to-amber-400 flex flex-col items-center justify-center p-4 text-white">
+        <span className="text-3xl mb-1.5 select-none" aria-hidden="true">👨‍👩‍👧🍎</span>
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-white">
+          For Kids · Keluarga &amp; Buah
+        </span>
+      </div>
+    );
+  }
   return (
     <div className="w-full h-full bg-gradient-to-br from-sky-600 via-indigo-600 to-slate-800 flex flex-col items-center justify-center p-4 text-white">
       <div className="w-12 h-12 rounded-2xl bg-white/20 flex items-center justify-center mb-2">
@@ -219,6 +260,7 @@ function VideoLessonThumbnail({
 export function VideoLessonsView({
   userId,
   language,
+  activeLevel,
   hasActivePass = false,
   onUpgrade,
   onAwardVideoXp,
@@ -256,10 +298,25 @@ export function VideoLessonsView({
     readStoredIdList(savedStorageKey)
   );
   const [activeTab, setActiveTab] = useState<CatalogTab>("all");
-  const [levelFilter, setLevelFilter] = useState<LevelFilter>("all");
+  const [levelFilter, setLevelFilter] = useState<LevelFilter>(() =>
+    activeLevel === "kids" ? "For Kids" : "all"
+  );
   const [expandedCategories, setExpandedCategories] = useState<
     Partial<Record<VideoCategory, boolean>>
   >({});
+
+  useEffect(() => {
+    try {
+      if (activeLevel === "kids") {
+        setLevelFilter("For Kids");
+      } else if (levelFilter === "For Kids") {
+        setLevelFilter("all");
+      }
+    } catch {
+      // ignore level filter sync error
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeLevel]);
   const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
   const [xpToast, setXpToast] = useState<{ key: number; title: string } | null>(null);
   const [lockedPromptVideo, setLockedPromptVideo] = useState<VideoLessonItem | null>(null);
@@ -763,11 +820,13 @@ export function VideoLessonsView({
                   ? activeLessons.length
                   : activeLessons.filter((item) => item.level === lvl).length;
               const activeStyles =
-                lvl === "Advanced"
-                  ? "border-emerald-500 bg-emerald-50 text-emerald-800"
-                  : lvl === "Intermediate"
-                    ? "border-indigo-500 bg-indigo-50 text-indigo-800"
-                    : "border-sky-500 bg-sky-50 text-sky-700";
+                lvl === "For Kids"
+                  ? "border-amber-500 bg-amber-50 text-amber-800"
+                  : lvl === "Advanced"
+                    ? "border-emerald-500 bg-emerald-50 text-emerald-800"
+                    : lvl === "Intermediate"
+                      ? "border-indigo-500 bg-indigo-50 text-indigo-800"
+                      : "border-sky-500 bg-sky-50 text-sky-700";
 
               return (
                 <button
@@ -811,7 +870,7 @@ export function VideoLessonsView({
                   Versi Trial: Gratis 1 video per level
                 </p>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Anda dapat menonton 1 video Beginner, 1 Intermediate, dan 1 Advanced. Upgrade ke PREMIUM untuk membuka semua {activeLessons.length} video.
+                  Anda dapat menonton 1 video For Kids, 1 Beginner, 1 Intermediate, dan 1 Advanced. Upgrade ke PREMIUM untuk membuka semua {activeLessons.length} video.
                 </p>
               </div>
             </div>
@@ -1367,7 +1426,7 @@ export function VideoLessonsView({
             </div>
 
             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-              Versi Trial hanya membuka <span className="font-bold text-slate-900">1 video per level</span> (Beginner, Intermediate, &amp; Advanced). Silakan upgrade ke PREMIUM untuk menonton seluruh {activeLessons.length} video lesson dan klaim semua XP-nya.
+              Versi Trial hanya membuka <span className="font-bold text-slate-900">1 video per level</span> (For Kids, Beginner, Intermediate, &amp; Advanced). Silakan upgrade ke PREMIUM untuk menonton seluruh {activeLessons.length} video lesson dan klaim semua XP-nya.
             </p>
 
             <div className="flex flex-col sm:flex-row gap-2.5 pt-1">

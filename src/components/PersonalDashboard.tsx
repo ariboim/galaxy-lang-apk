@@ -61,6 +61,7 @@ interface PersonalDashboardProps {
   activeLanguage: LanguageItem;
   activePass?: GalaxyPass | null;
   hasActivePass?: boolean;
+  isKidsMode?: boolean;
   loading: boolean;
   clubOnlineCount?: number | null;
   clubSummaryLoading?: boolean;
@@ -118,6 +119,7 @@ export function PersonalDashboard({
   activeLanguage,
   activePass,
   hasActivePass = false,
+  isKidsMode = false,
   loading,
   clubOnlineCount = null,
   clubSummaryLoading = false,
@@ -785,7 +787,11 @@ export function PersonalDashboard({
                 <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
                   Superlingo Club
                 </h2>
-                {effectiveTier !== "Free" ? (
+                {isKidsMode ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-extrabold">
+                    <span>Mode For Kids · Room Komunitas Dinonaktifkan</span>
+                  </span>
+                ) : effectiveTier !== "Free" ? (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-emerald-600 text-white text-[11px] font-extrabold">
                     <span className="w-2 h-2 rounded-full bg-emerald-200" />
                     <Users className="w-3 h-3" />
@@ -803,7 +809,11 @@ export function PersonalDashboard({
                 )}
               </div>
 
-              {effectiveTier !== "Free" ? (
+              {isKidsMode ? (
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  Chat komunitas (Room Rame-Rame) tidak tersedia di mode For Kids demi keamanan anak. Ketuk untuk info &amp; chat privat 1-on-1 sesama For Kids.
+                </p>
+              ) : effectiveTier !== "Free" ? (
                 <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                   Ngobrol santai bareng member Premium lain di Room Rame-Rame, Chat Privat 1-on-1, terjemahan otomatis lintas bahasa, &amp; Cek Kalimat AI.
                 </p>
@@ -816,7 +826,16 @@ export function PersonalDashboard({
           </div>
 
           <div className="shrink-0">
-            {effectiveTier !== "Free" ? (
+            {isKidsMode ? (
+              <button
+                type="button"
+                onClick={onOpenClub}
+                className="min-h-[44px] w-full sm:w-auto px-5 py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <span>Info Mode For Kids</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+            ) : effectiveTier !== "Free" ? (
               <button
                 type="button"
                 onClick={onOpenClub}

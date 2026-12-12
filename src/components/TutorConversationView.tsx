@@ -1080,7 +1080,9 @@ export function TutorConversationView({
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-slate-500 mt-0.5">
               <span className="truncate">
                 {selectedScenario.title} ·{" "}
-                {level.charAt(0).toUpperCase() + level.slice(1)}
+                {level === "kids"
+                  ? "For Kids"
+                  : level.charAt(0).toUpperCase() + level.slice(1)}
               </span>
               {!requiresRegistration && (
                 <span

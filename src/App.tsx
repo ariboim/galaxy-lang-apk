@@ -467,10 +467,16 @@ export default function App() {
   const [clubDeepLink, setClubDeepLink] = useState<ClubDeepLinkTarget | null>(() =>
     parseClubDeepLinkFromLocation()
   );
-  const [clubViewOpen, setClubViewOpen] = useState<boolean>(() =>
-    Boolean(parseClubDeepLinkFromLocation())
-  );
+  const [clubViewOpen, setClubViewOpen] = useState<boolean>(() => {
+    const dl = parseClubDeepLinkFromLocation();
+    if (!dl) return false;
+    return level !== "kids" || dl.channelType === "dm";
+  });
   const [clubPremiumRuleOpen, setClubPremiumRuleOpen] = useState(false);
+  const [kidsClubNoticeOpen, setKidsClubNoticeOpen] = useState<boolean>(() => {
+    const dl = parseClubDeepLinkFromLocation();
+    return Boolean(dl && dl.channelType === "group" && level === "kids");
+  });
   const [videoLessonsViewOpen, setVideoLessonsViewOpen] = useState(false);
   const [affiliateProfile, setAffiliateProfile] = useState<AffiliateProfileDoc | null>(null);
   const [affiliateBannerOpen, setAffiliateBannerOpen] = useState(false);
@@ -1683,11 +1689,25 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (clubDeepLink && hasActivePass && isVerifiedAuthenticated) {
+    if (level !== "kids") {
+      setKidsClubNoticeOpen(false);
+    }
+  }, [level]);
+
+  useEffect(() => {
+    if (!clubDeepLink) return;
+    if (level === "kids" && clubDeepLink.channelType !== "dm") {
+      setClubViewOpen(false);
+      setKidsClubNoticeOpen(true);
+      setActiveTab("dashboard");
+      setClubDeepLink(null);
+      return;
+    }
+    if (hasActivePass && isVerifiedAuthenticated) {
       setActiveTab("dashboard");
       setClubViewOpen(true);
     }
-  }, [clubDeepLink, hasActivePass, isVerifiedAuthenticated]);
+  }, [clubDeepLink, hasActivePass, isVerifiedAuthenticated, level]);
 
   useEffect(() => {
     if (isVerifiedAuthenticated && hasActivePass) {
@@ -1712,7 +1732,7 @@ export default function App() {
     }
     let active = true;
     setClubSummaryLoading(true);
-    void fetchClubSummary()
+    void fetchClubSummary({ isKidsMode: level === "kids" })
       .then((res) => {
         if (active && res && !res.premiumRequired) {
           setClubOnlineCount(res.onlineCount);
@@ -1724,7 +1744,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [activeTab, clubViewOpen, hasActivePass, isVerifiedAuthenticated]);
+  }, [activeTab, clubViewOpen, hasActivePass, isVerifiedAuthenticated, level]);
 
   const navItems: { id: AppTab; label: string; icon: typeof Compass }[] = [
     { id: "journey", label: "Learn", icon: Compass },
@@ -2190,6 +2210,17 @@ export default function App() {
                   try {
                     setVideoLessonsViewOpen(false);
                     setAffiliateViewOpen(false);
+                    if (level === "kids") {
+                      setClubViewOpen(false);
+                      setClubPremiumRuleOpen(false);
+                      setKidsClubNoticeOpen(true);
+                      setActiveTab("dashboard");
+                      if (typeof window !== "undefined") {
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }
+                      return;
+                    }
+                    setKidsClubNoticeOpen(false);
                     if (hasActivePass && isVerifiedAuthenticated) {
                       setClubPremiumRuleOpen(false);
                       setClubViewOpen(true);
@@ -2268,6 +2299,7 @@ export default function App() {
                   <VideoLessonsView
                     userId={authUser?.uid}
                     language={activeLanguage}
+                    activeLevel={level}
                     hasActivePass={hasActivePass}
                     onUpgrade={handleOpenUpgradePage}
                     onAwardVideoXp={handleVideoLessonXpAwarded}
@@ -2275,6 +2307,71 @@ export default function App() {
                   />
                 ) : (
                   <>
+                    {kidsClubNoticeOpen && level === "kids" && (
+                      <section
+                        aria-label="Pemberitahuan Mode For Kids"
+                        className="mb-4 rounded-3xl border border-amber-300 bg-gradient-to-br from-amber-50 via-white to-sky-50/40 p-5 sm:p-6 shadow-sm space-y-4"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3.5 min-w-0">
+                            <div className="w-11 h-11 rounded-2xl bg-amber-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                              <Lock className="w-5 h-5" />
+                            </div>
+                            <div className="space-y-1.5 min-w-0">
+                              <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-700">
+                                Pemberitahuan Mode For Kids
+                              </p>
+                              <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                                Superlingo Club (Room Rame-Rame) Tidak Tersedia
+                              </h2>
+                              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                                Mode For Kids Aktif — Fitur komunitas Superlingo Club (Room Rame-Rame) tidak tersedia di mode For Kids agar anak tetap belajar di ruang yang aman.
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setKidsClubNoticeOpen(false)}
+                            aria-label="Tutup pemberitahuan mode For Kids"
+                            className="min-h-[36px] min-w-[36px] rounded-xl text-slate-400 hover:text-slate-700 hover:bg-white flex items-center justify-center cursor-pointer shrink-0"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setKidsClubNoticeOpen(false);
+                              setClubViewOpen(false);
+                              setActiveTab("journey");
+                            }}
+                            className="min-h-[44px] px-5 py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer shadow-xs"
+                          >
+                            <span>Kembali ke Belajar For Kids</span>
+                            <ArrowRight className="w-4 h-4 shrink-0" />
+                          </button>
+                          {hasActivePass && isVerifiedAuthenticated && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setKidsClubNoticeOpen(false);
+                                setClubDeepLink({
+                                  channelType: "dm",
+                                  nonce: Date.now(),
+                                });
+                                setClubViewOpen(true);
+                              }}
+                              className="min-h-[44px] px-4 py-2 rounded-2xl border border-amber-300 bg-white hover:bg-amber-50 text-xs font-extrabold text-amber-900 cursor-pointer"
+                            >
+                              Buka Chat Privat 1-on-1 (Khusus For Kids)
+                            </button>
+                          )}
+                        </div>
+                      </section>
+                    )}
+
                     {clubPremiumRuleOpen && !hasActivePass && (
                       <section
                         aria-label="Aturan Akses Superlingo Club"
@@ -2333,6 +2430,7 @@ export default function App() {
                   clubViewOpen && hasActivePass ? (
                     <SuperlingoClubView
                       activeLanguage={activeLanguage}
+                      isKidsMode={level === "kids"}
                       userName={
                         userProfile?.fullName ||
                         authUser?.displayName ||
@@ -2364,6 +2462,7 @@ export default function App() {
                       activeLanguage={activeLanguage}
                       activePass={galaxyPass}
                       hasActivePass={hasActivePass}
+                      isKidsMode={level === "kids"}
                       loading={dashboardLoading}
                       clubOnlineCount={clubOnlineCount}
                       clubSummaryLoading={clubSummaryLoading}
@@ -2374,6 +2473,12 @@ export default function App() {
                       onOpenClub={() => {
                         setVideoLessonsViewOpen(false);
                         setAffiliateViewOpen(false);
+                        if (level === "kids") {
+                          setClubViewOpen(false);
+                          setKidsClubNoticeOpen(true);
+                          return;
+                        }
+                        setKidsClubNoticeOpen(false);
                         setClubViewOpen(true);
                       }}
                       onOpenVideoLessons={() => {

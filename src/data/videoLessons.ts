@@ -16,8 +16,10 @@ import {
   STARTER_VIDEO_LESSONS_BY_LANG,
 } from "./localizedVideoLessons";
 
+import { buildKidsVideoLessonsForLanguage } from "./kidsVideoLessons";
+
 export type VideoCategory = "Business" | "Media" | "Social";
-export type VideoLevel = "Beginner" | "Intermediate" | "Advanced";
+export type VideoLevel = "For Kids" | "Beginner" | "Intermediate" | "Advanced";
 
 export type VideoSceneVariant =
   | "office-pitch"
@@ -25,7 +27,11 @@ export type VideoSceneVariant =
   | "podcast-mic"
   | "film-review"
   | "street-chat"
-  | "lounge-chat";
+  | "lounge-chat"
+  | "kids-greetings"
+  | "kids-colors"
+  | "kids-animals"
+  | "kids-family";
 
 export interface VideoLessonCaption {
   startSec: number;
@@ -63,7 +69,12 @@ export interface VideoLessonItem {
 
 export const VIDEO_CATEGORIES: VideoCategory[] = ["Business", "Media", "Social"];
 
-export const VIDEO_LEVELS: VideoLevel[] = ["Beginner", "Intermediate", "Advanced"];
+export const VIDEO_LEVELS: VideoLevel[] = [
+  "For Kids",
+  "Beginner",
+  "Intermediate",
+  "Advanced",
+];
 
 export const VIDEO_CATEGORY_META: Record<
   VideoCategory,
@@ -1125,11 +1136,18 @@ export function getVideoLessonsForLanguage(
   const languageFlag = language?.flag || "🇺🇸";
 
   try {
+    let kidsLessons: VideoLessonItem[] = [];
+    try {
+      kidsLessons = buildKidsVideoLessonsForLanguage(language);
+    } catch {
+      kidsLessons = [];
+    }
+
     if (code === "en") {
       return {
-        lessons: VIDEO_LESSONS_CATALOG,
+        lessons: [...kidsLessons, ...VIDEO_LESSONS_CATALOG],
         mode: "native_full",
-        nativeCount: VIDEO_LESSONS_CATALOG.length,
+        nativeCount: kidsLessons.length + VIDEO_LESSONS_CATALOG.length,
         languageCode: code,
         languageName,
         languageFlag,
@@ -1138,9 +1156,9 @@ export function getVideoLessonsForLanguage(
 
     if (code === "ja") {
       return {
-        lessons: JAPANESE_VIDEO_LESSONS,
+        lessons: [...kidsLessons, ...JAPANESE_VIDEO_LESSONS],
         mode: "native_full",
-        nativeCount: JAPANESE_VIDEO_LESSONS.length,
+        nativeCount: kidsLessons.length + JAPANESE_VIDEO_LESSONS.length,
         languageCode: code,
         languageName,
         languageFlag,
@@ -1170,9 +1188,9 @@ export function getVideoLessonsForLanguage(
       }
 
       return {
-        lessons: [...starterList, ...fallbackAdditions],
+        lessons: [...kidsLessons, ...starterList, ...fallbackAdditions],
         mode: "native_partial_with_fallback",
-        nativeCount: starterList.length,
+        nativeCount: kidsLessons.length + starterList.length,
         languageCode: code,
         languageName,
         languageFlag,
@@ -1186,9 +1204,9 @@ export function getVideoLessonsForLanguage(
     }));
 
     return {
-      lessons: fallbackList,
+      lessons: [...kidsLessons, ...fallbackList],
       mode: "fallback_english",
-      nativeCount: 0,
+      nativeCount: kidsLessons.length,
       languageCode: code,
       languageName,
       languageFlag,

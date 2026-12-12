@@ -54,7 +54,7 @@
         },
         "languageLevel": {
           "type": "string",
-          "enum": ["beginner", "intermediate", "advanced"],
+          "enum": ["kids", "beginner", "intermediate", "advanced"],
           "description": "Current proficiency track."
         },
         "modulesCompleted": {
@@ -210,7 +210,7 @@
         },
         "languageLevel": {
           "type": "string",
-          "enum": ["beginner", "intermediate", "advanced"],
+          "enum": ["kids", "beginner", "intermediate", "advanced"],
           "description": "Proficiency track for this language."
         },
         "completedNodeIds": {

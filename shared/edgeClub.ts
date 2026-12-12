@@ -105,6 +105,12 @@ async function resolveEdgeClubCaller(
   }
 }
 
+function parseOptionalBool(value: unknown): boolean | undefined {
+  if (value === true || value === "true") return true;
+  if (value === false || value === "false") return false;
+  return undefined;
+}
+
 export async function handleClubSummary(
   context: EdgeClubContext
 ): Promise<Response> {
@@ -113,8 +119,13 @@ export async function handleClubSummary(
   if (rejected) return rejected;
 
   try {
+    const url = new URL(request.url);
     const caller = await resolveEdgeClubCaller(request, env);
-    const result = await getClubSummary({ env, caller });
+    const result = await getClubSummary({
+      env,
+      caller,
+      isKidsMode: parseOptionalBool(url.searchParams.get("kidsMode")),
+    });
     return jsonResponse(200, result as unknown as Record<string, unknown>, request);
   } catch (err) {
     return jsonResponse(
@@ -145,6 +156,8 @@ export async function handleClubBootstrap(
       caller,
       langCode,
       limit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : undefined,
+      isKidsMode: parseOptionalBool(url.searchParams.get("kidsMode")),
+      kidsDmOnly: parseOptionalBool(url.searchParams.get("kidsDmOnly")) === true,
     });
     return jsonResponse(
       result.status,
@@ -180,6 +193,7 @@ export async function handleClubHeartbeat(
       channelType: body.channelType === "dm" ? "dm" : "group",
       peerUid: typeof body.peerUid === "string" ? body.peerUid : undefined,
       afterMs: typeof body.afterMs === "number" ? body.afterMs : undefined,
+      isKidsMode: parseOptionalBool(body.isKidsMode ?? body.kidsMode),
     });
     return jsonResponse(result.status, result.body, request);
   } catch (err) {
@@ -219,6 +233,7 @@ export async function handleClubMessages(
         beforeMs: Number.isFinite(beforeRaw) && beforeRaw > 0 ? beforeRaw : undefined,
         afterMs: Number.isFinite(afterRaw) && afterRaw > 0 ? afterRaw : undefined,
         limit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : undefined,
+        isKidsMode: parseOptionalBool(url.searchParams.get("kidsMode")),
       });
       return jsonResponse(result.status, result.body, request);
     }
@@ -254,6 +269,7 @@ export async function handleClubMessages(
         typeof body.recipientName === "string" ? body.recipientName : undefined,
       langCode: typeof body.langCode === "string" ? body.langCode : undefined,
       content: body.content,
+      isKidsMode: parseOptionalBool(body.isKidsMode ?? body.kidsMode),
       waitUntil: context.waitUntil,
     });
     return jsonResponse(result.status, result.body, request);
