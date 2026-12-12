@@ -23,6 +23,10 @@ import {
 import { getLevelMetaForFunGame } from "../data/funGameData";
 import { getJourneyUnitsForLevel } from "../data/languages";
 import type { DifficultyLevel, JourneyNode, LanguageItem, StudySchedule } from "../types";
+import type {
+  AdvanceCertificateRecord,
+  AdvanceProgressSummary,
+} from "../utils/advanceCertificate";
 import { formatStudyDaysSummary } from "../utils/alarm";
 import { prefetchNativeAudio, speakNativeText } from "../utils/speech";
 
@@ -51,6 +55,9 @@ interface JourneyPathProps {
   onOpenVideoLessons?: () => void;
   onOpenClub?: () => void;
   onOpenExamPractice?: () => void;
+  advanceCertificate?: AdvanceCertificateRecord | null;
+  advanceProgress?: AdvanceProgressSummary | null;
+  onOpenAdvanceCertificate?: () => void;
 }
 
 const LEVELS: {
@@ -110,6 +117,9 @@ export function JourneyPath({
   onOpenVideoLessons,
   onOpenClub,
   onOpenExamPractice,
+  advanceCertificate,
+  advanceProgress,
+  onOpenAdvanceCertificate,
 }: JourneyPathProps) {
   const [mascotFailed, setMascotFailed] = useState(false);
   const [kidsBannerFailed, setKidsBannerFailed] = useState(false);
@@ -805,6 +815,76 @@ export function JourneyPath({
         });
         })()}
       </div>
+
+      {/* Advance Level Auto-Generated E-Certificate Card (Isolated to level === "advanced") */}
+      {level === "advanced" && (
+        <section
+          aria-label="E-Certificate Level Advance"
+          className={`rounded-2xl sm:rounded-3xl border p-5 sm:p-6 transition-colors ${
+            advanceCertificate
+              ? "border-emerald-300 bg-gradient-to-br from-emerald-50 via-white to-amber-50/40 shadow-xs"
+              : "border-slate-200 bg-white"
+          }`}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3.5 min-w-0">
+              <div
+                className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
+                  advanceCertificate
+                    ? "bg-emerald-600 text-white"
+                    : "bg-slate-100 text-slate-500 border border-slate-200"
+                }`}
+              >
+                <Award className="w-6 h-6" />
+              </div>
+
+              <div className="space-y-1 min-w-0">
+                <p className="text-xs font-extrabold text-emerald-700">
+                  {advanceCertificate
+                    ? `E-Certificate Advance Terbuka · ${advanceCertificate.certificateNumber}`
+                    : `Target Kelulusan Advance · ${language.flag} ${language.name}`}
+                </p>
+                <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
+                  {advanceCertificate
+                    ? "E-Certificate Advance Siap Diunduh!"
+                    : "E-Certificate Resmi Level Advance"}
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  {advanceCertificate
+                    ? `Selamat, seluruh section level Advance (${language.name}) telah 100% tuntas pada ${advanceCertificate.completedAtFormatted}.`
+                    : `Selesaikan seluruh section level Advance (${advanceProgress?.completedSectionsCount ?? 0}/${advanceProgress?.totalSections ?? 3} section · ${advanceProgress?.progressPercent ?? 0}%) untuk membuka E-Certificate otomatis.`}
+                </p>
+              </div>
+            </div>
+
+            {advanceCertificate && onOpenAdvanceCertificate ? (
+              <button
+                type="button"
+                onClick={onOpenAdvanceCertificate}
+                className="min-h-[44px] w-full sm:w-auto px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold border-b-4 border-emerald-800 active:translate-y-0.5 transition-all inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Award className="w-4 h-4 shrink-0" />
+                <span>Lihat &amp; Cetak E-Certificate</span>
+              </button>
+            ) : (
+              <div className="shrink-0 text-left sm:text-right space-y-1.5 min-w-[140px]">
+                <p className="text-xs font-extrabold text-slate-700 tabular-nums">
+                  {advanceProgress?.completedNodesCount ?? 0}/{advanceProgress?.totalNodes ?? 7}{" "}
+                  modul ({advanceProgress?.progressPercent ?? 0}%)
+                </p>
+                <div className="h-2 w-full sm:w-36 rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+                    style={{
+                      width: `${Math.max(0, Math.min(100, advanceProgress?.progressPercent ?? 0))}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

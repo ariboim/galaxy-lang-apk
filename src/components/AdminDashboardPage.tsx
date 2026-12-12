@@ -55,6 +55,7 @@ import type { AdminDurationDays, AdminManagedUser, ClubChannelType } from "../ty
 import { formatIdrCurrency } from "../utils/affiliateReferral";
 import { playClubMessageSound } from "../utils/notificationSound";
 import { AdminAffiliateRecapSection } from "./AdminAffiliateRecapSection";
+import { AdminCertificateTestSection } from "./AdminCertificateTestSection";
 import { AppFooter } from "./AppFooter";
 
 interface AdminDashboardPageProps {
@@ -2154,6 +2155,9 @@ export function AdminDashboardPage({
           onUpdateWithdrawalStatus={handleUpdateAffiliateWithdrawalStatus}
           updatingWithdrawalId={updatingWithdrawalId}
         />
+
+        {/* Admin-Only E-Certificate Preview & Print Simulation (Client-side only, zero DB impact) */}
+        <AdminCertificateTestSection />
 
         {usersError && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-semibold text-amber-900 flex items-start gap-2">

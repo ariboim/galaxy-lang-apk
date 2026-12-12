@@ -34,6 +34,7 @@ import type {
   SubscriptionTier,
   UserProfileDoc,
 } from "../types";
+import type { AdvanceCertificateRecord } from "../utils/advanceCertificate";
 import {
   compressAndCropProfilePhoto,
   deriveSubscriptionTier,
@@ -73,6 +74,8 @@ interface PersonalDashboardProps {
   onOpenVideoLessons: () => void;
   isAffiliatePartner?: boolean;
   onOpenAffiliate?: () => void;
+  earnedCertificates?: AdvanceCertificateRecord[];
+  onOpenCertificate?: (record: AdvanceCertificateRecord) => void;
   onSignOut: () => Promise<void>;
 }
 
@@ -131,6 +134,8 @@ export function PersonalDashboard({
   onOpenVideoLessons,
   isAffiliatePartner = false,
   onOpenAffiliate,
+  earnedCertificates = [],
+  onOpenCertificate,
   onSignOut,
 }: PersonalDashboardProps) {
   const [editingName, setEditingName] = useState(false);
@@ -760,6 +765,64 @@ export function PersonalDashboard({
           )}
         </div>
       </section>
+
+      {/* Earned Advance E-Certificates (Shown automatically once Advance 100% unlocked) */}
+      {earnedCertificates.length > 0 && onOpenCertificate && (
+        <section
+          aria-label="E-Certificate Advance Saya"
+          className="rounded-3xl border border-emerald-200 bg-gradient-to-br from-emerald-50/70 via-white to-amber-50/40 p-5 sm:p-6 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <Award className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                  E-Certificate Level Advance
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Terbuka otomatis setelah menuntaskan 100% section level Advance.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {earnedCertificates.map((cert) => (
+              <div
+                key={`${cert.certificateNumber}-${cert.languageCode}`}
+                className="rounded-2xl border border-emerald-200 bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 font-semibold">
+                    <span className="text-sm font-extrabold text-slate-900">
+                      {cert.languageFlag} {cert.languageName} · Level {cert.levelLabel}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-bold text-emerald-700 tabular-nums">
+                      {cert.certificateNumber}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Atas nama <span className="font-bold text-slate-800">{cert.recipientName}</span>{" "}
+                    · Selesai {cert.completedAtFormatted}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenCertificate(cert)}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
+                >
+                  <Award className="w-4 h-4 shrink-0" />
+                  <span>Lihat &amp; Cetak PDF</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Superlingo Club Exclusive Community Card (Directly below Laporan Progres Belajar) */}
       <section

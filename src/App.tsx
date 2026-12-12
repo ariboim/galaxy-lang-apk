@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { AdminDashboardPage } from "./components/AdminDashboardPage";
 import { AdminNotifTestPage } from "./components/AdminNotifTestPage";
+import { AdvanceCertificateModal } from "./components/AdvanceCertificateSheet";
 import { AffiliateBannerModal } from "./components/AffiliateBannerModal";
 import { AffiliateDashboardView } from "./components/AffiliateDashboardView";
 import { AppFooter } from "./components/AppFooter";
@@ -99,6 +100,12 @@ import {
 } from "./services/affiliateService";
 import type { AffiliateProfileDoc } from "./types/affiliate";
 import { captureReferralFromUrl, readCapturedReferral } from "./utils/affiliateReferral";
+import {
+  ensureAdvanceCertificate,
+  evaluateAdvanceCompletion,
+  getSavedAdvanceCertificatesForOwner,
+  type AdvanceCertificateRecord,
+} from "./utils/advanceCertificate";
 import {
   formatNextSessionLabel,
   formatStudyDaysSummary,
@@ -487,6 +494,90 @@ export default function App() {
   const [clubSummaryLoading, setClubSummaryLoading] = useState(false);
   const [activeSectionQuiz, setActiveSectionQuiz] = useState<number | null>(null);
   const [repeatNoticeSection, setRepeatNoticeSection] = useState<number | null>(null);
+  const [certificateModalRecord, setCertificateModalRecord] =
+    useState<AdvanceCertificateRecord | null>(null);
+  const [certificateRevision, setCertificateRevision] = useState(0);
+
+  const certOwnerKey =
+    authUser?.uid || userProfile?.email || authUser?.email || "guest";
+  const certRecipientName =
+    userProfile?.fullName ||
+    authUser?.displayName ||
+    authUser?.email?.split("@")[0] ||
+    "Peserta Superlingo";
+
+  const advanceProgress = useMemo(() => {
+    try {
+      return evaluateAdvanceCompletion(
+        completedForLanguage,
+        level === "advanced" ? passedSectionsForLanguage : []
+      );
+    } catch {
+      return null;
+    }
+  }, [completedForLanguage, level, passedSectionsForLanguage]);
+
+  const activeAdvanceCertificate = useMemo(() => {
+    try {
+      void certificateRevision;
+      return ensureAdvanceCertificate({
+        ownerKey: certOwnerKey,
+        recipientName: certRecipientName,
+        language: activeLanguage,
+        completedNodeIds: completedForLanguage,
+        passedAdvancedSectionNumbers:
+          level === "advanced" ? passedSectionsForLanguage : undefined,
+      });
+    } catch {
+      return null;
+    }
+  }, [
+    activeLanguage,
+    certOwnerKey,
+    certRecipientName,
+    certificateRevision,
+    completedForLanguage,
+    level,
+    passedSectionsForLanguage,
+  ]);
+
+  const earnedAdvanceCertificates = useMemo(() => {
+    try {
+      void certificateRevision;
+      void activeAdvanceCertificate;
+      return getSavedAdvanceCertificatesForOwner(certOwnerKey);
+    } catch {
+      return [];
+    }
+  }, [activeAdvanceCertificate, certOwnerKey, certificateRevision]);
+
+  const checkAndAutoOpenAdvanceCert = useCallback(
+    (nextCompleted: string[], nextPassedSections?: number[]) => {
+      try {
+        const hadBefore = Boolean(
+          activeAdvanceCertificate &&
+            activeAdvanceCertificate.languageCode === activeLanguage.code
+        );
+        const generated = ensureAdvanceCertificate({
+          ownerKey: certOwnerKey,
+          recipientName: certRecipientName,
+          language: activeLanguage,
+          completedNodeIds: nextCompleted,
+          passedAdvancedSectionNumbers: nextPassedSections,
+        });
+        if (generated) {
+          setCertificateRevision((v) => v + 1);
+          if (!hadBefore) {
+            setCertificateModalRecord(generated);
+          }
+        }
+      } catch {
+        // keep completion flow crash-free
+      }
+    },
+    [activeAdvanceCertificate, activeLanguage, certOwnerKey, certRecipientName]
+  );
+
   const [tutorScenario, setTutorScenario] = useState<{
     title: string;
     context: string;
@@ -1187,6 +1278,9 @@ export default function App() {
         addedXp: node.xpReward,
       });
       maybeOpenSectionTransitionQuiz(node.id, nextCompleted);
+      if (level === "advanced") {
+        checkAndAutoOpenAdvanceCert(nextCompleted, passedSectionsForLanguage);
+      }
       return;
     }
 
@@ -1223,6 +1317,9 @@ export default function App() {
     });
     setActiveLessonNode(null);
     maybeOpenSectionTransitionQuiz(nodeId, nextCompleted);
+    if (level === "advanced") {
+      checkAndAutoOpenAdvanceCert(nextCompleted, passedSectionsForLanguage);
+    }
   };
 
   const handleTutorXpAwarded = (earned: number) => {
@@ -2280,6 +2377,13 @@ export default function App() {
                     setActiveTab("dashboard");
                   }
                 }}
+                advanceCertificate={activeAdvanceCertificate}
+                advanceProgress={advanceProgress}
+                onOpenAdvanceCertificate={() => {
+                  if (activeAdvanceCertificate) {
+                    setCertificateModalRecord(activeAdvanceCertificate);
+                  }
+                }}
               />
             )}
 
@@ -2547,6 +2651,8 @@ export default function App() {
                           setAffiliateBannerOpen(true);
                         }
                       }}
+                      earnedCertificates={earnedAdvanceCertificates}
+                      onOpenCertificate={(rec) => setCertificateModalRecord(rec)}
                       onSignOut={handleSignOut}
                     />
                   )
@@ -2792,6 +2898,12 @@ export default function App() {
               if (repeatNoticeSection === sectionNumber) {
                 setRepeatNoticeSection(null);
               }
+              if (level === "advanced") {
+                const nextPassed = Array.from(
+                  new Set([...passedSectionsForLanguage, sectionNumber])
+                );
+                checkAndAutoOpenAdvanceCert(completedForLanguage, nextPassed);
+              }
             }}
             onContinueNextSection={(nextSecNum) => {
               setActiveSectionQuiz(null);
@@ -2886,6 +2998,12 @@ export default function App() {
             setAffiliateViewOpen(true);
             setActiveTab("dashboard");
           }}
+        />
+
+        <AdvanceCertificateModal
+          isOpen={Boolean(certificateModalRecord)}
+          record={certificateModalRecord}
+          onClose={() => setCertificateModalRecord(null)}
         />
       </div>
     </ErrorBoundary>
