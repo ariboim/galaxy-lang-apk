@@ -50,6 +50,7 @@ interface JourneyPathProps {
   onOpenFunGame?: () => void;
   onOpenVideoLessons?: () => void;
   onOpenClub?: () => void;
+  onOpenExamPractice?: () => void;
 }
 
 const LEVELS: {
@@ -108,9 +109,11 @@ export function JourneyPath({
   onOpenFunGame,
   onOpenVideoLessons,
   onOpenClub,
+  onOpenExamPractice,
 }: JourneyPathProps) {
   const [mascotFailed, setMascotFailed] = useState(false);
   const [kidsBannerFailed, setKidsBannerFailed] = useState(false);
+  const [examBannerFailed, setExamBannerFailed] = useState(false);
   const [chestFailed, setChestFailed] = useState(false);
   const [speakingGreeting, setSpeakingGreeting] = useState(false);
 
@@ -300,8 +303,11 @@ export function JourneyPath({
         </div>
       </section>
 
-      {/* Banner Superlingo For Kids -> Direct ke Lesson For Kids */}
-      <section aria-label="Banner Superlingo For Kids" className="w-full min-w-0 max-w-full">
+      {/* Banner Utama: Superlingo For Kids & Exam Proficiency Practice */}
+      <section
+        aria-label="Banner Program Utama Superlingo"
+        className="w-full min-w-0 max-w-full grid grid-cols-1 md:grid-cols-2 gap-3"
+      >
         <button
           type="button"
           onClick={handleOpenForKidsBanner}
@@ -318,10 +324,10 @@ export function JourneyPath({
           ) : (
             <div className="p-5 sm:p-6 flex items-center justify-between gap-4">
               <div className="space-y-1 min-w-0">
-                <p className="text-lg sm:text-xl font-extrabold text-slate-900">
+                <p className="text-base sm:text-lg font-extrabold text-slate-900">
                   SUPERLINGO FOR KIDS
                 </p>
-                <p className="text-xs sm:text-sm font-semibold text-slate-600">
+                <p className="text-xs font-semibold text-slate-600">
                   Fun &amp; Safe Language Lessons for Kids — ketuk untuk mulai belajar!
                 </p>
               </div>
@@ -329,6 +335,42 @@ export function JourneyPath({
             </div>
           )}
         </button>
+
+        {onOpenExamPractice && (
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                onOpenExamPractice();
+              } catch {
+                // fallback no-op
+              }
+            }}
+            aria-label="Buka Exam & Proficiency Practice — Simulasi Estimasi Skor TOEFL, JLPT & Lainnya"
+            className="group w-full block rounded-2xl sm:rounded-3xl overflow-hidden border border-sky-200/90 bg-gradient-to-r from-slate-900 via-sky-900 to-teal-800 shadow-xs hover:shadow-md hover:border-sky-300 active:scale-[0.995] transition-all cursor-pointer text-left"
+          >
+            {!examBannerFailed ? (
+              <img
+                src="/assets/aistudio/1797055871185_599cbb8b.jpg"
+                alt="Exam & Proficiency Practice — TOEFL, JLPT & More — Estimated Practice Score"
+                onError={() => setExamBannerFailed(true)}
+                className="w-full h-auto block object-cover select-none transition-transform duration-300 group-hover:scale-[1.01]"
+              />
+            ) : (
+              <div className="p-5 sm:p-6 flex items-center justify-between gap-4 text-white">
+                <div className="space-y-1 min-w-0">
+                  <p className="text-base sm:text-lg font-extrabold">
+                    EXAM &amp; PROFICIENCY PRACTICE
+                  </p>
+                  <p className="text-xs font-semibold text-sky-100">
+                    Simulasi TOEFL, JLPT, TOPIK &amp; CEFR — ketuk untuk mulai!
+                  </p>
+                </div>
+                <ArrowRight className="w-5 h-5 text-amber-300 shrink-0" />
+              </div>
+            )}
+          </button>
+        )}
       </section>
 
       {onOpenFunGame && (() => {

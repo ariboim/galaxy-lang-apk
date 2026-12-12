@@ -33,6 +33,7 @@ import {
   readPendingMayarCheckout,
 } from "./components/CheckoutModal";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { ExamPracticeView } from "./components/ExamPracticeView";
 import { HeadsetTipCard } from "./components/HeadsetTipCard";
 import { JourneyPath } from "./components/JourneyPath";
 import { LanguagePicker } from "./components/LanguagePickerModal";
@@ -478,6 +479,7 @@ export default function App() {
     return Boolean(dl && dl.channelType === "group" && level === "kids");
   });
   const [videoLessonsViewOpen, setVideoLessonsViewOpen] = useState(false);
+  const [examViewOpen, setExamViewOpen] = useState(false);
   const [affiliateProfile, setAffiliateProfile] = useState<AffiliateProfileDoc | null>(null);
   const [affiliateBannerOpen, setAffiliateBannerOpen] = useState(false);
   const [affiliateViewOpen, setAffiliateViewOpen] = useState(false);
@@ -1262,6 +1264,24 @@ export default function App() {
     [addXpAndCompleteNode, pushProgressToCloud]
   );
 
+  const handleExamXpAwarded = useCallback(
+    (_sessionKey: string, earnedXp: number) => {
+      try {
+        const safeXp = Math.max(0, Math.round(earnedXp));
+        if (safeXp <= 0) return;
+        addXpAndCompleteNode(null, safeXp, 2, 100);
+        pushProgressToCloud({
+          addedMinutes: 2,
+          nextScore: 100,
+          addedXp: safeXp,
+        });
+      } catch {
+        // ignore exam XP sync errors safely
+      }
+    },
+    [addXpAndCompleteNode, pushProgressToCloud]
+  );
+
   const handleActivatePass = useCallback(
     (
       pass: GalaxyPass,
@@ -1926,6 +1946,7 @@ export default function App() {
                 onClick={() => {
                   setClubPremiumRuleOpen(false);
                   setVideoLessonsViewOpen(false);
+                  setExamViewOpen(false);
                   setClubViewOpen(false);
                   setAffiliateViewOpen(false);
                   setActiveTab("dashboard");
@@ -1966,7 +1987,7 @@ export default function App() {
                 const Icon = item.icon;
                 const active =
                   activeTab === item.id &&
-                  !(item.id === "dashboard" && videoLessonsViewOpen);
+                  !(item.id === "dashboard" && (videoLessonsViewOpen || examViewOpen));
                 return (
                   <button
                     key={item.id}
@@ -1981,6 +2002,7 @@ export default function App() {
                       }
                       setClubPremiumRuleOpen(false);
                       setVideoLessonsViewOpen(false);
+                      setExamViewOpen(false);
                       setActiveTab(item.id);
                     }}
                     className={`w-full flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-bold transition-colors whitespace-nowrap cursor-pointer ${
@@ -2001,6 +2023,7 @@ export default function App() {
                   setClubPremiumRuleOpen(false);
                   setClubViewOpen(false);
                   setAffiliateViewOpen(false);
+                  setExamViewOpen(false);
                   setVideoLessonsViewOpen(true);
                   setActiveTab("dashboard");
                 }}
@@ -2197,7 +2220,24 @@ export default function App() {
                     setClubPremiumRuleOpen(false);
                     setClubViewOpen(false);
                     setAffiliateViewOpen(false);
+                    setExamViewOpen(false);
                     setVideoLessonsViewOpen(true);
+                    setActiveTab("dashboard");
+                    if (typeof window !== "undefined") {
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }
+                  } catch {
+                    setActiveTab("dashboard");
+                  }
+                }}
+                onOpenExamPractice={() => {
+                  try {
+                    setClubPremiumRuleOpen(false);
+                    setKidsClubNoticeOpen(false);
+                    setClubViewOpen(false);
+                    setAffiliateViewOpen(false);
+                    setVideoLessonsViewOpen(false);
+                    setExamViewOpen(true);
                     setActiveTab("dashboard");
                     if (typeof window !== "undefined") {
                       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -2209,6 +2249,7 @@ export default function App() {
                 onOpenClub={() => {
                   try {
                     setVideoLessonsViewOpen(false);
+                    setExamViewOpen(false);
                     setAffiliateViewOpen(false);
                     if (level === "kids") {
                       setClubViewOpen(false);
@@ -2295,6 +2336,16 @@ export default function App() {
                   (() => {
                     throw dashboardError;
                   })()
+                ) : examViewOpen ? (
+                  <ExamPracticeView
+                    language={activeLanguage}
+                    activeLevel={level}
+                    onAwardExamXp={handleExamXpAwarded}
+                    onBack={() => {
+                      setExamViewOpen(false);
+                      setActiveTab("journey");
+                    }}
+                  />
                 ) : videoLessonsViewOpen ? (
                   <VideoLessonsView
                     userId={authUser?.uid}
@@ -2658,6 +2709,7 @@ export default function App() {
                   }
                   setClubPremiumRuleOpen(false);
                   setVideoLessonsViewOpen(false);
+                  setExamViewOpen(false);
                   setActiveTab(item.id);
                 }}
                 className={`h-full flex flex-col items-center justify-center gap-1 text-[10px] font-bold cursor-pointer ${
