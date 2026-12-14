@@ -2,10 +2,17 @@ import type { MayarPlanId } from "../../shared/mayar";
 import type {
   AffiliatePayoutType,
   AffiliateWithdrawalStatus,
+  TeamLeaderSummaryPayload,
+  TeamTierId,
 } from "../../shared/affiliate";
 
 export type AffiliateReferralStatus = "pending" | "approved" | "rejected";
-export type { AffiliatePayoutType, AffiliateWithdrawalStatus };
+export type {
+  AffiliatePayoutType,
+  AffiliateWithdrawalStatus,
+  TeamLeaderSummaryPayload,
+  TeamTierId,
+};
 
 export interface AffiliateCodeEntryDoc {
   code: string;
@@ -93,4 +100,5 @@ export interface AffiliateDashboardData {
   payoutSetting: AffiliatePayoutSettingDoc | null;
   withdrawals: AffiliateWithdrawalDoc[];
   summary: AffiliateCommissionSummary;
+  teamLeader?: TeamLeaderSummaryPayload;
 }

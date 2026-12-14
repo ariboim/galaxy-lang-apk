@@ -16,6 +16,7 @@ import type {
   AffiliatePayoutSettingRecord,
   AffiliateWithdrawalRecord,
   OwnPartnerClosingPublicItem,
+  TeamLeaderSummaryPayload,
 } from "../../shared/affiliate";
 import { buildApiUrl } from "../lib/api";
 import { auth, db, handleFirestoreError, OperationType } from "../lib/firebase";
@@ -179,6 +180,7 @@ export async function syncPartnerToBackend(params: {
     if (!user || !params.partnerCode) return null;
     const idToken = await user.getIdToken();
     if (!idToken) return null;
+    const referredByCode = sanitizePartnerCodeCandidate(readCapturedReferral() || "");
     const res = await fetch(buildApiUrl("/api/affiliate/register-partner"), {
       method: "POST",
       keepalive: true,
@@ -190,6 +192,9 @@ export async function syncPartnerToBackend(params: {
       body: JSON.stringify({
         partnerCode: params.partnerCode,
         partnerName: params.displayName || user.displayName || undefined,
+        ...(isValidPartnerCodeSlug(referredByCode) && referredByCode !== params.partnerCode
+          ? { referredByCode }
+          : {}),
       }),
     });
     if (!res.ok) return null;
@@ -343,6 +348,7 @@ interface BackendPartnerRecapResponse {
   closings: OwnPartnerClosingPublicItem[];
   payoutSetting: AffiliatePayoutSettingRecord | null;
   withdrawals: AffiliateWithdrawalRecord[];
+  teamLeader?: TeamLeaderSummaryPayload;
 }
 
 export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRecapResponse> {
@@ -379,6 +385,7 @@ export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRec
           closings?: OwnPartnerClosingPublicItem[];
           payoutSetting?: AffiliatePayoutSettingRecord | null;
           withdrawals?: AffiliateWithdrawalRecord[];
+          teamLeader?: TeamLeaderSummaryPayload;
         }
       | null;
     if (!data?.ok) return empty;
@@ -394,6 +401,7 @@ export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRec
       closings: Array.isArray(data.closings) ? data.closings : [],
       payoutSetting: data.payoutSetting ?? null,
       withdrawals: Array.isArray(data.withdrawals) ? data.withdrawals : [],
+      teamLeader: data.teamLeader,
     };
   } catch {
     return empty;
@@ -811,6 +819,7 @@ export async function fetchOwnAffiliateDashboard(
     payoutSetting: resolvedPayoutSetting,
     withdrawals,
     summary: summarizeAffiliateReferrals(referrals, withdrawals),
+    teamLeader: backend.teamLeader,
   };
 }
 

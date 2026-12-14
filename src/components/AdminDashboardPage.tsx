@@ -36,6 +36,7 @@ import {
   activateUserPremiumViaAdmin,
   blockUserViaAdmin,
   changeAdminPasswordViaApi,
+  confirmAdminTeamLeaderBonus,
   deleteUserViaAdmin,
   fetchAdminAffiliateRecap,
   fetchAdminNotifTestStatus,
@@ -50,6 +51,7 @@ import {
 import type {
   AdminAffiliateRecapPayload,
   AffiliateWithdrawalStatus,
+  TeamTierId,
 } from "../../shared/affiliate";
 import type { AdminDurationDays, AdminManagedUser, ClubChannelType } from "../types";
 import { formatIdrCurrency } from "../utils/affiliateReferral";
@@ -390,6 +392,7 @@ export function AdminDashboardPage({
   const [affiliateRecapLoading, setAffiliateRecapLoading] = useState(false);
   const [affiliateRecapError, setAffiliateRecapError] = useState<string | null>(null);
   const [updatingWithdrawalId, setUpdatingWithdrawalId] = useState<string | null>(null);
+  const [confirmingTeamBonusKey, setConfirmingTeamBonusKey] = useState<string | null>(null);
   const [notifTestScope, setNotifTestScope] = useState<
     "webhook_pipeline" | "active_subscriptions" | "target" | "current_device"
   >("webhook_pipeline");
@@ -631,6 +634,48 @@ export function AdminDashboardPage({
       );
     } finally {
       setUpdatingWithdrawalId(null);
+    }
+  };
+
+  const handleConfirmTeamLeaderBonus = async (
+    leaderPartnerCode: string,
+    tierId: TeamTierId
+  ) => {
+    if (!adminToken) return;
+    const actionKey = `${leaderPartnerCode}::${tierId}`;
+    setConfirmingTeamBonusKey(actionKey);
+    try {
+      const res = await confirmAdminTeamLeaderBonus(adminToken, {
+        leaderPartnerCode,
+        tierId,
+      });
+      setAffiliateRecap((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          partners: prev.partners.map((p) =>
+            p.partnerCode === leaderPartnerCode
+              ? { ...p, teamLeader: res.teamLeader }
+              : p
+          ),
+        };
+      });
+      showToast(
+        "success",
+        "Bonus Team Leader Dikonfirmasi",
+        `${res.confirmation.tierName} untuk ${res.confirmation.leaderName} (${formatIdrCurrency(
+          res.confirmation.bonusAmountIdr
+        )}) berhasil dikonfirmasi.`
+      );
+      void loadAffiliateRecap(false);
+    } catch (err) {
+      showToast(
+        "error",
+        "Gagal Konfirmasi Bonus Tim",
+        err instanceof Error ? err.message : "Terjadi kesalahan saat mengonfirmasi bonus Team Leader."
+      );
+    } finally {
+      setConfirmingTeamBonusKey(null);
     }
   };
 
@@ -2154,6 +2199,8 @@ export function AdminDashboardPage({
           onRefresh={() => void loadAffiliateRecap(true)}
           onUpdateWithdrawalStatus={handleUpdateAffiliateWithdrawalStatus}
           updatingWithdrawalId={updatingWithdrawalId}
+          onConfirmTeamBonus={handleConfirmTeamLeaderBonus}
+          confirmingTeamBonusKey={confirmingTeamBonusKey}
         />
 
         {/* Admin-Only E-Certificate Preview & Print Simulation (Client-side only, zero DB impact) */}

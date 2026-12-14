@@ -1,6 +1,7 @@
 import firebaseConfig from "../firebase-applet-config.json";
 import { verifyAdminSessionToken, type AdminEnv } from "./admin.ts";
 import {
+  confirmTeamLeaderBonusByAdmin,
   getAffiliateRecapForAdmin,
   getOwnAffiliateClosingsForPartner,
   recordBuyerAffiliateAttributionInStore,
@@ -12,6 +13,7 @@ import {
   type AffiliateEnv,
   type AffiliatePayoutType,
   type AffiliateWithdrawalStatus,
+  type TeamTierId,
 } from "./affiliate.ts";
 import { buildCorsHeaders, verifyFirebaseIdTokenEdge } from "./edgeAuthEmail.ts";
 
@@ -110,12 +112,16 @@ export async function handleAffiliateRegisterPartner(
         ? body.partnerName
         : caller.name;
 
+    const referredByCode =
+      typeof body.referredByCode === "string" ? body.referredByCode : undefined;
+
     const result = await registerAffiliatePartnerInStore({
       env,
       partnerCode,
       partnerUid: caller.uid,
       partnerEmail: caller.email,
       partnerName,
+      referredByCode,
     });
     return jsonResponse(
       200,
@@ -262,6 +268,7 @@ export async function handleAffiliateMyRecap(
         closings: result.closings,
         payoutSetting: result.payoutSetting,
         withdrawals: result.withdrawals,
+        teamLeader: result.teamLeader,
         storageMode: result.storageMode,
       },
       request
@@ -473,6 +480,60 @@ export async function handleAdminAffiliateRecap(
       {
         ok: false,
         error: err instanceof Error ? err.message : "Gagal memuat rekap afiliasi mitra.",
+      },
+      request
+    );
+  }
+}
+
+export async function handleAdminAffiliateTeamBonusConfirm(
+  context: EdgeAffiliateContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["POST"]);
+  if (rejected) return rejected;
+
+  const authHeader = request.headers.get("authorization") || "";
+  const token = authHeader.toLowerCase().startsWith("bearer ")
+    ? authHeader.slice(7).trim()
+    : "";
+  const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+  if (!adminSession) {
+    return jsonResponse(
+      401,
+      { ok: false, error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang." },
+      request
+    );
+  }
+
+  try {
+    const body = await parseJsonBody(request);
+    const result = await confirmTeamLeaderBonusByAdmin({
+      env,
+      leaderPartnerCode: typeof body.leaderPartnerCode === "string" ? body.leaderPartnerCode : "",
+      tierId: body.tierId as TeamTierId,
+      confirmedBy: adminSession.username || "Admin",
+      note: typeof body.note === "string" ? body.note : undefined,
+    });
+    return jsonResponse(
+      200,
+      {
+        ok: true,
+        confirmation: result.confirmation,
+        teamLeader: result.teamLeader,
+        storageMode: result.storageMode,
+      },
+      request
+    );
+  } catch (err) {
+    return jsonResponse(
+      400,
+      {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Gagal mengonfirmasi bonus target tim.",
       },
       request
     );

@@ -37,6 +37,7 @@ import {
 } from "./shared/admin.ts";
 import {
   approveAffiliateCommissionForAdminActivation,
+  confirmTeamLeaderBonusByAdmin,
   getAffiliateRecapForAdmin,
   getOwnAffiliateClosingsForPartner,
   recordBuyerAffiliateAttributionInStore,
@@ -50,6 +51,7 @@ import {
   type AffiliateEnv,
   type AffiliatePayoutType,
   type AffiliateWithdrawalStatus,
+  type TeamTierId,
 } from "./shared/affiliate.ts";
 import {
   generateGroqTutorGreeting,
@@ -2567,12 +2569,16 @@ Include:
           ? req.body.partnerName
           : decoded.name;
 
+      const referredByCode =
+        typeof req.body?.referredByCode === "string" ? req.body.referredByCode : undefined;
+
       const result = await registerAffiliatePartnerInStore({
         env: getServerAdminEnv(),
         partnerCode,
         partnerUid: decoded.uid,
         partnerEmail: decoded.email.trim().toLowerCase(),
         partnerName,
+        referredByCode,
       });
       res.json({
         ok: true,
@@ -2667,6 +2673,7 @@ Include:
         closings: result.closings,
         payoutSetting: result.payoutSetting,
         withdrawals: result.withdrawals,
+        teamLeader: result.teamLeader,
         storageMode: result.storageMode,
       });
     } catch (err) {
@@ -2841,6 +2848,48 @@ Include:
           err instanceof Error
             ? err.message
             : "Gagal memperbarui status penarikan komisi.",
+      });
+    }
+  });
+
+  app.post("/api/admin/affiliate-team-bonus-confirm", async (req, res) => {
+    const authHeader =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const token = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const env = getServerAdminEnv();
+    const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+    if (!adminSession) {
+      res.status(401).json({
+        ok: false,
+        error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang.",
+      });
+      return;
+    }
+
+    try {
+      const result = await confirmTeamLeaderBonusByAdmin({
+        env,
+        leaderPartnerCode:
+          typeof req.body?.leaderPartnerCode === "string" ? req.body.leaderPartnerCode : "",
+        tierId: req.body?.tierId as TeamTierId,
+        confirmedBy: adminSession.username || "Admin",
+        note: typeof req.body?.note === "string" ? req.body.note : undefined,
+      });
+      res.json({
+        ok: true,
+        confirmation: result.confirmation,
+        teamLeader: result.teamLeader,
+        storageMode: result.storageMode,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Gagal mengonfirmasi bonus target tim.",
       });
     }
   });

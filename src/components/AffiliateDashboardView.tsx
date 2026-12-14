@@ -33,6 +33,7 @@ import {
 import { AffiliateIdCardMaker } from "./AffiliateIdCardMaker";
 import { AffiliateMarketingToolSection } from "./AffiliateMarketingToolSection";
 import { AffiliatePayoutSection } from "./AffiliatePayoutSection";
+import { AffiliateTeamLeaderSection } from "./AffiliateTeamLeaderSection";
 
 interface AffiliateDashboardViewProps {
   uid: string;
@@ -393,15 +394,15 @@ export function AffiliateDashboardView({
         />
       ) : (
         <>
-          {/* Commission Monitor (20% per Closing) */}
+          {/* Personal Commission Monitor (20% per Closing) */}
           <section className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-7 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-lg font-extrabold text-slate-900">
-              Panel Pantau Komisi ({AFFILIATE_COMMISSION_RATE}%)
+              Performa Pribadi · Panel Pantau Komisi ({AFFILIATE_COMMISSION_RATE}%)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Perhitungan otomatis 20% dari setiap closing paket premium yang tercatat masuk lewat link afiliasimu.
+              Perhitungan otomatis 20% dari setiap closing paket premium pribadi yang masuk lewat link afiliasimu (tidak tercampur dengan duplikasi tim).
             </p>
           </div>
           <div className="text-xs font-semibold text-slate-500 inline-flex items-center gap-1.5">
@@ -542,6 +543,11 @@ export function AffiliateDashboardView({
           )}
         </div>
       </section>
+
+          <AffiliateTeamLeaderSection
+            partnerCode={partnerCode}
+            teamLeader={data?.teamLeader}
+          />
         </>
       )}
     </div>

@@ -1879,3 +1879,38 @@ export async function updateAdminAffiliateWithdrawalStatus(
     storageMode: "supabase" | "memory";
   }>(res);
 }
+
+export async function confirmAdminTeamLeaderBonus(
+  token: string,
+  payload: {
+    leaderPartnerCode: string;
+    tierId: import("../../shared/affiliate").TeamTierId;
+    note?: string;
+  }
+): Promise<{
+  ok: boolean;
+  confirmation: import("../../shared/affiliate").AffiliateTeamBonusConfirmationRecord;
+  teamLeader: import("../../shared/affiliate").TeamLeaderSummaryPayload;
+  storageMode: "supabase" | "memory";
+}> {
+  const res = await fetchAdminWithTimeout(
+    buildApiUrl("/api/admin/affiliate-team-bonus-confirm"),
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    },
+    10000
+  );
+  return parseSafeAdminJson<{
+    ok: boolean;
+    confirmation: import("../../shared/affiliate").AffiliateTeamBonusConfirmationRecord;
+    teamLeader: import("../../shared/affiliate").TeamLeaderSummaryPayload;
+    storageMode: "supabase" | "memory";
+  }>(res);
+}
+

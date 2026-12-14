@@ -6,6 +6,32 @@ import {
   type MayarPlanId,
   type SupabaseActivationEnv,
 } from "./mayar.ts";
+import {
+  computeTeamLeaderSummary,
+  createEmptyTeamLeaderSummary,
+  getTeamTierById,
+  isValidTeamTierId,
+  makeTeamBonusConfirmationId,
+  type AffiliateTeamBonusConfirmationRecord,
+  type AffiliateTeamDuplicationRecord,
+  type AffiliateTeamRelationRecord,
+  type TeamBonusStatus,
+  type TeamLeaderDirectMemberPublicItem,
+  type TeamLeaderDuplicationPublicItem,
+  type TeamLeaderSummaryPayload,
+  type TeamTierId,
+} from "./teamLeader.ts";
+
+export type {
+  AffiliateTeamBonusConfirmationRecord,
+  AffiliateTeamDuplicationRecord,
+  AffiliateTeamRelationRecord,
+  TeamBonusStatus,
+  TeamLeaderDirectMemberPublicItem,
+  TeamLeaderDuplicationPublicItem,
+  TeamLeaderSummaryPayload,
+  TeamTierId,
+};
 
 export interface AffiliateEnv extends SupabaseActivationEnv {
   FIREBASE_PROJECT_ID?: string;
@@ -25,6 +51,9 @@ export interface AffiliatePartnerRecord {
   partnerName: string;
   partnerSequence?: number;
   partnerMemberNumber?: string;
+  teamLeaderCode?: string;
+  teamLeaderUid?: string;
+  teamLeaderName?: string;
   active?: boolean;
   commissionRate: number;
   createdAtMs: number;
@@ -109,6 +138,9 @@ export interface AffiliateLedgerStore {
   closings: Record<string, AffiliateServerClosingRecord>;
   payoutSettings: Record<string, AffiliatePayoutSettingRecord>;
   withdrawals: Record<string, AffiliateWithdrawalRecord>;
+  teamRelations?: Record<string, AffiliateTeamRelationRecord>;
+  teamDuplications?: Record<string, AffiliateTeamDuplicationRecord>;
+  teamBonusConfirmations?: Record<string, AffiliateTeamBonusConfirmationRecord>;
   updatedAtMs: number;
 }
 
@@ -128,6 +160,7 @@ export interface AffiliatePartnerSummaryItem {
   totalCommissionIdr: number;
   lastClosingAtMs: number | null;
   closings: AffiliateServerClosingRecord[];
+  teamLeader?: TeamLeaderSummaryPayload;
 }
 
 export interface AdminAffiliateRecapPayload {
@@ -141,6 +174,10 @@ export interface AdminAffiliateRecapPayload {
     totalCommissionIdr: number;
     pendingWithdrawalsCount: number;
     pendingWithdrawalsIdr: number;
+    totalTeamLeaders?: number;
+    totalTeamDuplications?: number;
+    totalTeamVolumeIdr?: number;
+    pendingTeamBonusConfirmations?: number;
   };
   partners: AffiliatePartnerSummaryItem[];
   recentClosings: AffiliateServerClosingRecord[];
@@ -186,6 +223,9 @@ let memoryLedger: AffiliateLedgerStore = {
   closings: {},
   payoutSettings: {},
   withdrawals: {},
+  teamRelations: {},
+  teamDuplications: {},
+  teamBonusConfirmations: {},
   updatedAtMs: 0,
 };
 
@@ -742,6 +782,9 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
     closings: {},
     payoutSettings: {},
     withdrawals: {},
+    teamRelations: {},
+    teamDuplications: {},
+    teamBonusConfirmations: {},
     updatedAtMs: 0,
   };
   if (!raw || typeof raw !== "object") return base;
@@ -753,6 +796,12 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
       const rec = val as Partial<AffiliatePartnerRecord>;
       const code = sanitizePartnerCode(rec.partnerCode || key);
       if (!isValidPartnerCode(code)) continue;
+      const seq = readPositiveInt(rec.partnerSequence);
+      const memberNum =
+        typeof rec.partnerMemberNumber === "string" && rec.partnerMemberNumber.trim()
+          ? rec.partnerMemberNumber.trim().slice(0, 80)
+          : undefined;
+      const leaderCode = sanitizePartnerCode(rec.teamLeaderCode);
       base.partners[code] = {
         partnerCode: code,
         partnerUid: typeof rec.partnerUid === "string" ? rec.partnerUid.trim().slice(0, 128) : "",
@@ -761,6 +810,19 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
           typeof rec.partnerName === "string" && rec.partnerName.trim()
             ? rec.partnerName.trim().slice(0, 100)
             : code,
+        ...(seq ? { partnerSequence: seq } : {}),
+        ...(memberNum ? { partnerMemberNumber: memberNum } : {}),
+        ...(isValidPartnerCode(leaderCode) && leaderCode !== code
+          ? {
+              teamLeaderCode: leaderCode,
+              ...(typeof rec.teamLeaderUid === "string" && rec.teamLeaderUid.trim()
+                ? { teamLeaderUid: rec.teamLeaderUid.trim().slice(0, 128) }
+                : {}),
+              ...(typeof rec.teamLeaderName === "string" && rec.teamLeaderName.trim()
+                ? { teamLeaderName: rec.teamLeaderName.trim().slice(0, 100) }
+                : {}),
+            }
+          : {}),
         active: rec.active !== false,
         commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
         createdAtMs: typeof rec.createdAtMs === "number" ? rec.createdAtMs : 0,
@@ -943,6 +1005,135 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
     }
   }
 
+  if (obj.teamRelations && typeof obj.teamRelations === "object") {
+    for (const [key, val] of Object.entries(obj.teamRelations as Record<string, unknown>)) {
+      if (!val || typeof val !== "object") continue;
+      const rec = val as Partial<AffiliateTeamRelationRecord>;
+      const leaderCode = sanitizePartnerCode(rec.leaderPartnerCode);
+      const memberEmail = normalizeEmail(rec.memberEmail);
+      const memberUid = typeof rec.memberUid === "string" ? rec.memberUid.trim().slice(0, 128) : "";
+      const memberPartnerCode = sanitizePartnerCode(rec.memberPartnerCode);
+      const memberKey =
+        (typeof rec.memberKey === "string" && rec.memberKey.trim()) ||
+        memberEmail ||
+        (memberUid ? `uid:${memberUid}` : "") ||
+        (isValidPartnerCode(memberPartnerCode) ? `code:${memberPartnerCode}` : "") ||
+        key.trim();
+      if (!memberKey || !isValidPartnerCode(leaderCode)) continue;
+      if (isValidPartnerCode(memberPartnerCode) && memberPartnerCode === leaderCode) continue;
+      base.teamRelations![memberKey] = {
+        memberKey: memberKey.slice(0, 200),
+        memberEmail: isValidEmail(memberEmail) ? memberEmail : "",
+        memberUid,
+        memberName:
+          typeof rec.memberName === "string" && rec.memberName.trim()
+            ? rec.memberName.trim().slice(0, 100)
+            : memberPartnerCode || memberEmail || "Mitra Tim",
+        memberPartnerCode: isValidPartnerCode(memberPartnerCode) ? memberPartnerCode : "",
+        leaderPartnerCode: leaderCode,
+        leaderUid: typeof rec.leaderUid === "string" ? rec.leaderUid.trim().slice(0, 128) : "",
+        leaderEmail: normalizeEmail(rec.leaderEmail),
+        leaderName:
+          typeof rec.leaderName === "string" && rec.leaderName.trim()
+            ? rec.leaderName.trim().slice(0, 100)
+            : leaderCode,
+        lockedAtMs: typeof rec.lockedAtMs === "number" && rec.lockedAtMs > 0 ? rec.lockedAtMs : Date.now(),
+        updatedAtMs: typeof rec.updatedAtMs === "number" && rec.updatedAtMs > 0 ? rec.updatedAtMs : Date.now(),
+        source:
+          rec.source === "partner_activation" || rec.source === "discovery"
+            ? rec.source
+            : "referral_attribution",
+      };
+    }
+  }
+
+  if (obj.teamDuplications && typeof obj.teamDuplications === "object") {
+    for (const [key, val] of Object.entries(obj.teamDuplications as Record<string, unknown>)) {
+      if (!val || typeof val !== "object") continue;
+      const rec = val as Partial<AffiliateTeamDuplicationRecord>;
+      const id = (typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : key.trim()).slice(0, 120);
+      const memberPartnerCode = sanitizePartnerCode(rec.memberPartnerCode);
+      const leaderPartnerCode = sanitizePartnerCode(rec.leaderPartnerCode);
+      if (!id || !isValidPartnerCode(memberPartnerCode) || !isValidPartnerCode(leaderPartnerCode)) continue;
+      if (memberPartnerCode === leaderPartnerCode) continue;
+      const pricing = resolvePlanFromDurationOrId({ planId: rec.planId });
+      const priceIdr =
+        typeof rec.planPriceIdr === "number" && rec.planPriceIdr > 0
+          ? Math.round(rec.planPriceIdr)
+          : pricing.planPriceIdr;
+      const memberCommissionIdr =
+        typeof rec.memberCommissionIdr === "number" && rec.memberCommissionIdr >= 0
+          ? Math.round(rec.memberCommissionIdr)
+          : Math.round((priceIdr * AFFILIATE_DEFAULT_COMMISSION_RATE) / 100);
+      base.teamDuplications![id] = {
+        id,
+        sourceClosingId:
+          typeof rec.sourceClosingId === "string" ? rec.sourceClosingId.trim().slice(0, 100) : id,
+        sourceOrderRef:
+          typeof rec.sourceOrderRef === "string" && rec.sourceOrderRef.trim()
+            ? rec.sourceOrderRef.trim().slice(0, 100)
+            : "ADM-ACTIVATE",
+        buyerEmail: normalizeEmail(rec.buyerEmail),
+        buyerLabel:
+          typeof rec.buyerLabel === "string" && rec.buyerLabel.trim()
+            ? rec.buyerLabel.trim().slice(0, 80)
+            : maskBuyerLabel(undefined, normalizeEmail(rec.buyerEmail)),
+        memberPartnerCode,
+        memberUid: typeof rec.memberUid === "string" ? rec.memberUid.trim().slice(0, 128) : "",
+        memberName:
+          typeof rec.memberName === "string" && rec.memberName.trim()
+            ? rec.memberName.trim().slice(0, 100)
+            : memberPartnerCode,
+        leaderPartnerCode,
+        leaderUid: typeof rec.leaderUid === "string" ? rec.leaderUid.trim().slice(0, 128) : "",
+        planId: pricing.planId,
+        planLabel:
+          typeof rec.planLabel === "string" && rec.planLabel.trim()
+            ? rec.planLabel.trim().slice(0, 80)
+            : pricing.planLabel,
+        planPriceIdr: priceIdr,
+        memberCommissionIdr,
+        approvedAtMs: typeof rec.approvedAtMs === "number" && rec.approvedAtMs > 0 ? rec.approvedAtMs : Date.now(),
+        duplicatedAtMs:
+          typeof rec.duplicatedAtMs === "number" && rec.duplicatedAtMs > 0 ? rec.duplicatedAtMs : Date.now(),
+      };
+    }
+  }
+
+  if (obj.teamBonusConfirmations && typeof obj.teamBonusConfirmations === "object") {
+    for (const [key, val] of Object.entries(obj.teamBonusConfirmations as Record<string, unknown>)) {
+      if (!val || typeof val !== "object") continue;
+      const rec = val as Partial<AffiliateTeamBonusConfirmationRecord>;
+      const leaderCode = sanitizePartnerCode(rec.leaderPartnerCode);
+      if (!isValidPartnerCode(leaderCode) || !isValidTeamTierId(rec.tierId)) continue;
+      const tier = getTeamTierById(rec.tierId);
+      const id = makeTeamBonusConfirmationId(leaderCode, rec.tierId);
+      base.teamBonusConfirmations![id] = {
+        id: (typeof rec.id === "string" && rec.id.trim()) || key.trim() || id,
+        leaderPartnerCode: leaderCode,
+        leaderUid: typeof rec.leaderUid === "string" ? rec.leaderUid.trim().slice(0, 128) : "",
+        leaderEmail: normalizeEmail(rec.leaderEmail),
+        leaderName:
+          typeof rec.leaderName === "string" && rec.leaderName.trim()
+            ? rec.leaderName.trim().slice(0, 100)
+            : leaderCode,
+        tierId: rec.tierId,
+        tierName: typeof rec.tierName === "string" && rec.tierName.trim() ? rec.tierName.trim().slice(0, 80) : tier.name,
+        bonusAmountIdr:
+          typeof rec.bonusAmountIdr === "number" && rec.bonusAmountIdr >= 0
+            ? Math.round(rec.bonusAmountIdr)
+            : tier.bonusAmountIdr,
+        confirmedAtMs:
+          typeof rec.confirmedAtMs === "number" && rec.confirmedAtMs > 0 ? rec.confirmedAtMs : Date.now(),
+        confirmedBy:
+          typeof rec.confirmedBy === "string" && rec.confirmedBy.trim()
+            ? rec.confirmedBy.trim().slice(0, 80)
+            : "Admin",
+        ...(typeof rec.note === "string" && rec.note.trim() ? { note: rec.note.trim().slice(0, 200) } : {}),
+      };
+    }
+  }
+
   base.updatedAtMs = typeof obj.updatedAtMs === "number" ? obj.updatedAtMs : Date.now();
   return base;
 }
@@ -958,20 +1149,31 @@ function mergeLedgers(
     closings: { ...remote.closings },
     payoutSettings: { ...remote.payoutSettings },
     withdrawals: { ...remote.withdrawals },
+    teamRelations: { ...(remote.teamRelations || {}) },
+    teamDuplications: { ...(remote.teamDuplications || {}) },
+    teamBonusConfirmations: { ...(remote.teamBonusConfirmations || {}) },
     updatedAtMs: Math.max(remote.updatedAtMs, local.updatedAtMs, Date.now()),
   };
 
   for (const [code, rec] of Object.entries(local.partners)) {
     const existing = merged.partners[code];
     if (!existing || rec.updatedAtMs >= existing.updatedAtMs) {
-      merged.partners[code] = rec;
+      merged.partners[code] = {
+        ...rec,
+        // Preserve locked teamLeaderCode if already known on either side
+        teamLeaderCode: existing?.teamLeaderCode || rec.teamLeaderCode,
+        teamLeaderUid: existing?.teamLeaderUid || rec.teamLeaderUid,
+        teamLeaderName: existing?.teamLeaderName || rec.teamLeaderName,
+      };
     }
   }
 
   for (const [email, rec] of Object.entries(local.attributions)) {
     const existing = merged.attributions[email];
     if (!existing || rec.updatedAtMs >= existing.updatedAtMs) {
-      merged.attributions[email] = rec;
+      merged.attributions[email] = existing?.partnerCode
+        ? { ...rec, partnerCode: existing.partnerCode }
+        : rec;
     }
   }
 
@@ -996,6 +1198,46 @@ function mergeLedgers(
     const existing = merged.withdrawals[id];
     if (!existing || rec.updatedAtMs >= existing.updatedAtMs) {
       merged.withdrawals[id] = rec;
+    }
+  }
+
+  for (const [memberKey, rec] of Object.entries(local.teamRelations || {})) {
+    const existing = merged.teamRelations![memberKey];
+    if (!existing) {
+      merged.teamRelations![memberKey] = rec;
+    } else {
+      // Permanent lock: never overwrite existing leaderPartnerCode
+      merged.teamRelations![memberKey] = {
+        ...existing,
+        memberUid: existing.memberUid || rec.memberUid,
+        memberEmail: existing.memberEmail || rec.memberEmail,
+        memberName:
+          existing.memberName && existing.memberName !== existing.memberPartnerCode
+            ? existing.memberName
+            : rec.memberName || existing.memberName,
+        memberPartnerCode: existing.memberPartnerCode || rec.memberPartnerCode,
+        leaderUid: existing.leaderUid || rec.leaderUid,
+        leaderEmail: existing.leaderEmail || rec.leaderEmail,
+        leaderName:
+          existing.leaderName && existing.leaderName !== existing.leaderPartnerCode
+            ? existing.leaderName
+            : rec.leaderName || existing.leaderName,
+        lockedAtMs: Math.min(existing.lockedAtMs || Date.now(), rec.lockedAtMs || Date.now()),
+        updatedAtMs: Math.max(existing.updatedAtMs || 0, rec.updatedAtMs || 0),
+      };
+    }
+  }
+
+  for (const [id, rec] of Object.entries(local.teamDuplications || {})) {
+    if (!merged.teamDuplications![id]) {
+      merged.teamDuplications![id] = rec;
+    }
+  }
+
+  for (const [id, rec] of Object.entries(local.teamBonusConfirmations || {})) {
+    const existing = merged.teamBonusConfirmations![id];
+    if (!existing || rec.confirmedAtMs >= existing.confirmedAtMs) {
+      merged.teamBonusConfirmations![id] = rec;
     }
   }
 
@@ -1219,6 +1461,15 @@ async function syncPartnerToSupabaseAuthAndTable(params: {
           : {}),
         ...(params.partner.partnerMemberNumber
           ? { partnerMemberNumber: params.partner.partnerMemberNumber }
+          : {}),
+        ...(params.partner.teamLeaderCode
+          ? { teamLeaderCode: params.partner.teamLeaderCode }
+          : {}),
+        ...(params.partner.teamLeaderUid
+          ? { teamLeaderUid: params.partner.teamLeaderUid }
+          : {}),
+        ...(params.partner.teamLeaderName
+          ? { teamLeaderName: params.partner.teamLeaderName }
           : {}),
         active: params.partner.active !== false,
         commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
@@ -1628,6 +1879,9 @@ function upsertDiscoveredPartner(
     partnerName?: string;
     partnerSequence?: number;
     partnerMemberNumber?: string;
+    teamLeaderCode?: string;
+    teamLeaderUid?: string;
+    teamLeaderName?: string;
     active?: boolean;
     createdAtMs?: number;
     updatedAtMs?: number;
@@ -1640,6 +1894,11 @@ function upsertDiscoveredPartner(
   const rawName = (candidate.partnerName || "").trim().slice(0, 100);
   const candidateSeq = readPositiveInt(candidate.partnerSequence);
   const candidateMemberNum = (candidate.partnerMemberNumber || "").trim().slice(0, 80);
+  const candidateLeaderCode = sanitizePartnerCode(candidate.teamLeaderCode);
+  const validCandidateLeader =
+    isValidPartnerCode(candidateLeaderCode) && candidateLeaderCode !== code
+      ? candidateLeaderCode
+      : "";
   const existing = ledger.partners[code];
   const nowMs = Date.now();
 
@@ -1651,6 +1910,13 @@ function upsertDiscoveredPartner(
       partnerName: rawName || (cleanEmail ? cleanEmail.split("@")[0] : "") || code,
       ...(candidateSeq ? { partnerSequence: candidateSeq } : {}),
       ...(candidateMemberNum ? { partnerMemberNumber: candidateMemberNum } : {}),
+      ...(validCandidateLeader
+        ? {
+            teamLeaderCode: validCandidateLeader,
+            ...(candidate.teamLeaderUid ? { teamLeaderUid: candidate.teamLeaderUid.trim().slice(0, 128) } : {}),
+            ...(candidate.teamLeaderName ? { teamLeaderName: candidate.teamLeaderName.trim().slice(0, 100) } : {}),
+          }
+        : {}),
       active: candidate.active !== false,
       commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
       createdAtMs: candidate.createdAtMs && candidate.createdAtMs > 0 ? candidate.createdAtMs : nowMs,
@@ -1668,6 +1934,8 @@ function upsertDiscoveredPartner(
   const resolvedSeq = readPositiveInt(existing.partnerSequence) || candidateSeq;
   const resolvedMemberNum =
     (existing.partnerMemberNumber || "").trim() || candidateMemberNum || undefined;
+  const resolvedLeaderCode =
+    sanitizePartnerCode(existing.teamLeaderCode) || validCandidateLeader || undefined;
 
   ledger.partners[code] = {
     ...existing,
@@ -1676,6 +1944,17 @@ function upsertDiscoveredPartner(
     partnerName: nextName,
     ...(resolvedSeq ? { partnerSequence: resolvedSeq } : {}),
     ...(resolvedMemberNum ? { partnerMemberNumber: resolvedMemberNum } : {}),
+    ...(resolvedLeaderCode && resolvedLeaderCode !== code
+      ? {
+          teamLeaderCode: resolvedLeaderCode,
+          ...(existing.teamLeaderUid || candidate.teamLeaderUid
+            ? { teamLeaderUid: (existing.teamLeaderUid || candidate.teamLeaderUid || "").trim().slice(0, 128) }
+            : {}),
+          ...(existing.teamLeaderName || candidate.teamLeaderName
+            ? { teamLeaderName: (existing.teamLeaderName || candidate.teamLeaderName || "").trim().slice(0, 100) }
+            : {}),
+        }
+      : {}),
     active: candidate.active === undefined ? existing.active !== false : candidate.active,
     createdAtMs:
       existing.createdAtMs > 0 && candidate.createdAtMs && candidate.createdAtMs > 0
@@ -1702,6 +1981,9 @@ async function discoverComprehensiveAffiliateState(
     closings: { ...baseLedger.closings },
     payoutSettings: { ...baseLedger.payoutSettings },
     withdrawals: { ...baseLedger.withdrawals },
+    teamRelations: { ...(baseLedger.teamRelations || {}) },
+    teamDuplications: { ...(baseLedger.teamDuplications || {}) },
+    teamBonusConfirmations: { ...(baseLedger.teamBonusConfirmations || {}) },
     updatedAtMs: baseLedger.updatedAtMs,
   };
 
@@ -1798,6 +2080,9 @@ async function discoverComprehensiveAffiliateState(
                   partnerName: readFirstStr(affMeta, ["partnerName", "partner_name", "displayName"]) || name,
                   partnerSequence: readPositiveInt(affMeta.partnerSequence ?? affMeta.partner_sequence),
                   partnerMemberNumber: readFirstStr(affMeta, ["partnerMemberNumber", "partner_member_number"]),
+                  teamLeaderCode: readFirstStr(affMeta, ["teamLeaderCode", "team_leader_code"]),
+                  teamLeaderUid: readFirstStr(affMeta, ["teamLeaderUid", "team_leader_uid"]),
+                  teamLeaderName: readFirstStr(affMeta, ["teamLeaderName", "team_leader_name"]),
                   active: readFirstBool(affMeta, ["active", "is_active"]) ?? true,
                   createdAtMs: parseTimestampMs(affMeta.createdAtMs) || parseTimestampMs(u.created_at),
                   updatedAtMs: parseTimestampMs(affMeta.updatedAtMs) || parseTimestampMs(u.updated_at),
@@ -2291,12 +2576,14 @@ async function discoverComprehensiveAffiliateState(
     };
   }
 
+  const relationsChanged = reconcileTeamRelationsInLedger(ledger);
+  const duplicationsChanged = syncTeamDuplicationsInLedger(ledger);
   const sequencesAssigned = ensurePartnerSequenceAssignments(ledger);
-  if (sequencesAssigned) {
+  if (sequencesAssigned || relationsChanged || duplicationsChanged) {
     try {
       await writeAffiliateLedger(env, ledger);
     } catch {
-      // non-fatal sequence persist fallback
+      // non-fatal sequence/team persist fallback
     }
   }
 
@@ -2311,12 +2598,533 @@ async function discoverComprehensiveAffiliateState(
   };
 }
 
+function findTeamRelationForIdentity(
+  ledger: AffiliateLedgerStore,
+  identity: {
+    email?: string;
+    uid?: string;
+    partnerCode?: string;
+  }
+): AffiliateTeamRelationRecord | null {
+  try {
+    const relations = ledger.teamRelations;
+    if (!relations) return null;
+    const cleanEmail = normalizeEmail(identity.email);
+    const cleanUid = (identity.uid || "").trim();
+    const cleanCode = sanitizePartnerCode(identity.partnerCode);
+
+    if (cleanEmail && relations[cleanEmail]) {
+      return relations[cleanEmail];
+    }
+    if (cleanUid && relations[`uid:${cleanUid}`]) {
+      return relations[`uid:${cleanUid}`];
+    }
+    for (const rel of Object.values(relations)) {
+      if (cleanEmail && rel.memberEmail && rel.memberEmail === cleanEmail) return rel;
+      if (cleanUid && rel.memberUid && rel.memberUid === cleanUid) return rel;
+      if (cleanCode && rel.memberPartnerCode && rel.memberPartnerCode === cleanCode) return rel;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isSamePersonAsPartner(
+  partner: AffiliatePartnerRecord | undefined,
+  candidate: { email?: string; uid?: string; partnerCode?: string }
+): boolean {
+  if (!partner) return false;
+  const cCode = sanitizePartnerCode(candidate.partnerCode);
+  const cEmail = normalizeEmail(candidate.email);
+  const cUid = (candidate.uid || "").trim();
+  if (cCode && partner.partnerCode === cCode) return true;
+  if (cUid && partner.partnerUid && partner.partnerUid === cUid) return true;
+  if (cEmail && partner.partnerEmail && partner.partnerEmail === cEmail) return true;
+  return false;
+}
+
+function lockTeamLeaderRelationInLedger(
+  ledger: AffiliateLedgerStore,
+  params: {
+    memberEmail?: string;
+    memberUid?: string;
+    memberName?: string;
+    memberPartnerCode?: string;
+    leaderPartnerCode?: string;
+    source: "referral_attribution" | "partner_activation" | "discovery";
+  }
+): boolean {
+  try {
+    if (!ledger.teamRelations) {
+      ledger.teamRelations = {};
+    }
+    const cleanEmail = normalizeEmail(params.memberEmail);
+    const cleanUid = (params.memberUid || "").trim().slice(0, 128);
+    const cleanMemberCode = sanitizePartnerCode(params.memberPartnerCode);
+    const leaderCode = sanitizePartnerCode(params.leaderPartnerCode);
+
+    const existing = findTeamRelationForIdentity(ledger, {
+      email: cleanEmail,
+      uid: cleanUid,
+      partnerCode: cleanMemberCode,
+    });
+
+    const effectiveLeaderCode = existing?.leaderPartnerCode || leaderCode;
+    if (!isValidPartnerCode(effectiveLeaderCode)) {
+      return false;
+    }
+
+    const leaderPartner = ledger.partners[effectiveLeaderCode];
+    // Prevent self-referral
+    if (
+      (cleanMemberCode && cleanMemberCode === effectiveLeaderCode) ||
+      isSamePersonAsPartner(leaderPartner, {
+        email: cleanEmail,
+        uid: cleanUid,
+        partnerCode: cleanMemberCode,
+      })
+    ) {
+      return false;
+    }
+
+    const nowMs = Date.now();
+    if (existing) {
+      let changed = false;
+      const next: AffiliateTeamRelationRecord = { ...existing };
+      if (!next.memberEmail && isValidEmail(cleanEmail)) {
+        next.memberEmail = cleanEmail;
+        changed = true;
+      }
+      if (!next.memberUid && cleanUid) {
+        next.memberUid = cleanUid;
+        changed = true;
+      }
+      if (params.memberName && params.memberName.trim() && (!next.memberName || next.memberName === next.memberPartnerCode || next.memberName === "Mitra Tim")) {
+        next.memberName = params.memberName.trim().slice(0, 100);
+        changed = true;
+      }
+      if (!next.memberPartnerCode && isValidPartnerCode(cleanMemberCode)) {
+        next.memberPartnerCode = cleanMemberCode;
+        changed = true;
+      }
+      if (!next.leaderUid && leaderPartner?.partnerUid) {
+        next.leaderUid = leaderPartner.partnerUid;
+        changed = true;
+      }
+      if (!next.leaderEmail && leaderPartner?.partnerEmail) {
+        next.leaderEmail = leaderPartner.partnerEmail;
+        changed = true;
+      }
+      if (leaderPartner?.partnerName && (!next.leaderName || next.leaderName === next.leaderPartnerCode)) {
+        next.leaderName = leaderPartner.partnerName;
+        changed = true;
+      }
+      if (changed) {
+        next.updatedAtMs = nowMs;
+        ledger.teamRelations[existing.memberKey] = next;
+      }
+      if (cleanMemberCode && ledger.partners[cleanMemberCode] && !ledger.partners[cleanMemberCode].teamLeaderCode) {
+        ledger.partners[cleanMemberCode] = {
+          ...ledger.partners[cleanMemberCode],
+          teamLeaderCode: existing.leaderPartnerCode,
+          ...(next.leaderUid ? { teamLeaderUid: next.leaderUid } : {}),
+          ...(next.leaderName ? { teamLeaderName: next.leaderName } : {}),
+        };
+        changed = true;
+      }
+      return changed;
+    }
+
+    const memberKey =
+      (isValidEmail(cleanEmail) ? cleanEmail : "") ||
+      (cleanUid ? `uid:${cleanUid}` : "") ||
+      (isValidPartnerCode(cleanMemberCode) ? `code:${cleanMemberCode}` : "");
+    if (!memberKey) return false;
+
+    const cleanMemberName =
+      (params.memberName || "").trim().slice(0, 100) ||
+      (isValidEmail(cleanEmail) ? cleanEmail.split("@")[0] : "") ||
+      cleanMemberCode ||
+      "Mitra Tim";
+
+    const newRelation: AffiliateTeamRelationRecord = {
+      memberKey,
+      memberEmail: isValidEmail(cleanEmail) ? cleanEmail : "",
+      memberUid: cleanUid,
+      memberName: cleanMemberName,
+      memberPartnerCode: isValidPartnerCode(cleanMemberCode) ? cleanMemberCode : "",
+      leaderPartnerCode: effectiveLeaderCode,
+      leaderUid: leaderPartner?.partnerUid || "",
+      leaderEmail: leaderPartner?.partnerEmail || "",
+      leaderName: leaderPartner?.partnerName || effectiveLeaderCode,
+      lockedAtMs: nowMs,
+      updatedAtMs: nowMs,
+      source: params.source,
+    };
+
+    ledger.teamRelations[memberKey] = newRelation;
+
+    if (cleanMemberCode && ledger.partners[cleanMemberCode] && !ledger.partners[cleanMemberCode].teamLeaderCode) {
+      ledger.partners[cleanMemberCode] = {
+        ...ledger.partners[cleanMemberCode],
+        teamLeaderCode: effectiveLeaderCode,
+        ...(newRelation.leaderUid ? { teamLeaderUid: newRelation.leaderUid } : {}),
+        ...(newRelation.leaderName ? { teamLeaderName: newRelation.leaderName } : {}),
+      };
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function reconcileTeamRelationsInLedger(ledger: AffiliateLedgerStore): boolean {
+  let changed = false;
+  try {
+    if (!ledger.teamRelations) {
+      ledger.teamRelations = {};
+    }
+
+    // 1. Lock from attributions (first-touch referrals)
+    for (const attr of Object.values(ledger.attributions)) {
+      const matchedPartner = Object.values(ledger.partners).find(
+        (p) =>
+          (attr.buyerEmail && p.partnerEmail === attr.buyerEmail) ||
+          (attr.buyerUid && p.partnerUid === attr.buyerUid)
+      );
+      if (
+        lockTeamLeaderRelationInLedger(ledger, {
+          memberEmail: attr.buyerEmail,
+          memberUid: attr.buyerUid || matchedPartner?.partnerUid,
+          memberName: matchedPartner?.partnerName || attr.buyerName,
+          memberPartnerCode: matchedPartner?.partnerCode,
+          leaderPartnerCode: attr.partnerCode,
+          source: "discovery",
+        })
+      ) {
+        changed = true;
+      }
+    }
+
+    // 2. Ensure any partner with teamLeaderCode or matching attribution is synced in teamRelations
+    for (const partner of Object.values(ledger.partners)) {
+      const attr = partner.partnerEmail ? ledger.attributions[partner.partnerEmail] : undefined;
+      const leaderCode = partner.teamLeaderCode || attr?.partnerCode || "";
+      if (
+        lockTeamLeaderRelationInLedger(ledger, {
+          memberEmail: partner.partnerEmail,
+          memberUid: partner.partnerUid,
+          memberName: partner.partnerName,
+          memberPartnerCode: partner.partnerCode,
+          leaderPartnerCode: leaderCode,
+          source: "discovery",
+        })
+      ) {
+        changed = true;
+      }
+    }
+
+    // 3. Enrich leaderUid / leaderName on existing teamRelations if partner registered/enriched later
+    for (const [key, rel] of Object.entries(ledger.teamRelations)) {
+      const leaderPartner = ledger.partners[rel.leaderPartnerCode];
+      if (!leaderPartner) continue;
+      let relDirty = false;
+      const next = { ...rel };
+      if (!next.leaderUid && leaderPartner.partnerUid) {
+        next.leaderUid = leaderPartner.partnerUid;
+        relDirty = true;
+      }
+      if (!next.leaderEmail && leaderPartner.partnerEmail) {
+        next.leaderEmail = leaderPartner.partnerEmail;
+        relDirty = true;
+      }
+      if (leaderPartner.partnerName && (!next.leaderName || next.leaderName === next.leaderPartnerCode)) {
+        next.leaderName = leaderPartner.partnerName;
+        relDirty = true;
+      }
+      if (relDirty) {
+        ledger.teamRelations[key] = next;
+        changed = true;
+      }
+    }
+  } catch {
+    return changed;
+  }
+  return changed;
+}
+
+function syncTeamDuplicationsInLedger(ledger: AffiliateLedgerStore): boolean {
+  let changed = false;
+  try {
+    if (!ledger.teamDuplications) {
+      ledger.teamDuplications = {};
+    }
+    const existingSourceLeaderKeys = new Set<string>();
+    const existingBuyerMemberLeaderKeys = new Set<string>();
+
+    for (const dup of Object.values(ledger.teamDuplications)) {
+      if (dup.sourceClosingId && dup.leaderPartnerCode) {
+        existingSourceLeaderKeys.add(`${dup.sourceClosingId}::${dup.leaderPartnerCode}`);
+      }
+      if (dup.buyerEmail && dup.memberPartnerCode && dup.leaderPartnerCode) {
+        existingBuyerMemberLeaderKeys.add(
+          `${dup.buyerEmail}::${dup.memberPartnerCode}::${dup.leaderPartnerCode}`
+        );
+      }
+    }
+
+    for (const closing of Object.values(ledger.closings)) {
+      if (closing.status !== "approved") continue;
+      const memberCode = sanitizePartnerCode(closing.partnerCode);
+      if (!isValidPartnerCode(memberCode)) continue;
+
+      const memberPartner = ledger.partners[memberCode];
+      const memberEmail = normalizeEmail(memberPartner?.partnerEmail || closing.partnerEmail);
+      const memberUid = (memberPartner?.partnerUid || closing.partnerUid || "").trim();
+
+      const relation = findTeamRelationForIdentity(ledger, {
+        partnerCode: memberCode,
+        email: memberEmail,
+        uid: memberUid,
+      });
+
+      const directLeaderCode = sanitizePartnerCode(
+        relation?.leaderPartnerCode ||
+          memberPartner?.teamLeaderCode ||
+          (memberEmail ? ledger.attributions[memberEmail]?.partnerCode : "")
+      );
+      if (!isValidPartnerCode(directLeaderCode)) continue;
+
+      // Strict 1-hop rule + anti-self-referral & anti-buyer-self-credit
+      if (directLeaderCode === memberCode) continue;
+      const leaderPartner = ledger.partners[directLeaderCode];
+      if (
+        isSamePersonAsPartner(leaderPartner, {
+          partnerCode: memberCode,
+          email: memberEmail,
+          uid: memberUid,
+        })
+      ) {
+        continue;
+      }
+      if (
+        isSamePersonAsPartner(leaderPartner, {
+          email: closing.buyerEmail,
+          uid: closing.buyerUid,
+        })
+      ) {
+        continue;
+      }
+
+      const sourceKey = `${closing.id}::${directLeaderCode}`;
+      const buyerKey = `${closing.buyerEmail}::${memberCode}::${directLeaderCode}`;
+      if (
+        existingSourceLeaderKeys.has(sourceKey) ||
+        (closing.buyerEmail && existingBuyerMemberLeaderKeys.has(buyerKey))
+      ) {
+        continue;
+      }
+
+      const nowMs = Date.now();
+      const dupId = `tdup_${closing.id}_${directLeaderCode}`.slice(0, 120);
+      if (ledger.teamDuplications[dupId]) {
+        existingSourceLeaderKeys.add(sourceKey);
+        if (closing.buyerEmail) existingBuyerMemberLeaderKeys.add(buyerKey);
+        continue;
+      }
+
+      ledger.teamDuplications[dupId] = {
+        id: dupId,
+        sourceClosingId: closing.id,
+        sourceOrderRef: closing.orderRef,
+        buyerEmail: closing.buyerEmail,
+        buyerLabel: closing.buyerLabel,
+        memberPartnerCode: memberCode,
+        memberUid,
+        memberName: memberPartner?.partnerName || closing.partnerName || memberCode,
+        leaderPartnerCode: directLeaderCode,
+        leaderUid: leaderPartner?.partnerUid || relation?.leaderUid || "",
+        planId: closing.planId,
+        planLabel: closing.planLabel,
+        planPriceIdr: closing.planPriceIdr,
+        memberCommissionIdr: closing.commissionIdr,
+        approvedAtMs: closing.approvedAtMs || nowMs,
+        duplicatedAtMs: nowMs,
+      };
+
+      existingSourceLeaderKeys.add(sourceKey);
+      if (closing.buyerEmail) existingBuyerMemberLeaderKeys.add(buyerKey);
+      changed = true;
+    }
+  } catch {
+    return changed;
+  }
+  return changed;
+}
+
+function buildTeamLeaderSummaryForPartner(
+  ledger: AffiliateLedgerStore,
+  params: {
+    partnerCode?: string | null;
+    uid?: string;
+    email?: string;
+    includePrivateEmails: boolean;
+  }
+): TeamLeaderSummaryPayload {
+  try {
+    const cleanCode = sanitizePartnerCode(params.partnerCode);
+    const cleanUid = (params.uid || "").trim();
+    const cleanEmail = normalizeEmail(params.email);
+
+    const myRelation = findTeamRelationForIdentity(ledger, {
+      partnerCode: cleanCode,
+      uid: cleanUid,
+      email: cleanEmail,
+    });
+    const selfPartner = cleanCode ? ledger.partners[cleanCode] : undefined;
+    const myLeaderCode = sanitizePartnerCode(
+      myRelation?.leaderPartnerCode || selfPartner?.teamLeaderCode
+    );
+    const myLeaderPartner = isValidPartnerCode(myLeaderCode)
+      ? ledger.partners[myLeaderCode]
+      : undefined;
+
+    const myLeader: TeamLeaderSummaryPayload["myLeader"] =
+      isValidPartnerCode(myLeaderCode) && myLeaderCode !== cleanCode
+        ? {
+            partnerCode: myLeaderCode,
+            partnerName:
+              myLeaderPartner?.partnerName ||
+              myRelation?.leaderName ||
+              selfPartner?.teamLeaderName ||
+              myLeaderCode,
+            partnerUid:
+              myLeaderPartner?.partnerUid || myRelation?.leaderUid || selfPartner?.teamLeaderUid || undefined,
+            lockedAtMs: myRelation?.lockedAtMs || selfPartner?.createdAtMs || 0,
+          }
+        : null;
+
+    const matchedDuplicationsRaw = Object.values(ledger.teamDuplications || {})
+      .filter((dup) => {
+        if (cleanCode && dup.leaderPartnerCode === cleanCode) return true;
+        if (cleanUid && dup.leaderUid && dup.leaderUid === cleanUid) return true;
+        return false;
+      })
+      .sort((a, b) => b.approvedAtMs - a.approvedAtMs);
+
+    const memberStatsByCode = new Map<
+      string,
+      { closingCount: number; totalVolumeIdr: number }
+    >();
+    const duplications: TeamLeaderDuplicationPublicItem[] = matchedDuplicationsRaw.map((dup) => {
+      const prevStat = memberStatsByCode.get(dup.memberPartnerCode) || {
+        closingCount: 0,
+        totalVolumeIdr: 0,
+      };
+      memberStatsByCode.set(dup.memberPartnerCode, {
+        closingCount: prevStat.closingCount + 1,
+        totalVolumeIdr: prevStat.totalVolumeIdr + (dup.planPriceIdr || 0),
+      });
+
+      const memberPartner = ledger.partners[dup.memberPartnerCode];
+      return {
+        id: dup.id,
+        sourceClosingId: dup.sourceClosingId,
+        sourceOrderRef: dup.sourceOrderRef,
+        buyerLabel: dup.buyerLabel,
+        ...(params.includePrivateEmails ? { buyerEmail: dup.buyerEmail } : {}),
+        memberPartnerCode: dup.memberPartnerCode,
+        memberName: memberPartner?.partnerName || dup.memberName || dup.memberPartnerCode,
+        planLabel: dup.planLabel,
+        planPriceIdr: dup.planPriceIdr,
+        memberCommissionIdr: dup.memberCommissionIdr,
+        approvedAtMs: dup.approvedAtMs,
+      };
+    });
+
+    const directMembersMap = new Map<string, TeamLeaderDirectMemberPublicItem>();
+    for (const rel of Object.values(ledger.teamRelations || {})) {
+      const isLeaderMatch =
+        (cleanCode && rel.leaderPartnerCode === cleanCode) ||
+        (cleanUid && rel.leaderUid && rel.leaderUid === cleanUid) ||
+        (cleanEmail && rel.leaderEmail && rel.leaderEmail === cleanEmail);
+      if (!isLeaderMatch) continue;
+      if (!isValidPartnerCode(rel.memberPartnerCode)) continue;
+      if (cleanCode && rel.memberPartnerCode === cleanCode) continue;
+
+      const memberPartner = ledger.partners[rel.memberPartnerCode];
+      const stats = memberStatsByCode.get(rel.memberPartnerCode) || {
+        closingCount: 0,
+        totalVolumeIdr: 0,
+      };
+      directMembersMap.set(rel.memberPartnerCode, {
+        memberPartnerCode: rel.memberPartnerCode,
+        memberUid: memberPartner?.partnerUid || rel.memberUid,
+        memberName: memberPartner?.partnerName || rel.memberName || rel.memberPartnerCode,
+        ...(params.includePrivateEmails
+          ? { memberEmail: memberPartner?.partnerEmail || rel.memberEmail }
+          : {}),
+        lockedAtMs: rel.lockedAtMs,
+        closingCount: stats.closingCount,
+        totalVolumeIdr: stats.totalVolumeIdr,
+      });
+    }
+
+    // Also include any partner whose partner record directly references cleanCode
+    for (const partner of Object.values(ledger.partners)) {
+      if (!partner.teamLeaderCode || partner.teamLeaderCode !== cleanCode) continue;
+      if (partner.partnerCode === cleanCode) continue;
+      if (directMembersMap.has(partner.partnerCode)) continue;
+      const stats = memberStatsByCode.get(partner.partnerCode) || {
+        closingCount: 0,
+        totalVolumeIdr: 0,
+      };
+      directMembersMap.set(partner.partnerCode, {
+        memberPartnerCode: partner.partnerCode,
+        memberUid: partner.partnerUid,
+        memberName: partner.partnerName,
+        ...(params.includePrivateEmails ? { memberEmail: partner.partnerEmail } : {}),
+        lockedAtMs: partner.createdAtMs || 0,
+        closingCount: stats.closingCount,
+        totalVolumeIdr: stats.totalVolumeIdr,
+      });
+    }
+
+    const directMembers = Array.from(directMembersMap.values()).sort((a, b) => {
+      if (b.closingCount !== a.closingCount) return b.closingCount - a.closingCount;
+      return (b.lockedAtMs || 0) - (a.lockedAtMs || 0);
+    });
+
+    const confirmationsByTierId: Partial<Record<TeamTierId, AffiliateTeamBonusConfirmationRecord>> = {};
+    for (const conf of Object.values(ledger.teamBonusConfirmations || {})) {
+      const matchesLeader =
+        (cleanCode && conf.leaderPartnerCode === cleanCode) ||
+        (cleanUid && conf.leaderUid && conf.leaderUid === cleanUid) ||
+        (cleanEmail && conf.leaderEmail && conf.leaderEmail === cleanEmail);
+      if (!matchesLeader) continue;
+      confirmationsByTierId[conf.tierId] = conf;
+    }
+
+    return computeTeamLeaderSummary({
+      myLeader,
+      directMembers,
+      duplications,
+      confirmationsByTierId,
+    });
+  } catch {
+    return createEmptyTeamLeaderSummary();
+  }
+}
+
 export async function registerAffiliatePartnerInStore(params: {
   env: AffiliateEnv;
   partnerCode: string;
   partnerUid: string;
   partnerEmail: string;
   partnerName?: string;
+  referredByCode?: string;
 }): Promise<{
   partner: AffiliatePartnerRecord;
   storageMode: "supabase" | "memory";
@@ -2365,6 +3173,9 @@ export async function registerAffiliatePartnerInStore(params: {
     partnerName: cleanName || existing?.partnerName || code,
     ...(existing?.partnerSequence ? { partnerSequence: existing.partnerSequence } : {}),
     ...(existing?.partnerMemberNumber ? { partnerMemberNumber: existing.partnerMemberNumber } : {}),
+    ...(existing?.teamLeaderCode ? { teamLeaderCode: existing.teamLeaderCode } : {}),
+    ...(existing?.teamLeaderUid ? { teamLeaderUid: existing.teamLeaderUid } : {}),
+    ...(existing?.teamLeaderName ? { teamLeaderName: existing.teamLeaderName } : {}),
     active: true,
     commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
     createdAtMs,
@@ -2372,6 +3183,36 @@ export async function registerAffiliatePartnerInStore(params: {
   };
   ledger.partners[code] = nextRecord;
   ensurePartnerSequenceAssignments(ledger);
+
+  // Permanently lock Team Leader relation if partner came from a referral link (never overwrites existing)
+  try {
+    const existingRelation = findTeamRelationForIdentity(ledger, {
+      email: cleanEmail,
+      uid: cleanUid,
+      partnerCode: code,
+    });
+    const candidateLeaderCode = sanitizePartnerCode(
+      existingRelation?.leaderPartnerCode ||
+        existing?.teamLeaderCode ||
+        (cleanEmail ? ledger.attributions[cleanEmail]?.partnerCode : "") ||
+        params.referredByCode
+    );
+    if (isValidPartnerCode(candidateLeaderCode) && candidateLeaderCode !== code) {
+      lockTeamLeaderRelationInLedger(ledger, {
+        memberEmail: cleanEmail,
+        memberUid: cleanUid,
+        memberName: cleanName,
+        memberPartnerCode: code,
+        leaderPartnerCode: candidateLeaderCode,
+        source: "partner_activation",
+      });
+    }
+    reconcileTeamRelationsInLedger(ledger);
+    syncTeamDuplicationsInLedger(ledger);
+  } catch {
+    // non-fatal team relation lock fallback
+  }
+
   const finalRecord = ledger.partners[code] || nextRecord;
 
   // Backfill partner info onto existing closings/recap items if they only had partnerCode earlier
@@ -2468,6 +3309,23 @@ export async function recordBuyerAffiliateAttributionInStore(params: {
   };
 
   ledger.attributions[buyerEmail] = nextAttr;
+  try {
+    const matchedPartner = Object.values(ledger.partners).find(
+      (p) =>
+        (buyerEmail && p.partnerEmail === buyerEmail) ||
+        (buyerUid && p.partnerUid === buyerUid)
+    );
+    lockTeamLeaderRelationInLedger(ledger, {
+      memberEmail: buyerEmail,
+      memberUid: buyerUid || matchedPartner?.partnerUid,
+      memberName: matchedPartner?.partnerName || buyerName,
+      memberPartnerCode: matchedPartner?.partnerCode,
+      leaderPartnerCode: resolvedPartnerCode,
+      source: "referral_attribution",
+    });
+  } catch {
+    // non-fatal team relation lock fallback
+  }
   const [writeMode] = await Promise.all([
     writeAffiliateLedger(params.env, ledger),
     syncAttributionToSupabaseAuthMeta({ env: params.env, attribution: nextAttr }),
@@ -2576,6 +3434,12 @@ export async function approveAffiliateCommissionForAdminActivation(params: {
   };
 
   ledger.closings[cleanEmail] = closingRecord;
+  try {
+    reconcileTeamRelationsInLedger(ledger);
+    syncTeamDuplicationsInLedger(ledger);
+  } catch {
+    // non-fatal team performance duplication fallback
+  }
   const writeMode = await writeAffiliateLedger(params.env, ledger);
 
   return {
@@ -2598,6 +3462,16 @@ export async function getAffiliateRecapForAdmin(
   env: AffiliateEnv
 ): Promise<AdminAffiliateRecapPayload> {
   const { ledger, storageMode, dataSources } = await discoverComprehensiveAffiliateState(env);
+
+  try {
+    const relUpdated = reconcileTeamRelationsInLedger(ledger);
+    const dupUpdated = syncTeamDuplicationsInLedger(ledger);
+    if (relUpdated || dupUpdated) {
+      await writeAffiliateLedger(env, ledger).catch(() => {});
+    }
+  } catch {
+    // non-fatal team sync fallback
+  }
 
   const referralCountByPartner = new Map<string, Set<string>>();
   for (const attr of Object.values(ledger.attributions)) {
@@ -2644,6 +3518,10 @@ export async function getAffiliateRecapForAdmin(
   let totalVolumeIdr = 0;
   let totalCommissionIdr = 0;
   let partnersWithClosings = 0;
+  let totalTeamLeaders = 0;
+  let totalTeamDuplications = 0;
+  let totalTeamVolumeIdr = 0;
+  let pendingTeamBonusConfirmations = 0;
 
   for (const code of allPartnerCodes) {
     if (!isValidPartnerCode(code)) continue;
@@ -2673,6 +3551,21 @@ export async function getAffiliateRecapForAdmin(
           ? meta.updatedAtMs
           : partnerClosings[partnerClosings.length - 1]?.createdAtMs || null;
 
+    const teamLeader = buildTeamLeaderSummaryForPartner(ledger, {
+      partnerCode: code,
+      uid: meta?.partnerUid || partnerClosings[0]?.partnerUid || "",
+      email: meta?.partnerEmail || partnerClosings[0]?.partnerEmail || "",
+      includePrivateEmails: true,
+    });
+    if (teamLeader.directMembers.length > 0 || teamLeader.teamClosingsCount > 0) {
+      totalTeamLeaders += 1;
+    }
+    totalTeamDuplications += teamLeader.teamClosingsCount;
+    totalTeamVolumeIdr += teamLeader.teamVolumeIdr;
+    if (teamLeader.overallStatus === "Target Tercapai / Menunggu Konfirmasi Admin") {
+      pendingTeamBonusConfirmations += 1;
+    }
+
     partners.push({
       partnerCode: code,
       partnerUid: meta?.partnerUid || partnerClosings[0]?.partnerUid || "",
@@ -2689,6 +3582,7 @@ export async function getAffiliateRecapForAdmin(
       totalCommissionIdr: partnerCommission,
       lastClosingAtMs: partnerClosings[0]?.approvedAtMs || null,
       closings: partnerClosings,
+      teamLeader,
     });
   }
 
@@ -2728,6 +3622,10 @@ export async function getAffiliateRecapForAdmin(
       totalCommissionIdr,
       pendingWithdrawalsCount,
       pendingWithdrawalsIdr,
+      totalTeamLeaders,
+      totalTeamDuplications,
+      totalTeamVolumeIdr,
+      pendingTeamBonusConfirmations,
     },
     partners,
     recentClosings: allClosings.slice(0, 50),
@@ -3001,6 +3899,87 @@ export async function updateAffiliateWithdrawalStatusByAdmin(params: {
   return { withdrawal: updated, storageMode };
 }
 
+export async function confirmTeamLeaderBonusByAdmin(params: {
+  env: AffiliateEnv;
+  leaderPartnerCode: string;
+  tierId: TeamTierId;
+  confirmedBy?: string;
+  note?: string;
+}): Promise<{
+  confirmation: AffiliateTeamBonusConfirmationRecord;
+  teamLeader: TeamLeaderSummaryPayload;
+  storageMode: "supabase" | "memory";
+}> {
+  const leaderCode = sanitizePartnerCode(params.leaderPartnerCode);
+  if (!isValidPartnerCode(leaderCode)) {
+    throw new Error("Kode mitra Team Leader tidak valid.");
+  }
+  if (!isValidTeamTierId(params.tierId)) {
+    throw new Error("Tier bonus Team Leader tidak valid.");
+  }
+
+  const { ledger } = await discoverComprehensiveAffiliateState(params.env);
+  try {
+    reconcileTeamRelationsInLedger(ledger);
+    syncTeamDuplicationsInLedger(ledger);
+  } catch {
+    // non-fatal sync fallback
+  }
+
+  const leaderPartner = ledger.partners[leaderCode];
+  const teamLeaderSummary = buildTeamLeaderSummaryForPartner(ledger, {
+    partnerCode: leaderCode,
+    uid: leaderPartner?.partnerUid,
+    email: leaderPartner?.partnerEmail,
+    includePrivateEmails: true,
+  });
+
+  const tierItem = teamLeaderSummary.tiers.find((t) => t.tier.id === params.tierId);
+  if (!tierItem || !tierItem.reached) {
+    throw new Error(
+      `Mitra ${leaderCode} belum memenuhi target ${getTeamTierById(params.tierId).name}.`
+    );
+  }
+
+  if (!ledger.teamBonusConfirmations) {
+    ledger.teamBonusConfirmations = {};
+  }
+  const id = makeTeamBonusConfirmationId(leaderCode, params.tierId);
+  const existing = ledger.teamBonusConfirmations[id];
+  const nowMs = Date.now();
+  const cleanNote = typeof params.note === "string" ? params.note.trim().slice(0, 200) : "";
+
+  const confirmation: AffiliateTeamBonusConfirmationRecord = existing || {
+    id,
+    leaderPartnerCode: leaderCode,
+    leaderUid: leaderPartner?.partnerUid || "",
+    leaderEmail: leaderPartner?.partnerEmail || "",
+    leaderName: leaderPartner?.partnerName || leaderCode,
+    tierId: params.tierId,
+    tierName: tierItem.tier.name,
+    bonusAmountIdr: tierItem.tier.bonusAmountIdr,
+    confirmedAtMs: nowMs,
+    confirmedBy: (params.confirmedBy || "Admin").trim().slice(0, 80) || "Admin",
+    ...(cleanNote ? { note: cleanNote } : {}),
+  };
+
+  ledger.teamBonusConfirmations[id] = confirmation;
+  const storageMode = await writeAffiliateLedger(params.env, ledger);
+
+  const updatedSummary = buildTeamLeaderSummaryForPartner(ledger, {
+    partnerCode: leaderCode,
+    uid: leaderPartner?.partnerUid,
+    email: leaderPartner?.partnerEmail,
+    includePrivateEmails: true,
+  });
+
+  return {
+    confirmation,
+    teamLeader: updatedSummary,
+    storageMode,
+  };
+}
+
 export async function getOwnAffiliateClosingsForPartner(params: {
   env: AffiliateEnv;
   uid: string;
@@ -3014,11 +3993,22 @@ export async function getOwnAffiliateClosingsForPartner(params: {
   closings: OwnPartnerClosingPublicItem[];
   payoutSetting: AffiliatePayoutSettingRecord | null;
   withdrawals: AffiliateWithdrawalRecord[];
+  teamLeader: TeamLeaderSummaryPayload;
   storageMode: "supabase" | "memory";
 }> {
   const cleanUid = (params.uid || "").trim();
   const cleanEmail = normalizeEmail(params.email);
   const { ledger, storageMode } = await discoverComprehensiveAffiliateState(params.env);
+
+  try {
+    const relUpdated = reconcileTeamRelationsInLedger(ledger);
+    const dupUpdated = syncTeamDuplicationsInLedger(ledger);
+    if (relUpdated || dupUpdated) {
+      await writeAffiliateLedger(params.env, ledger).catch(() => {});
+    }
+  } catch {
+    // non-fatal team sync fallback
+  }
 
   const { matchedPartnerCodes } = findPartnerMatchesForIdentity(ledger, cleanUid, cleanEmail);
 
@@ -3076,8 +4066,16 @@ export async function getOwnAffiliateClosingsForPartner(params: {
     )
     .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
+  const resolvedPartnerCode = firstCode || matchedPartner?.partnerCode || null;
+  const teamLeader = buildTeamLeaderSummaryForPartner(ledger, {
+    partnerCode: resolvedPartnerCode,
+    uid: cleanUid,
+    email: cleanEmail,
+    includePrivateEmails: false,
+  });
+
   return {
-    partnerCode: firstCode || matchedPartner?.partnerCode || null,
+    partnerCode: resolvedPartnerCode,
     partnerSequence: matchedPartner?.partnerSequence ?? null,
     partnerMemberNumber: matchedPartner?.partnerMemberNumber ?? null,
     partnerName: matchedPartner?.partnerName ?? null,
@@ -3085,6 +4083,7 @@ export async function getOwnAffiliateClosingsForPartner(params: {
     closings,
     payoutSetting,
     withdrawals,
+    teamLeader,
     storageMode,
   };
 }
