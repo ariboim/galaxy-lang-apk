@@ -64,20 +64,85 @@ function getTeamStatusTone(status: TeamBonusStatus): {
   };
 }
 
+function normalizeTeamLeaderSummary(
+  teamLeader: TeamLeaderSummaryPayload | null | undefined,
+  activePeriod?: MonthlyPerformancePeriodInfo | null
+): TeamLeaderSummaryPayload {
+  const safePeriod =
+    (teamLeader?.period &&
+    typeof teamLeader.period === "object" &&
+    teamLeader.period.label &&
+    teamLeader.period.periodKey
+      ? teamLeader.period
+      : null) ??
+    (activePeriod && typeof activePeriod === "object" && activePeriod.label && activePeriod.periodKey
+      ? activePeriod
+      : null) ??
+    getWibMonthWindow(getWibMonthKey());
+
+  const fallback = createEmptyTeamLeaderSummary(safePeriod);
+  if (!teamLeader || typeof teamLeader !== "object") {
+    return fallback;
+  }
+
+  try {
+    const directMembers = Array.isArray(teamLeader.directMembers)
+      ? teamLeader.directMembers.filter((m) => Boolean(m && typeof m === "object"))
+      : [];
+    const duplications = Array.isArray(teamLeader.duplications)
+      ? teamLeader.duplications.filter((d) => Boolean(d && typeof d === "object"))
+      : [];
+    const tiers =
+      Array.isArray(teamLeader.tiers) && teamLeader.tiers.length > 0
+        ? teamLeader.tiers.filter((t) => Boolean(t && typeof t === "object" && t.tier))
+        : fallback.tiers;
+
+    const toSafeNum = (val: unknown) => {
+      const n = Number(val);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    };
+
+    const overallStatus: TeamBonusStatus =
+      teamLeader.overallStatus === "Terkonfirmasi" ||
+      teamLeader.overallStatus === "Target Tercapai / Menunggu Konfirmasi Admin"
+        ? teamLeader.overallStatus
+        : "Dalam Proses";
+
+    return {
+      period: safePeriod,
+      myLeader:
+        teamLeader.myLeader && typeof teamLeader.myLeader === "object"
+          ? teamLeader.myLeader
+          : null,
+      directMembers,
+      teamClosingsCount: toSafeNum(teamLeader.teamClosingsCount),
+      teamVolumeIdr: toSafeNum(teamLeader.teamVolumeIdr),
+      duplications,
+      tiers: tiers.length > 0 ? tiers : fallback.tiers,
+      highestReachedTier:
+        teamLeader.highestReachedTier && typeof teamLeader.highestReachedTier === "object"
+          ? teamLeader.highestReachedTier
+          : null,
+      nextTargetTier:
+        teamLeader.nextTargetTier && typeof teamLeader.nextTargetTier === "object"
+          ? teamLeader.nextTargetTier
+          : fallback.nextTargetTier,
+      overallStatus,
+      totalConfirmedBonusIdr: toSafeNum(teamLeader.totalConfirmedBonusIdr),
+      totalPendingBonusIdr: toSafeNum(teamLeader.totalPendingBonusIdr),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 export function AffiliateTeamLeaderSection({
   partnerCode,
   teamLeader,
   activePeriod,
 }: AffiliateTeamLeaderSectionProps) {
-  let resolved: TeamLeaderSummaryPayload;
-  try {
-    resolved = teamLeader ?? createEmptyTeamLeaderSummary();
-  } catch {
-    resolved = createEmptyTeamLeaderSummary();
-  }
-
-  const periodInfo =
-    resolved.period ?? activePeriod ?? getWibMonthWindow(getWibMonthKey());
+  const resolved = normalizeTeamLeaderSummary(teamLeader, activePeriod);
+  const periodInfo = resolved.period ?? getWibMonthWindow(getWibMonthKey());
   const shareUrl = partnerCode ? buildAffiliateShareUrl(partnerCode) : "";
   const overallTone = getTeamStatusTone(resolved.overallStatus);
 

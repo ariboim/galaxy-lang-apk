@@ -95,15 +95,27 @@ export function AffiliatePayoutSection({
   uid,
   partnerCode,
   partnerName,
-  summary,
+  summary: rawSummary,
   payoutSetting,
-  withdrawals,
+  withdrawals: rawWithdrawals,
   onSavedPayoutSetting,
   onCreatedWithdrawal,
 }: AffiliatePayoutSectionProps) {
+  const summary: AffiliateCommissionSummary = rawSummary ?? {
+    totalClosings: 0,
+    approvedClosings: 0,
+    pendingClosings: 0,
+    totalApprovedCommissionIdr: 0,
+    totalPendingCommissionIdr: 0,
+    totalVolumeIdr: 0,
+    totalWithdrawnOrPendingIdr: 0,
+    availableCommissionIdr: 0,
+  };
+  const withdrawals = Array.isArray(rawWithdrawals) ? rawWithdrawals : [];
+
   const [isEditingAccount, setIsEditingAccount] = useState(!payoutSetting);
   const [payoutType, setPayoutType] = useState<AffiliatePayoutType>(
-    payoutSetting?.payoutType ?? "bank"
+    payoutSetting?.payoutType === "ewallet" ? "ewallet" : "bank"
   );
   const [providerName, setProviderName] = useState(payoutSetting?.providerName ?? "BCA");
   const [accountNumber, setAccountNumber] = useState(payoutSetting?.accountNumber ?? "");

@@ -490,6 +490,7 @@ export default function App() {
   const [affiliateProfile, setAffiliateProfile] = useState<AffiliateProfileDoc | null>(null);
   const [affiliateBannerOpen, setAffiliateBannerOpen] = useState(false);
   const [affiliateViewOpen, setAffiliateViewOpen] = useState(false);
+  const [dashboardRetryNonce, setDashboardRetryNonce] = useState(0);
   const [clubOnlineCount, setClubOnlineCount] = useState<number | null>(null);
   const [clubSummaryLoading, setClubSummaryLoading] = useState(false);
   const [activeSectionQuiz, setActiveSectionQuiz] = useState<number | null>(null);
@@ -2433,6 +2434,7 @@ export default function App() {
               <ErrorBoundary
                 onReset={() => {
                   setDashboardError(null);
+                  setDashboardRetryNonce((prev) => prev + 1);
                   void handleRefreshAccountSession();
                 }}
               >
@@ -2603,13 +2605,21 @@ export default function App() {
                       }}
                     />
                   ) : affiliateViewOpen && authUser ? (
-                    <AffiliateDashboardView
-                      uid={authUser.uid}
-                      fullName={userProfile?.fullName || authUser.displayName}
-                      email={userProfile?.email || authUser.email}
-                      photoDataUrl={userProfile?.photoDataUrl}
-                      onBack={() => setAffiliateViewOpen(false)}
-                    />
+                    <ErrorBoundary
+                      key={`affiliate-boundary-${authUser.uid}-${dashboardRetryNonce}`}
+                      onReset={() => {
+                        setDashboardRetryNonce((prev) => prev + 1);
+                      }}
+                    >
+                      <AffiliateDashboardView
+                        key={`affiliate-${authUser.uid}-${dashboardRetryNonce}`}
+                        uid={authUser.uid}
+                        fullName={userProfile?.fullName || authUser.displayName}
+                        email={userProfile?.email || authUser.email}
+                        photoDataUrl={userProfile?.photoDataUrl}
+                        onBack={() => setAffiliateViewOpen(false)}
+                      />
+                    </ErrorBoundary>
                   ) : (
                     <PersonalDashboard
                       profile={userProfile}

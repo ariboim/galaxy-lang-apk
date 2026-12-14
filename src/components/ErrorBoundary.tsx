@@ -3,24 +3,27 @@ import { AlertCircle, RotateCcw } from "lucide-react";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
-  onReset?: () => void;
+  onReset?: () => void | Promise<void>;
 }
 
 interface ErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
+  retrying: boolean;
 }
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   public state: ErrorBoundaryState = {
     hasError: false,
     errorMessage: "",
+    retrying: false,
   };
 
-  public static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+  public static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
     return {
       hasError: true,
       errorMessage: error.message || "Terjadi kendala tak terduga.",
+      retrying: false,
     };
   }
 
@@ -29,8 +32,16 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   private handleReset = () => {
-    this.setState({ hasError: false, errorMessage: "" });
-    this.props.onReset?.();
+    if (this.state.retrying) return;
+    this.setState({ retrying: true });
+    window.setTimeout(() => {
+      try {
+        void this.props.onReset?.();
+      } catch (err) {
+        console.warn("ErrorBoundary onReset warning:", err);
+      }
+      this.setState({ hasError: false, errorMessage: "", retrying: false });
+    }, 180);
   };
 
   public render() {
@@ -59,10 +70,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           <button
             type="button"
             onClick={this.handleReset}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white text-sm font-bold cursor-pointer"
+            disabled={this.state.retrying}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-sm font-bold cursor-pointer"
           >
-            <RotateCcw className="w-4 h-4" />
-            <span>Coba Lagi</span>
+            <RotateCcw className={`w-4 h-4 ${this.state.retrying ? "animate-spin" : ""}`} />
+            <span>{this.state.retrying ? "Memuat ulang..." : "Coba Lagi"}</span>
           </button>
         </div>
       );

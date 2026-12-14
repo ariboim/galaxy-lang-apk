@@ -101,7 +101,11 @@ export function AffiliateDashboardView({
 
   const loadDashboard = useCallback(
     async (isManualRefresh = false) => {
-      if (!uid) return;
+      if (!uid) {
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
       if (isManualRefresh) {
         setRefreshing(true);
       } else {
@@ -112,22 +116,30 @@ export function AffiliateDashboardView({
       try {
         let dashboard = await fetchOwnAffiliateDashboard(uid);
         if (!dashboard.profile) {
-          const createdProfile = await activatePartnerAccount({
-            uid,
-            fullName,
-            email,
-          });
-          dashboard = {
-            ...dashboard,
-            profile: createdProfile,
-          };
+          try {
+            const createdProfile = await activatePartnerAccount({
+              uid,
+              fullName,
+              email,
+            });
+            dashboard = {
+              ...dashboard,
+              profile: createdProfile,
+            };
+          } catch (activateErr) {
+            console.warn(
+              "[AffiliateDashboardView] Gagal membuat/membaca profil mitra otomatis, memakai fallback aman:",
+              activateErr
+            );
+          }
         }
         setData(dashboard);
       } catch (err) {
+        console.warn("[AffiliateDashboardView] Gagal memuat Dashboard Mitra:", err);
         setErrorMessage(
-          err instanceof Error
+          err instanceof Error && err.message
             ? err.message
-            : "Gagal memuat data Dashboard Mitra."
+            : "Gagal memuat data Dashboard Mitra. Silakan coba lagi."
         );
       } finally {
         setLoading(false);
@@ -141,10 +153,104 @@ export function AffiliateDashboardView({
     void loadDashboard(false);
   }, [loadDashboard]);
 
-  const partnerCode = data?.profile?.partnerCode || "";
-  const shareUrl = useMemo(
-    () => (partnerCode ? buildAffiliateShareUrl(partnerCode) : ""),
-    [partnerCode]
+  const partnerCode =
+    typeof data?.profile?.partnerCode === "string" ? data.profile.partnerCode.trim() : "";
+
+  const shareUrl = useMemo(() => {
+    try {
+      return partnerCode ? buildAffiliateShareUrl(partnerCode) : "";
+    } catch {
+      return "";
+    }
+  }, [partnerCode]);
+
+  const summary = useMemo(() => {
+    const raw = data?.summary;
+    if (!raw || typeof raw !== "object") {
+      return {
+        totalClosings: 0,
+        approvedClosings: 0,
+        pendingClosings: 0,
+        totalApprovedCommissionIdr: 0,
+        totalPendingCommissionIdr: 0,
+        totalVolumeIdr: 0,
+        totalWithdrawnOrPendingIdr: 0,
+        availableCommissionIdr: 0,
+      };
+    }
+    return {
+      totalClosings: Number.isFinite(Number(raw.totalClosings)) ? Number(raw.totalClosings) : 0,
+      approvedClosings: Number.isFinite(Number(raw.approvedClosings)) ? Number(raw.approvedClosings) : 0,
+      pendingClosings: Number.isFinite(Number(raw.pendingClosings)) ? Number(raw.pendingClosings) : 0,
+      totalApprovedCommissionIdr: Number.isFinite(Number(raw.totalApprovedCommissionIdr))
+        ? Number(raw.totalApprovedCommissionIdr)
+        : 0,
+      totalPendingCommissionIdr: Number.isFinite(Number(raw.totalPendingCommissionIdr))
+        ? Number(raw.totalPendingCommissionIdr)
+        : 0,
+      totalVolumeIdr: Number.isFinite(Number(raw.totalVolumeIdr)) ? Number(raw.totalVolumeIdr) : 0,
+      totalWithdrawnOrPendingIdr: Number.isFinite(Number(raw.totalWithdrawnOrPendingIdr))
+        ? Number(raw.totalWithdrawnOrPendingIdr)
+        : 0,
+      availableCommissionIdr: Number.isFinite(Number(raw.availableCommissionIdr))
+        ? Number(raw.availableCommissionIdr)
+        : 0,
+    };
+  }, [data?.summary]);
+
+  const referrals = useMemo(
+    () => (Array.isArray(data?.referrals) ? data.referrals : []),
+    [data?.referrals]
+  );
+  const payoutSetting = data?.payoutSetting ?? null;
+  const withdrawals = useMemo(
+    () => (Array.isArray(data?.withdrawals) ? data.withdrawals : []),
+    [data?.withdrawals]
+  );
+
+  const activePeriod = useMemo(() => {
+    try {
+      const candidate = data?.activePeriod;
+      if (candidate && typeof candidate === "object" && candidate.periodKey && candidate.label) {
+        return candidate;
+      }
+      return getWibMonthWindow(getWibMonthKey());
+    } catch {
+      return getWibMonthWindow(getWibMonthKey());
+    }
+  }, [data?.activePeriod]);
+
+  const activePeriodReferrals = useMemo(() => {
+    try {
+      return filterAffiliateReferralsByPeriod(referrals, activePeriod.periodKey);
+    } catch {
+      return [];
+    }
+  }, [referrals, activePeriod.periodKey]);
+
+  const monthlySummary = useMemo(() => {
+    try {
+      return summarizeAffiliateReferrals(activePeriodReferrals, withdrawals);
+    } catch {
+      return {
+        totalClosings: 0,
+        approvedClosings: 0,
+        pendingClosings: 0,
+        totalApprovedCommissionIdr: 0,
+        totalPendingCommissionIdr: 0,
+        totalVolumeIdr: 0,
+        totalWithdrawnOrPendingIdr: 0,
+        availableCommissionIdr: 0,
+      };
+    }
+  }, [activePeriodReferrals, withdrawals]);
+
+  const monthlyHistory = useMemo(
+    () =>
+      Array.isArray(data?.monthlyHistory)
+        ? data.monthlyHistory.filter((item) => Boolean(item && typeof item === "object" && item.period))
+        : [],
+    [data?.monthlyHistory]
   );
 
   const handleCopyShareLink = async () => {
@@ -170,7 +276,7 @@ export function AffiliateDashboardView({
     }
   };
 
-  if (loading) {
+  if (loading && !data) {
     return (
       <div className="rounded-3xl border border-slate-200 bg-white p-8 flex flex-col items-center justify-center gap-3 text-center">
         <Loader2 className="w-7 h-7 text-sky-600 animate-spin" />
@@ -181,32 +287,39 @@ export function AffiliateDashboardView({
     );
   }
 
-  const summary = data?.summary ?? {
-    totalClosings: 0,
-    approvedClosings: 0,
-    pendingClosings: 0,
-    totalApprovedCommissionIdr: 0,
-    totalPendingCommissionIdr: 0,
-    totalVolumeIdr: 0,
-    totalWithdrawnOrPendingIdr: 0,
-    availableCommissionIdr: 0,
-  };
-  const referrals = data?.referrals ?? [];
-  const payoutSetting = data?.payoutSetting ?? null;
-  const withdrawals = data?.withdrawals ?? [];
-  const activePeriod = useMemo(
-    () => data?.activePeriod ?? getWibMonthWindow(getWibMonthKey()),
-    [data?.activePeriod]
-  );
-  const activePeriodReferrals = useMemo(
-    () => filterAffiliateReferralsByPeriod(referrals, activePeriod.periodKey),
-    [referrals, activePeriod.periodKey]
-  );
-  const monthlySummary = useMemo(
-    () => summarizeAffiliateReferrals(activePeriodReferrals, withdrawals),
-    [activePeriodReferrals, withdrawals]
-  );
-  const monthlyHistory = data?.monthlyHistory ?? [];
+  if (errorMessage && !data) {
+    return (
+      <div className="rounded-3xl border border-rose-200 bg-white p-6 sm:p-8 flex flex-col items-center justify-center gap-4 text-center max-w-lg mx-auto my-4">
+        <div className="space-y-1">
+          <h2 className="text-lg font-extrabold text-slate-900">
+            Gagal Memuat Dashboard Mitra
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+            {errorMessage}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => void loadDashboard(false)}
+            disabled={loading || refreshing}
+            className="min-h-[42px] px-5 py-2 rounded-2xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading || refreshing ? "animate-spin" : ""}`} />
+            <span>{loading || refreshing ? "Memuat..." : "Coba Lagi"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onBack}
+            className="min-h-[42px] px-4 py-2 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs sm:text-sm font-bold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Kembali ke Profil</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const handleSavedPayoutSetting = (nextSetting: AffiliatePayoutSettingDoc) => {
     setData((prev) =>
@@ -256,8 +369,16 @@ export function AffiliateDashboardView({
       </div>
 
       {errorMessage && (
-        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
-          {errorMessage}
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800 flex flex-wrap items-center justify-between gap-2">
+          <span>{errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => void loadDashboard(true)}
+            disabled={refreshing}
+            className="px-3 py-1 rounded-lg bg-white border border-rose-200 text-rose-700 font-bold hover:bg-rose-100 cursor-pointer disabled:opacity-60"
+          >
+            {refreshing ? "Memuat..." : "Coba Lagi"}
+          </button>
         </div>
       )}
 
@@ -296,7 +417,7 @@ export function AffiliateDashboardView({
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
             <div className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-mono text-xs sm:text-sm font-bold text-slate-900 break-all select-all">
-              {shareUrl}
+              {shareUrl || "Link afiliasi sedang disiapkan..."}
             </div>
             <button
               type="button"
@@ -525,7 +646,7 @@ export function AffiliateDashboardView({
 
                 return (
                   <div
-                    key={item.buyerUid}
+                    key={item.buyerUid || item.orderRef || item.buyerLabel}
                     className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                   >
                     <div className="space-y-1 min-w-0">

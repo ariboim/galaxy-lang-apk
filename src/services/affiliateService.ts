@@ -107,64 +107,91 @@ function getReferralSortTimestamp(item: AffiliateReferralDoc): number {
 }
 
 export function summarizeAffiliateReferrals(
-  referrals: AffiliateReferralDoc[],
-  withdrawals: AffiliateWithdrawalDoc[] = []
+  referrals: AffiliateReferralDoc[] | null | undefined,
+  withdrawals: AffiliateWithdrawalDoc[] | null | undefined = []
 ): AffiliateCommissionSummary {
-  let approvedClosings = 0;
-  let pendingClosings = 0;
-  let totalApprovedCommissionIdr = 0;
-  let totalPendingCommissionIdr = 0;
-  let totalVolumeIdr = 0;
-
-  for (const item of referrals) {
-    const price = Math.max(0, Math.round(Number(item.planPriceIdr) || 0));
-    const commission = Math.max(
-      0,
-      Math.round(Number(item.commissionIdr) || (price * AFFILIATE_COMMISSION_RATE) / 100)
-    );
-    if (item.status === "approved") {
-      approvedClosings += 1;
-      totalApprovedCommissionIdr += commission;
-      totalVolumeIdr += price;
-    } else if (item.status === "pending") {
-      pendingClosings += 1;
-      totalPendingCommissionIdr += commission;
-    }
-  }
-
-  let totalWithdrawnOrPendingIdr = 0;
-  for (const wd of withdrawals) {
-    if (wd.status !== "rejected") {
-      totalWithdrawnOrPendingIdr += Math.max(0, Math.round(Number(wd.amountIdr) || 0));
-    }
-  }
-
-  const availableCommissionIdr = Math.max(
-    0,
-    totalApprovedCommissionIdr - totalWithdrawnOrPendingIdr
-  );
-
-  return {
-    totalClosings: approvedClosings + pendingClosings,
-    approvedClosings,
-    pendingClosings,
-    totalApprovedCommissionIdr,
-    totalPendingCommissionIdr,
-    totalVolumeIdr,
-    totalWithdrawnOrPendingIdr,
-    availableCommissionIdr,
+  const emptySummary: AffiliateCommissionSummary = {
+    totalClosings: 0,
+    approvedClosings: 0,
+    pendingClosings: 0,
+    totalApprovedCommissionIdr: 0,
+    totalPendingCommissionIdr: 0,
+    totalVolumeIdr: 0,
+    totalWithdrawnOrPendingIdr: 0,
+    availableCommissionIdr: 0,
   };
+
+  try {
+    const safeReferrals = Array.isArray(referrals) ? referrals : [];
+    const safeWithdrawals = Array.isArray(withdrawals) ? withdrawals : [];
+
+    let approvedClosings = 0;
+    let pendingClosings = 0;
+    let totalApprovedCommissionIdr = 0;
+    let totalPendingCommissionIdr = 0;
+    let totalVolumeIdr = 0;
+
+    for (const item of safeReferrals) {
+      if (!item || typeof item !== "object") continue;
+      const rawPrice = Number(item.planPriceIdr);
+      const price = Number.isFinite(rawPrice) ? Math.max(0, Math.round(rawPrice)) : 0;
+      const rawComm = Number(item.commissionIdr);
+      const fallbackComm = Math.round((price * AFFILIATE_COMMISSION_RATE) / 100);
+      const commission = Number.isFinite(rawComm) && rawComm > 0 ? Math.round(rawComm) : fallbackComm;
+      if (item.status === "approved") {
+        approvedClosings += 1;
+        totalApprovedCommissionIdr += commission;
+        totalVolumeIdr += price;
+      } else if (item.status === "pending") {
+        pendingClosings += 1;
+        totalPendingCommissionIdr += commission;
+      }
+    }
+
+    let totalWithdrawnOrPendingIdr = 0;
+    for (const wd of safeWithdrawals) {
+      if (!wd || typeof wd !== "object") continue;
+      if (wd.status !== "rejected") {
+        const amt = Number(wd.amountIdr);
+        totalWithdrawnOrPendingIdr += Number.isFinite(amt) ? Math.max(0, Math.round(amt)) : 0;
+      }
+    }
+
+    const availableCommissionIdr = Math.max(
+      0,
+      totalApprovedCommissionIdr - totalWithdrawnOrPendingIdr
+    );
+
+    return {
+      totalClosings: approvedClosings + pendingClosings,
+      approvedClosings,
+      pendingClosings,
+      totalApprovedCommissionIdr,
+      totalPendingCommissionIdr,
+      totalVolumeIdr,
+      totalWithdrawnOrPendingIdr,
+      availableCommissionIdr,
+    };
+  } catch {
+    return emptySummary;
+  }
 }
 
 export function filterAffiliateReferralsByPeriod(
-  referrals: AffiliateReferralDoc[],
+  referrals: AffiliateReferralDoc[] | null | undefined,
   periodKey?: string
 ): AffiliateReferralDoc[] {
-  const targetKey = periodKey || getWibMonthKey(Date.now());
-  return referrals.filter((item) => {
-    const ts = getReferralSortTimestamp(item);
-    return ts > 0 && isTimestampInWibMonth(ts, targetKey);
-  });
+  try {
+    const safeReferrals = Array.isArray(referrals) ? referrals : [];
+    const targetKey = periodKey || getWibMonthKey(Date.now());
+    return safeReferrals.filter((item) => {
+      if (!item || typeof item !== "object") return false;
+      const ts = getReferralSortTimestamp(item);
+      return ts > 0 && isTimestampInWibMonth(ts, targetKey);
+    });
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchOwnAffiliateProfile(
@@ -356,6 +383,8 @@ export async function resolveAffiliatePartnerDisplayName(
 }
 
 interface BackendPartnerRecapResponse {
+  partnerCode: string | null;
+  partnerName: string | null;
   partnerSequence: number | null;
   partnerMemberNumber: string | null;
   partnerRegisteredAtMs: number | null;
@@ -369,6 +398,8 @@ interface BackendPartnerRecapResponse {
 
 export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRecapResponse> {
   const empty: BackendPartnerRecapResponse = {
+    partnerCode: null,
+    partnerName: null,
     partnerSequence: null,
     partnerMemberNumber: null,
     partnerRegisteredAtMs: null,
@@ -395,6 +426,8 @@ export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRec
     const data = (await res.json().catch(() => null)) as
       | {
           ok?: boolean;
+          partnerCode?: string | null;
+          partnerName?: string | null;
           partnerSequence?: number | null;
           partnerMemberNumber?: string | null;
           partnerRegisteredAtMs?: number | null;
@@ -408,6 +441,14 @@ export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRec
       | null;
     if (!data?.ok) return empty;
     return {
+      partnerCode:
+        typeof data.partnerCode === "string" && data.partnerCode.trim()
+          ? data.partnerCode.trim()
+          : null,
+      partnerName:
+        typeof data.partnerName === "string" && data.partnerName.trim()
+          ? data.partnerName.trim()
+          : null,
       partnerSequence:
         typeof data.partnerSequence === "number" ? data.partnerSequence : null,
       partnerMemberNumber:
@@ -416,11 +457,14 @@ export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRec
           : null,
       partnerRegisteredAtMs:
         typeof data.partnerRegisteredAtMs === "number" ? data.partnerRegisteredAtMs : null,
-      activePeriod: data.activePeriod,
+      activePeriod:
+        data.activePeriod && typeof data.activePeriod === "object" ? data.activePeriod : undefined,
       closings: Array.isArray(data.closings) ? data.closings : [],
-      payoutSetting: data.payoutSetting ?? null,
+      payoutSetting:
+        data.payoutSetting && typeof data.payoutSetting === "object" ? data.payoutSetting : null,
       withdrawals: Array.isArray(data.withdrawals) ? data.withdrawals : [],
-      teamLeader: data.teamLeader,
+      teamLeader:
+        data.teamLeader && typeof data.teamLeader === "object" ? data.teamLeader : undefined,
       monthlyHistory: Array.isArray(data.monthlyHistory) ? data.monthlyHistory : undefined,
     };
   } catch {
@@ -649,20 +693,28 @@ export async function requestAffiliateWithdrawal(params: {
 export async function fetchOwnAffiliateDashboard(
   uid: string
 ): Promise<AffiliateDashboardData> {
-  const profile = await fetchOwnAffiliateProfile(uid);
-  const referralsPath = "affiliateReferrals";
-  const withdrawalsPath = "affiliateWithdrawals";
+  let profile: AffiliateProfileDoc | null = null;
+  try {
+    profile = await fetchOwnAffiliateProfile(uid);
+  } catch (err) {
+    console.warn("[Affiliate] Gagal membaca profil mitra Firestore, memakai fallback aman:", err);
+    profile = null;
+  }
 
   let syncedPartnerMeta: {
     partnerSequence?: number | null;
     partnerMemberNumber?: string | null;
     createdAtMs?: number | null;
   } | null = null;
-  if (profile) {
-    syncedPartnerMeta = await syncPartnerToBackend({
-      partnerCode: profile.partnerCode,
-      displayName: profile.displayName,
-    });
+  if (profile && typeof profile.partnerCode === "string" && profile.partnerCode.trim()) {
+    try {
+      syncedPartnerMeta = await syncPartnerToBackend({
+        partnerCode: profile.partnerCode,
+        displayName: profile.displayName,
+      });
+    } catch {
+      syncedPartnerMeta = null;
+    }
   }
 
   let firestoreReferrals: AffiliateReferralDoc[] = [];
@@ -673,14 +725,20 @@ export async function fetchOwnAffiliateDashboard(
       limit(50)
     );
     const snap = await getDocs(q);
-    firestoreReferrals = snap.docs.map((d) => d.data() as AffiliateReferralDoc);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, referralsPath);
+    firestoreReferrals = snap.docs
+      .map((d) => d.data() as AffiliateReferralDoc)
+      .filter((item) => Boolean(item && typeof item === "object"));
+  } catch (err) {
+    console.warn("[Affiliate] Gagal membaca referral Firestore, memakai fallback aman:", err);
+    firestoreReferrals = [];
   }
 
   let firestorePayoutSetting: AffiliatePayoutSettingDoc | null = null;
   try {
-    firestorePayoutSetting = await fetchOwnAffiliatePayoutSetting(uid);
+    const rawSetting = await fetchOwnAffiliatePayoutSetting(uid);
+    if (rawSetting && typeof rawSetting === "object" && rawSetting.accountNumber) {
+      firestorePayoutSetting = rawSetting;
+    }
   } catch {
     firestorePayoutSetting = null;
   }
@@ -693,77 +751,104 @@ export async function fetchOwnAffiliateDashboard(
       limit(50)
     );
     const wsnap = await getDocs(wq);
-    firestoreWithdrawals = wsnap.docs.map((d) => d.data() as AffiliateWithdrawalDoc);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, withdrawalsPath);
+    firestoreWithdrawals = wsnap.docs
+      .map((d) => d.data() as AffiliateWithdrawalDoc)
+      .filter((item) => Boolean(item && typeof item === "object"));
+  } catch (err) {
+    console.warn("[Affiliate] Gagal membaca penarikan Firestore, memakai fallback aman:", err);
+    firestoreWithdrawals = [];
   }
 
   const backend = await fetchOwnBackendAffiliateRecap();
-  const backendClosings = backend.closings;
+  const backendClosings = Array.isArray(backend.closings) ? backend.closings : [];
+
+  // Fallback profile for legacy/backend-registered partners if Firestore profile doc is missing or unreadable
+  if (!profile && backend.partnerCode) {
+    profile = {
+      uid,
+      partnerCode: backend.partnerCode,
+      displayName: backend.partnerName || auth.currentUser?.displayName || "Mitra Superlingo",
+      commissionRate: AFFILIATE_COMMISSION_RATE,
+      active: true,
+    };
+  }
 
   // Deduplicate Firestore + backend closings safely (preferring Admin-approved backend records)
   const mergedByKey = new Map<string, AffiliateReferralDoc>();
   const orderRefToKey = new Map<string, string>();
 
-  for (const item of firestoreReferrals) {
-    const key = (item.buyerUid || item.orderRef || "").trim();
-    if (!key) continue;
-    mergedByKey.set(key, item);
-    if (item.orderRef) {
-      orderRefToKey.set(item.orderRef.trim().toUpperCase(), key);
+  try {
+    for (const item of firestoreReferrals) {
+      if (!item || typeof item !== "object") continue;
+      const key = String(item.buyerUid || item.orderRef || "").trim();
+      if (!key) continue;
+      mergedByKey.set(key, item);
+      if (typeof item.orderRef === "string" && item.orderRef.trim()) {
+        orderRefToKey.set(item.orderRef.trim().toUpperCase(), key);
+      }
     }
+
+    for (const srv of backendClosings) {
+      if (!srv || typeof srv !== "object") continue;
+      const uidKey = String(srv.buyerUid || "").trim();
+      const orderRefStr = typeof srv.orderRef === "string" ? srv.orderRef.trim() : "";
+      const orderKey = orderRefStr ? orderRefToKey.get(orderRefStr.toUpperCase()) : undefined;
+      const matchedKey =
+        (uidKey && mergedByKey.has(uidKey) ? uidKey : undefined) ||
+        orderKey ||
+        uidKey ||
+        String(srv.id || "").trim();
+      if (!matchedKey) continue;
+
+      const existing = mergedByKey.get(matchedKey);
+      const srvAsReferral: AffiliateReferralDoc = {
+        buyerUid: existing?.buyerUid || srv.buyerUid || srv.id || matchedKey,
+        buyerLabel: existing?.buyerLabel || srv.buyerLabel || "Member Superlingo",
+        partnerUid: existing?.partnerUid || srv.partnerUid || uid,
+        partnerCode: existing?.partnerCode || srv.partnerCode || profile?.partnerCode || "",
+        planId: srv.planId || "30_days",
+        planLabel: srv.planLabel || "Paket Premium",
+        planPriceIdr: Number.isFinite(Number(srv.planPriceIdr)) ? Number(srv.planPriceIdr) : 0,
+        commissionRate: AFFILIATE_COMMISSION_RATE,
+        commissionIdr: Number.isFinite(Number(srv.commissionIdr)) ? Number(srv.commissionIdr) : 0,
+        orderRef: orderRefStr || existing?.orderRef || "ADM-ACTIVATE",
+        status: "approved",
+        approvedAtMs: srv.approvedAtMs || existing?.approvedAtMs || Date.now(),
+        createdAt: existing?.createdAt,
+        updatedAt: existing?.updatedAt,
+      };
+
+      if (!existing || existing.status !== "approved") {
+        mergedByKey.set(matchedKey, srvAsReferral);
+      }
+    }
+  } catch (err) {
+    console.warn("[Affiliate] Gagal menggabungkan daftar closing mitra:", err);
   }
 
-  for (const srv of backendClosings) {
-    const uidKey = (srv.buyerUid || "").trim();
-    const orderKey = srv.orderRef ? orderRefToKey.get(srv.orderRef.trim().toUpperCase()) : undefined;
-    const matchedKey =
-      (uidKey && mergedByKey.has(uidKey) ? uidKey : undefined) ||
-      orderKey ||
-      uidKey ||
-      srv.id;
-
-    const existing = mergedByKey.get(matchedKey);
-    const srvAsReferral: AffiliateReferralDoc = {
-      buyerUid: existing?.buyerUid || srv.buyerUid || srv.id,
-      buyerLabel: existing?.buyerLabel || srv.buyerLabel,
-      partnerUid: existing?.partnerUid || srv.partnerUid || uid,
-      partnerCode: existing?.partnerCode || srv.partnerCode,
-      planId: srv.planId,
-      planLabel: srv.planLabel,
-      planPriceIdr: srv.planPriceIdr,
-      commissionRate: AFFILIATE_COMMISSION_RATE,
-      commissionIdr: srv.commissionIdr,
-      orderRef: srv.orderRef || existing?.orderRef || "ADM-ACTIVATE",
-      status: "approved",
-      approvedAtMs: srv.approvedAtMs || existing?.approvedAtMs || Date.now(),
-      createdAt: existing?.createdAt,
-      updatedAt: existing?.updatedAt,
-    };
-
-    if (!existing || existing.status !== "approved") {
-      mergedByKey.set(matchedKey, srvAsReferral);
-    }
+  let referrals: AffiliateReferralDoc[] = [];
+  try {
+    referrals = Array.from(mergedByKey.values()).sort(
+      (a, b) => getReferralSortTimestamp(b) - getReferralSortTimestamp(a)
+    );
+  } catch {
+    referrals = [];
   }
-
-  const referrals = Array.from(mergedByKey.values()).sort(
-    (a, b) => getReferralSortTimestamp(b) - getReferralSortTimestamp(a)
-  );
 
   // Merge payout settings (prefer Firestore if present, fallback to backend)
   const resolvedPayoutSetting: AffiliatePayoutSettingDoc | null =
     firestorePayoutSetting ||
-    (backend.payoutSetting
+    (backend.payoutSetting && typeof backend.payoutSetting === "object"
       ? {
           uid,
-          payoutType: backend.payoutSetting.payoutType,
-          providerName: backend.payoutSetting.providerName,
-          accountNumber: backend.payoutSetting.accountNumber,
-          accountHolderName: backend.payoutSetting.accountHolderName,
+          payoutType: backend.payoutSetting.payoutType === "ewallet" ? "ewallet" : "bank",
+          providerName: backend.payoutSetting.providerName || "",
+          accountNumber: backend.payoutSetting.accountNumber || "",
+          accountHolderName: backend.payoutSetting.accountHolderName || "",
         }
       : null);
 
-  if (firestorePayoutSetting && !backend.payoutSetting && profile) {
+  if (firestorePayoutSetting && !backend.payoutSetting && profile?.partnerCode) {
     void syncPayoutSettingToBackend({
       partnerCode: profile.partnerCode,
       payoutType: firestorePayoutSetting.payoutType,
@@ -775,44 +860,53 @@ export async function fetchOwnAffiliateDashboard(
 
   // Merge Firestore + Backend withdrawals by ID, preferring authoritative server statuses
   const withdrawalMap = new Map<string, AffiliateWithdrawalDoc>();
-  for (const fw of firestoreWithdrawals) {
-    if (!fw.id) continue;
-    withdrawalMap.set(fw.id, fw);
-  }
-  for (const bw of backend.withdrawals) {
-    if (!bw.id) continue;
-    const existing = withdrawalMap.get(bw.id);
-    if (!existing) {
-      withdrawalMap.set(bw.id, {
-        id: bw.id,
-        partnerUid: bw.partnerUid || uid,
-        partnerCode: bw.partnerCode || profile?.partnerCode || "",
-        payoutType: bw.payoutType,
-        providerName: bw.providerName,
-        accountNumber: bw.accountNumber,
-        accountHolderName: bw.accountHolderName,
-        amountIdr: bw.amountIdr,
-        status: bw.status,
-        note: bw.partnerNote,
-        adminNote: bw.adminNote,
-        createdAtMs: bw.createdAtMs,
-        updatedAtMs: bw.updatedAtMs,
-        processedAtMs: bw.processedAtMs,
-      });
-    } else {
-      withdrawalMap.set(bw.id, {
-        ...existing,
-        status: bw.status,
-        adminNote: bw.adminNote || existing.adminNote,
-        updatedAtMs: bw.updatedAtMs || existing.updatedAtMs,
-        processedAtMs: bw.processedAtMs || existing.processedAtMs,
-      });
+  try {
+    for (const fw of firestoreWithdrawals) {
+      if (!fw || typeof fw !== "object" || !fw.id) continue;
+      withdrawalMap.set(fw.id, fw);
     }
+    for (const bw of Array.isArray(backend.withdrawals) ? backend.withdrawals : []) {
+      if (!bw || typeof bw !== "object" || !bw.id) continue;
+      const existing = withdrawalMap.get(bw.id);
+      if (!existing) {
+        withdrawalMap.set(bw.id, {
+          id: bw.id,
+          partnerUid: bw.partnerUid || uid,
+          partnerCode: bw.partnerCode || profile?.partnerCode || "",
+          payoutType: bw.payoutType === "ewallet" ? "ewallet" : "bank",
+          providerName: bw.providerName || "",
+          accountNumber: bw.accountNumber || "",
+          accountHolderName: bw.accountHolderName || "",
+          amountIdr: Number.isFinite(Number(bw.amountIdr)) ? Number(bw.amountIdr) : 0,
+          status: bw.status || "pending_admin",
+          note: bw.partnerNote,
+          adminNote: bw.adminNote,
+          createdAtMs: Number.isFinite(Number(bw.createdAtMs)) ? Number(bw.createdAtMs) : 0,
+          updatedAtMs: Number.isFinite(Number(bw.updatedAtMs)) ? Number(bw.updatedAtMs) : 0,
+          processedAtMs: bw.processedAtMs,
+        });
+      } else {
+        withdrawalMap.set(bw.id, {
+          ...existing,
+          status: bw.status || existing.status,
+          adminNote: bw.adminNote || existing.adminNote,
+          updatedAtMs: bw.updatedAtMs || existing.updatedAtMs,
+          processedAtMs: bw.processedAtMs || existing.processedAtMs,
+        });
+      }
+    }
+  } catch (err) {
+    console.warn("[Affiliate] Gagal menggabungkan data penarikan:", err);
   }
 
-  const withdrawals = Array.from(withdrawalMap.values()).sort(
-    (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
-  );
+  let withdrawals: AffiliateWithdrawalDoc[] = [];
+  try {
+    withdrawals = Array.from(withdrawalMap.values()).sort(
+      (a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0)
+    );
+  } catch {
+    withdrawals = [];
+  }
 
   const resolvedSequence =
     backend.partnerSequence ?? syncedPartnerMeta?.partnerSequence ?? null;
@@ -824,6 +918,14 @@ export async function fetchOwnAffiliateDashboard(
   const enrichedProfile: AffiliateProfileDoc | null = profile
     ? {
         ...profile,
+        displayName:
+          (typeof profile.displayName === "string" && profile.displayName.trim()) ||
+          backend.partnerName ||
+          "Mitra Superlingo",
+        partnerCode:
+          (typeof profile.partnerCode === "string" && profile.partnerCode.trim()) ||
+          backend.partnerCode ||
+          "",
         partnerSequence: resolvedSequence,
         partnerMemberNumber: resolvedMemberNumber,
         partnerRegisteredAtMs: resolvedRegisteredAtMs,
@@ -841,7 +943,7 @@ export async function fetchOwnAffiliateDashboard(
     withdrawals,
     summary: summarizeAffiliateReferrals(referrals, withdrawals),
     teamLeader: backend.teamLeader,
-    monthlyHistory: backend.monthlyHistory,
+    monthlyHistory: Array.isArray(backend.monthlyHistory) ? backend.monthlyHistory : [],
   };
 }
 
