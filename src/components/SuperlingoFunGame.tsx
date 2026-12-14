@@ -28,7 +28,12 @@ import {
   type KidsGameQuestion,
 } from "../data/funGameData";
 import type { DifficultyLevel, LanguageItem } from "../types";
-import { prefetchNativeAudio, speakNativeText, stopSpeaking } from "../utils/speech";
+import {
+  prefetchNativeAudio,
+  speakNativeText,
+  stopSpeaking,
+  unlockSpeechAudio,
+} from "../utils/speech";
 
 interface SuperlingoFunGameProps {
   isOpen: boolean;
@@ -390,34 +395,47 @@ export function SuperlingoFunGame({
 
   const handlePlayAudio = useCallback(
     (textToSpeak?: string) => {
-      const phrase =
-        textToSpeak ||
-        (gameLevel === "kids"
-          ? currentKids?.targetWord
-          : gameLevel === "beginner"
-            ? currentBeginner?.targetWord
-            : gameLevel === "intermediate"
-              ? currentIntermediate?.targetSentence
-              : currentAdvanced?.fullSentence) ||
-        "";
-      if (!phrase) return;
+      try {
+        unlockSpeechAudio();
+        const phrase =
+          textToSpeak ||
+          (gameLevel === "kids"
+            ? currentKids?.targetWord
+            : gameLevel === "beginner"
+              ? currentBeginner?.targetWord
+              : gameLevel === "intermediate"
+                ? currentIntermediate?.targetSentence
+                : currentAdvanced?.fullSentence) ||
+          "";
+        if (!phrase) return;
 
-      setAudioError(null);
-      speakNativeText(
-        phrase,
-        language.speechLang,
-        () => setAudioStatus("playing"),
-        () => setAudioStatus("idle"),
-        {
-          onLoading: () => setAudioStatus("loading"),
-          onError: (msg) => {
-            setAudioStatus("idle");
-            setAudioError(msg);
-          },
+        if (audioStatus === "playing" || audioStatus === "loading") {
+          stopSpeaking();
+          setAudioStatus("idle");
+          return;
         }
-      );
+
+        setAudioError(null);
+        speakNativeText(
+          phrase,
+          language.speechLang,
+          () => setAudioStatus("playing"),
+          () => setAudioStatus("idle"),
+          {
+            onLoading: () => setAudioStatus("loading"),
+            onError: (msg) => {
+              setAudioStatus("idle");
+              setAudioError(msg);
+            },
+          }
+        );
+      } catch {
+        setAudioStatus("idle");
+        setAudioError("Audio pelafalan sedang mengalami kendala.");
+      }
     },
     [
+      audioStatus,
       currentAdvanced?.fullSentence,
       currentBeginner?.targetWord,
       currentIntermediate?.targetSentence,

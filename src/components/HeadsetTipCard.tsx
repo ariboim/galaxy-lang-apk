@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Headphones, Loader2, Volume2, X } from "lucide-react";
 import type { LanguageItem } from "../types";
-import { prefetchNativeAudio, speakNativeText } from "../utils/speech";
+import { prefetchNativeAudio, speakNativeText, unlockSpeechAudio } from "../utils/speech";
 
 interface HeadsetTipCardProps {
   language: LanguageItem;
@@ -17,20 +17,26 @@ export function HeadsetTipCard({ language, onDismiss }: HeadsetTipCardProps) {
   }, [language.greeting, language.speechLang]);
 
   const handleTestAudio = () => {
-    setAudioError(null);
-    speakNativeText(
-      language.greeting,
-      language.speechLang,
-      () => setAudioStatus("playing"),
-      () => setAudioStatus("idle"),
-      {
-        onLoading: () => setAudioStatus("loading"),
-        onError: (msg) => {
-          setAudioError(msg);
-          setAudioStatus("idle");
-        },
-      }
-    );
+    try {
+      unlockSpeechAudio();
+      setAudioError(null);
+      speakNativeText(
+        language.greeting,
+        language.speechLang,
+        () => setAudioStatus("playing"),
+        () => setAudioStatus("idle"),
+        {
+          onLoading: () => setAudioStatus("loading"),
+          onError: (msg) => {
+            setAudioError(msg);
+            setAudioStatus("idle");
+          },
+        }
+      );
+    } catch {
+      setAudioStatus("idle");
+      setAudioError("Audio pelafalan sedang mengalami kendala.");
+    }
   };
 
   return (

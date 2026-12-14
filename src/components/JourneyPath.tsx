@@ -30,7 +30,7 @@ import type {
   AdvanceProgressSummary,
 } from "../utils/advanceCertificate";
 import { formatStudyDaysSummary } from "../utils/alarm";
-import { prefetchNativeAudio, speakNativeText } from "../utils/speech";
+import { prefetchNativeAudio, speakNativeText, unlockSpeechAudio } from "../utils/speech";
 
 interface JourneyPathProps {
   language: LanguageItem;
@@ -136,12 +136,20 @@ export function JourneyPath({
   }, [language.greeting, language.speechLang]);
 
   const handlePlayGreeting = () => {
-    speakNativeText(
-      language.greeting,
-      language.speechLang,
-      () => setSpeakingGreeting(true),
-      () => setSpeakingGreeting(false)
-    );
+    try {
+      unlockSpeechAudio();
+      speakNativeText(
+        language.greeting,
+        language.speechLang,
+        () => setSpeakingGreeting(true),
+        () => setSpeakingGreeting(false),
+        {
+          onError: () => setSpeakingGreeting(false),
+        }
+      );
+    } catch {
+      setSpeakingGreeting(false);
+    }
   };
 
   const handleOpenForKidsBanner = () => {

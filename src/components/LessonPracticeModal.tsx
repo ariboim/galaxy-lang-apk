@@ -29,6 +29,7 @@ import {
   prefetchNativeAudio,
   speakNativeText,
   stopSpeaking,
+  unlockSpeechAudio,
   type SpeechRecognitionInstance,
 } from "../utils/speech";
 
@@ -223,6 +224,7 @@ export function LessonPracticeModal({
 
   const handleCheck = () => {
     try {
+      unlockSpeechAudio();
       if (!currentExercise || !userBuiltAnswer) return;
 
       if (currentExercise.type === "multiple-choice") {
@@ -463,21 +465,26 @@ export function LessonPracticeModal({
                 <button
                   type="button"
                   onClick={() => {
-                    if (audioStatus === "playing" || audioStatus === "loading") {
-                      stopSpeaking();
-                      setAudioStatus("idle");
-                      return;
-                    }
-                    speakNativeText(
-                      currentExercise.targetSentence,
-                      language.speechLang,
-                      () => setAudioStatus("playing"),
-                      () => setAudioStatus("idle"),
-                      {
-                        onLoading: () => setAudioStatus("loading"),
-                        onError: () => setAudioStatus("idle"),
+                    try {
+                      unlockSpeechAudio();
+                      if (audioStatus === "playing" || audioStatus === "loading") {
+                        stopSpeaking();
+                        setAudioStatus("idle");
+                        return;
                       }
-                    );
+                      speakNativeText(
+                        currentExercise.targetSentence,
+                        language.speechLang,
+                        () => setAudioStatus("playing"),
+                        () => setAudioStatus("idle"),
+                        {
+                          onLoading: () => setAudioStatus("loading"),
+                          onError: () => setAudioStatus("idle"),
+                        }
+                      );
+                    } catch {
+                      setAudioStatus("idle");
+                    }
                   }}
                   className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl font-bold text-sm border transition-colors cursor-pointer ${
                     audioStatus === "playing"
@@ -543,7 +550,14 @@ export function LessonPracticeModal({
                       <button
                         key={i}
                         type="button"
-                        onClick={() => speakNativeText(wb.token, language.speechLang)}
+                        onClick={() => {
+                          try {
+                            unlockSpeechAudio();
+                            speakNativeText(wb.token, language.speechLang);
+                          } catch {
+                            // ignore audio playback error
+                          }
+                        }}
                         className="px-3 py-2 rounded-xl bg-white border border-indigo-200 hover:border-sky-400 text-left cursor-pointer"
                       >
                         <p className="text-xs font-extrabold text-slate-900">{wb.token}</p>
@@ -681,7 +695,12 @@ export function LessonPracticeModal({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            speakNativeText(choice.text, language.speechLang);
+                            try {
+                              unlockSpeechAudio();
+                              speakNativeText(choice.text, language.speechLang);
+                            } catch {
+                              // ignore audio playback error
+                            }
                           }}
                           aria-label={`Dengar ${choice.text}`}
                           className="w-9 h-9 rounded-xl border border-slate-200 bg-white hover:bg-sky-50 text-sky-600 flex items-center justify-center shrink-0 cursor-pointer"

@@ -21,7 +21,7 @@ import {
   type ExamTrackMode,
 } from "../data/examPracticeData";
 import type { DifficultyLevel, LanguageItem } from "../types";
-import { speakNativeText, stopSpeaking } from "../utils/speech";
+import { speakNativeText, stopSpeaking, unlockSpeechAudio } from "../utils/speech";
 
 interface ExamPracticeViewProps {
   language: LanguageItem;
@@ -155,6 +155,12 @@ export function ExamPracticeView({
     (text: string | undefined, target: "stimulus" | "passage") => {
       if (!text) return;
       try {
+        unlockSpeechAudio();
+        if (speakingTarget === target) {
+          stopSpeaking();
+          setSpeakingTarget(null);
+          return;
+        }
         const rate = currentQuestion?.recommendedRate || getRecommendedAudioRate(track);
         speakNativeText(
           text,
@@ -170,7 +176,7 @@ export function ExamPracticeView({
         setSpeakingTarget(null);
       }
     },
-    [currentQuestion?.recommendedRate, language.speechLang, track]
+    [currentQuestion?.recommendedRate, language.speechLang, speakingTarget, track]
   );
 
   const handleSelectTrack = (nextTrack: ExamTrackMode) => {

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Check, Search, Volume2, X } from "lucide-react";
 import { LANGUAGES } from "../data/languages";
 import type { LanguageItem } from "../types";
-import { speakNativeText } from "../utils/speech";
+import { speakNativeText, unlockSpeechAudio } from "../utils/speech";
 
 interface LanguagePickerProps {
   selectedCode: string;
@@ -128,7 +128,12 @@ export function LanguagePicker({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  speakNativeText(lang.greeting, lang.speechLang);
+                  try {
+                    unlockSpeechAudio();
+                    speakNativeText(lang.greeting, lang.speechLang);
+                  } catch {
+                    // ignore audio playback error
+                  }
                 }}
                 title={`Listen to ${lang.name} greeting`}
                 aria-label={`Listen to ${lang.name} greeting`}

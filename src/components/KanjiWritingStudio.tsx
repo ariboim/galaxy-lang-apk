@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Eraser, Eye, EyeOff, Loader2, Play, RotateCcw, Volume2 } from "lucide-react";
 import type { BasicKanjiItem, LanguageItem } from "../types";
-import { speakNativeText } from "../utils/speech";
+import { speakNativeText, stopSpeaking, unlockSpeechAudio } from "../utils/speech";
 
 interface KanjiWritingStudioProps {
   items: BasicKanjiItem[];
@@ -15,6 +15,7 @@ export function KanjiWritingStudio({ items, language }: KanjiWritingStudioProps)
   const [showTraceGuide, setShowTraceGuide] = useState(true);
   const [hasDrawn, setHasDrawn] = useState(false);
   const [audioStatus, setAudioStatus] = useState<"idle" | "loading" | "playing">("idle");
+  const [audioError, setAudioError] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
@@ -26,14 +27,21 @@ export function KanjiWritingStudio({ items, language }: KanjiWritingStudioProps)
     setActiveIdx(0);
     setActiveStrokeStep(0);
     setIsPlayingAnim(false);
+    setAudioStatus("idle");
+    setAudioError(null);
+    stopSpeaking();
   }, [language.code]);
 
   useEffect(() => {
     clearCanvas();
     setActiveStrokeStep(0);
     setIsPlayingAnim(false);
+    setAudioStatus("idle");
+    setAudioError(null);
+    stopSpeaking();
     return () => {
       if (animTimerRef.current) window.clearTimeout(animTimerRef.current);
+      stopSpeaking();
     };
   }, [activeIdx]);
 
@@ -196,22 +204,39 @@ export function KanjiWritingStudio({ items, language }: KanjiWritingStudioProps)
 
           <button
             type="button"
-            onClick={() =>
-              speakNativeText(
-                item.exampleWord,
-                language.speechLang,
-                () => setAudioStatus("playing"),
-                () => setAudioStatus("idle"),
-                {
-                  onLoading: () => setAudioStatus("loading"),
-                  onError: () => setAudioStatus("idle"),
+            onClick={() => {
+              try {
+                unlockSpeechAudio();
+                if (audioStatus === "playing" || audioStatus === "loading") {
+                  stopSpeaking();
+                  setAudioStatus("idle");
+                  return;
                 }
-              )
-            }
+                setAudioError(null);
+                speakNativeText(
+                  item.exampleWord || item.character,
+                  language.speechLang,
+                  () => setAudioStatus("playing"),
+                  () => setAudioStatus("idle"),
+                  {
+                    onLoading: () => setAudioStatus("loading"),
+                    onError: (msg) => {
+                      setAudioStatus("idle");
+                      setAudioError(msg);
+                    },
+                  }
+                );
+              } catch {
+                setAudioStatus("idle");
+                setAudioError("Audio pelafalan sedang mengalami kendala.");
+              }
+            }}
             className={`inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-2xl border text-xs font-bold shrink-0 self-start sm:self-center cursor-pointer transition-colors ${
               audioStatus === "playing"
                 ? "bg-sky-500 border-sky-600 text-white"
-                : "bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700"
+                : audioStatus === "loading"
+                  ? "bg-sky-100 border-sky-300 text-sky-800"
+                  : "bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700"
             }`}
           >
             {audioStatus === "loading" ? (
@@ -228,6 +253,12 @@ export function KanjiWritingStudio({ items, language }: KanjiWritingStudioProps)
             </span>
           </button>
         </div>
+
+        {audioError && (
+          <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-medium text-amber-800">
+            {audioError}
+          </div>
+        )}
 
         <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
           <span>

@@ -3165,9 +3165,71 @@ Include:
   const ttsAudioCache = new Map<string, Buffer>();
   const ttsInFlight = new Map<string, Promise<Buffer>>();
 
+  const TTS_LANG_CANONICAL: Record<string, string> = {
+    es: "es-ES",
+    ja: "ja-JP",
+    ko: "ko-KR",
+    fr: "fr-FR",
+    de: "de-DE",
+    it: "it-IT",
+    zh: "zh-CN",
+    ar: "ar-SA",
+    pt: "pt-BR",
+    ru: "ru-RU",
+    nl: "nl-NL",
+    th: "th-TH",
+    vi: "vi-VN",
+    tr: "tr-TR",
+    hi: "hi-IN",
+    en: "en-US",
+    id: "id-ID",
+    sv: "sv-SE",
+    no: "nb-NO",
+    nb: "nb-NO",
+    da: "da-DK",
+    fi: "fi-FI",
+    pl: "pl-PL",
+    cs: "cs-CZ",
+    el: "el-GR",
+    he: "he-IL",
+    uk: "uk-UA",
+    ro: "ro-RO",
+    hu: "hu-HU",
+    ms: "ms-MY",
+    tl: "fil-PH",
+    fil: "fil-PH",
+    sw: "sw-KE",
+    bn: "bn-BD",
+    ta: "ta-IN",
+    ur: "ur-PK",
+    fa: "fa-IR",
+    ca: "ca-ES",
+    hr: "hr-HR",
+    sk: "sk-SK",
+    bg: "bg-BG",
+    sr: "sr-RS",
+    lt: "lt-LT",
+    lv: "lv-LV",
+    et: "et-EE",
+    is: "is-IS",
+  };
+
+  function normalizeTtsSpeechLang(rawLang: string): string {
+    const clean = String(rawLang || "").trim().replace(/_/g, "-");
+    if (!clean) return "en-US";
+    const lower = clean.toLowerCase();
+    if (TTS_LANG_CANONICAL[lower]) return TTS_LANG_CANONICAL[lower];
+    const parts = clean.split("-").filter(Boolean);
+    if (parts.length === 1) {
+      return TTS_LANG_CANONICAL[parts[0].toLowerCase()] || parts[0].toLowerCase();
+    }
+    return `${parts[0].toLowerCase()}-${parts[1].length === 2 ? parts[1].toUpperCase() : parts[1]}`;
+  }
+
   async function synthesizeTtsWav(rawText: string, speechLang: string): Promise<Buffer> {
     const cleanText = rawText.trim().slice(0, 500);
-    const cacheKey = `${speechLang}::${cleanText}`;
+    const normalizedLang = normalizeTtsSpeechLang(speechLang);
+    const cacheKey = `${normalizedLang}::${cleanText}`;
     const cached = ttsAudioCache.get(cacheKey);
     if (cached) return cached;
 
@@ -3189,45 +3251,56 @@ Include:
         },
       });
 
-      const styleHint = speechLang
-        ? `Natural native speaker of language ${speechLang}, pronouncing clearly and slightly slowly for a language learner.`
-        : "Natural native speaker pronouncing clearly and slightly slowly for a language learner.";
+      const baseLang = normalizedLang.split("-")[0];
+      const candidateLangs =
+        baseLang && baseLang !== normalizedLang.toLowerCase()
+          ? [normalizedLang, baseLang]
+          : [normalizedLang];
 
       let interaction;
       let lastErr: unknown;
-      for (const delayMs of [0, 500]) {
-        if (delayMs > 0) await sleep(delayMs);
-        try {
-          interaction = await ai.interactions.create({
-            model: "gemini-3.8-flash-lite-tts",
-            input: [
-              {
-                type: "text",
-                text: cleanText,
-                annotations: [
+      for (const langAttempt of candidateLangs) {
+        const styleHint = langAttempt
+          ? `Natural native speaker of language ${langAttempt}, pronouncing clearly and slightly slowly for a language learner.`
+          : "Natural native speaker pronouncing clearly and slightly slowly for a language learner.";
+
+        for (const delayMs of [0, 500]) {
+          if (delayMs > 0) await sleep(delayMs);
+          try {
+            interaction = await ai.interactions.create({
+              model: "gemini-3.8-flash-lite-tts",
+              input: [
+                {
+                  type: "text",
+                  text: cleanText,
+                  annotations: [
+                    {
+                      type: "speech_metadata",
+                      style: styleHint,
+                    },
+                  ],
+                },
+              ],
+              response_format: { type: "audio" },
+              generation_config: {
+                speech_config: [
                   {
-                    type: "speech_metadata",
-                    style: styleHint,
+                    language: langAttempt || "en-US",
+                    voice: "Kore",
                   },
                 ],
               },
-            ],
-            response_format: { type: "audio" },
-            generation_config: {
-              speech_config: [
-                {
-                  language: speechLang || "en-US",
-                  voice: "Kore",
-                },
-              ],
-            },
-          });
-          break;
-        } catch (err) {
-          lastErr = err;
-          if (!isTransientOverload(err)) {
-            throw err;
+            });
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (!isTransientOverload(err)) {
+              break;
+            }
           }
+        }
+        if (interaction?.output_audio?.data) {
+          break;
         }
       }
 
@@ -3344,7 +3417,8 @@ Include:
       return;
     }
 
-    const cacheKey = `${speechLang}::${cleanText}`;
+    const normalizedLang = normalizeTtsSpeechLang(speechLang);
+    const cacheKey = `${normalizedLang}::${cleanText}`;
     const cached = ttsAudioCache.get(cacheKey);
     if (cached) {
       const { pcm, sampleRate, channels } = extractPcmInfoFromWav(cached);
@@ -3383,8 +3457,8 @@ Include:
       },
     });
 
-    const styleHint = speechLang
-      ? `Natural native speaker of language ${speechLang}, pronouncing clearly and slightly slowly for a language learner.`
+    const styleHint = normalizedLang
+      ? `Natural native speaker of language ${normalizedLang}, pronouncing clearly and slightly slowly for a language learner.`
       : "Natural native speaker pronouncing clearly and slightly slowly for a language learner.";
 
     const stream = await ai.interactions.create({
@@ -3405,7 +3479,7 @@ Include:
       generation_config: {
         speech_config: [
           {
-            language: speechLang || "en-US",
+            language: normalizedLang || "en-US",
             voice: "Kore",
           },
         ],

@@ -20,7 +20,12 @@ import {
 } from "../data/sectionQuizzes";
 import type { DifficultyLevel, LanguageItem } from "../types";
 import { playNewYearCelebrationSound, playQuizRetrySound } from "../utils/celebrationSound";
-import { prefetchNativeAudio, speakNativeText, stopSpeaking } from "../utils/speech";
+import {
+  prefetchNativeAudio,
+  speakNativeText,
+  stopSpeaking,
+  unlockSpeechAudio,
+} from "../utils/speech";
 
 interface SectionQuizModalProps {
   language: LanguageItem;
@@ -293,33 +298,43 @@ export function SectionQuizModal({
 
   const handlePlayPhrase = useCallback(
     (phrase: string) => {
-      if (audioStatus === "playing" || audioStatus === "loading") {
-        stopSpeaking();
-        setAudioStatus("idle");
-        return;
-      }
-      speakNativeText(
-        phrase,
-        language.speechLang,
-        () => setAudioStatus("playing"),
-        () => setAudioStatus("idle"),
-        {
-          onLoading: () => setAudioStatus("loading"),
-          onError: () => setAudioStatus("idle"),
+      try {
+        unlockSpeechAudio();
+        if (audioStatus === "playing" || audioStatus === "loading") {
+          stopSpeaking();
+          setAudioStatus("idle");
+          return;
         }
-      );
+        speakNativeText(
+          phrase,
+          language.speechLang,
+          () => setAudioStatus("playing"),
+          () => setAudioStatus("idle"),
+          {
+            onLoading: () => setAudioStatus("loading"),
+            onError: () => setAudioStatus("idle"),
+          }
+        );
+      } catch {
+        setAudioStatus("idle");
+      }
     },
     [audioStatus, language.speechLang]
   );
 
   const handleCheckAnswer = () => {
-    if (selectedOption === null || submittedAnswer || !currentQuestion) return;
-    setSubmittedAnswer(true);
-    if (selectedOption === currentQuestion.shuffledCorrectIndex) {
-      setCorrectCount((c) => c + 1);
-    }
-    if (currentQuestion.targetPhrase) {
-      speakNativeText(currentQuestion.targetPhrase, language.speechLang);
+    try {
+      unlockSpeechAudio();
+      if (selectedOption === null || submittedAnswer || !currentQuestion) return;
+      setSubmittedAnswer(true);
+      if (selectedOption === currentQuestion.shuffledCorrectIndex) {
+        setCorrectCount((c) => c + 1);
+      }
+      if (currentQuestion.targetPhrase) {
+        speakNativeText(currentQuestion.targetPhrase, language.speechLang);
+      }
+    } catch {
+      // ignore audio error on check
     }
   };
 

@@ -21,7 +21,12 @@ import type {
   LanguageItem,
   MistakeExplanation,
 } from "../types";
-import { prefetchNativeAudio, speakNativeText, stopSpeaking } from "../utils/speech";
+import {
+  prefetchNativeAudio,
+  speakNativeText,
+  stopSpeaking,
+  unlockSpeechAudio,
+} from "../utils/speech";
 import { KanjiWritingStudio } from "./KanjiWritingStudio";
 
 interface BasicFoundationModalProps {
@@ -54,6 +59,21 @@ function normalizeText(input: string): string {
     .replace(/[.,!?¿¡'"]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function sanitizeSpeakTarget(raw: string | undefined, fallbackSymbol?: string): string {
+  const candidate = String(raw || "").trim();
+  if (candidate) {
+    // Strip trailing parenthetical romanization/notes if AI included e.g. "مرحبا (marhaba)"
+    const strippedParen = candidate.replace(/\s*\([^)]*\)\s*$/g, "").trim();
+    return strippedParen || candidate;
+  }
+  const sym = String(fallbackSymbol || "").trim();
+  if (!sym) return "";
+  if (sym.includes("/")) {
+    return sym.split("/")[0].replace(/^-+/, "").trim() || sym;
+  }
+  return sym.replace(/^-+/, "").trim();
 }
 
 function normalizeBasicPack(
@@ -137,59 +157,104 @@ export function BasicFoundationModal({
 
   useEffect(() => {
     if (!pack) return;
-    if (stage === "letters" && pack.letters.length > 0) {
-      prefetchNativeAudio(
-        pack.letters.map((l) => ({
-          text: l.exampleWord || l.symbol,
-          speechLang: language.speechLang,
-        })),
-        3
-      );
-    } else if (stage === "words" && pack.words.length > 0) {
-      prefetchNativeAudio(
-        pack.words.map((w) => ({
-          text: w.word,
-          speechLang: language.speechLang,
-        })),
-        3
-      );
-    } else if (stage === "sentences" && pack.sentences.length > 0) {
-      prefetchNativeAudio(
-        pack.sentences.map((s) => ({
-          text: s.targetSentence,
-          speechLang: language.speechLang,
-        })),
-        2
-      );
+    try {
+      if (stage === "letters" && pack.letters.length > 0) {
+        prefetchNativeAudio(
+          pack.letters
+            .map((l) => ({
+              text: sanitizeSpeakTarget(l.exampleWord, l.symbol),
+              speechLang: language.speechLang,
+            }))
+            .filter((item) => Boolean(item.text)),
+          3
+        );
+      } else if (stage === "words" && pack.words.length > 0) {
+        prefetchNativeAudio(
+          pack.words
+            .map((w) => ({
+              text: sanitizeSpeakTarget(w.word),
+              speechLang: language.speechLang,
+            }))
+            .filter((item) => Boolean(item.text)),
+          3
+        );
+      } else if (stage === "sentences" && pack.sentences.length > 0) {
+        prefetchNativeAudio(
+          pack.sentences
+            .map((s) => ({
+              text: String(s.targetSentence || "").trim(),
+              speechLang: language.speechLang,
+            }))
+            .filter((item) => Boolean(item.text)),
+          2
+        );
+      }
+    } catch {
+      // ignore prefetch errors
     }
   }, [pack, stage, language.speechLang]);
 
-  const handlePronounce = (key: string, textToSpeak: string) => {
+  const handleStageChange = (nextStage: Stage) => {
+    try {
+      stopSpeaking();
+    } catch {
+      // ignore
+    }
+    setAudioStatus("idle");
+    setAudioKey(null);
     setAudioError(null);
-    setAudioKey(key);
-    speakNativeText(
-      textToSpeak,
-      language.speechLang,
-      () => {
-        setAudioKey(key);
-        setAudioStatus("playing");
-      },
-      () => {
+    setStage(nextStage);
+  };
+
+  const handlePronounce = (key: string, textToSpeak: string) => {
+    try {
+      unlockSpeechAudio();
+
+      if (audioKey === key && (audioStatus === "playing" || audioStatus === "loading")) {
+        stopSpeaking();
         setAudioStatus("idle");
         setAudioKey(null);
-      },
-      {
-        onLoading: () => {
+        return;
+      }
+
+      const cleanTarget = sanitizeSpeakTarget(textToSpeak);
+      if (!cleanTarget) {
+        setAudioError("Teks pelafalan belum tersedia untuk item ini.");
+        setAudioStatus("idle");
+        setAudioKey(null);
+        return;
+      }
+
+      setAudioError(null);
+      setAudioKey(key);
+      speakNativeText(
+        cleanTarget,
+        language.speechLang,
+        () => {
           setAudioKey(key);
-          setAudioStatus("loading");
+          setAudioStatus("playing");
         },
-        onError: (msg) => {
-          setAudioError(msg);
+        () => {
           setAudioStatus("idle");
           setAudioKey(null);
         },
-      }
-    );
+        {
+          onLoading: () => {
+            setAudioKey(key);
+            setAudioStatus("loading");
+          },
+          onError: (msg) => {
+            setAudioError(msg);
+            setAudioStatus("idle");
+            setAudioKey(null);
+          },
+        }
+      );
+    } catch {
+      setAudioError("Audio pelafalan sedang mengalami kendala. Silakan coba lagi.");
+      setAudioStatus("idle");
+      setAudioKey(null);
+    }
   };
 
   useEffect(() => {
@@ -329,11 +394,16 @@ export function BasicFoundationModal({
   };
 
   const handleCheckSentence = () => {
-    if (!currentSentence || !userSentenceAnswer) return;
-    if (normalizeText(userSentenceAnswer) === normalizeText(currentSentence.targetSentence)) {
-      setCheckResult("correct");
-      speakNativeText(currentSentence.targetSentence, language.speechLang);
-    } else {
+    try {
+      unlockSpeechAudio();
+      if (!currentSentence || !userSentenceAnswer) return;
+      if (normalizeText(userSentenceAnswer) === normalizeText(currentSentence.targetSentence)) {
+        setCheckResult("correct");
+        speakNativeText(currentSentence.targetSentence, language.speechLang);
+      } else {
+        setCheckResult("wrong");
+      }
+    } catch {
       setCheckResult("wrong");
     }
   };
@@ -426,7 +496,7 @@ export function BasicFoundationModal({
           >
             <button
               type="button"
-              onClick={() => setStage("letters")}
+              onClick={() => handleStageChange("letters")}
               className={`py-2 px-2 rounded-xl text-xs font-bold transition-colors truncate cursor-pointer ${
                 stage === "letters"
                   ? "bg-white text-indigo-700 shadow-xs"
@@ -437,7 +507,7 @@ export function BasicFoundationModal({
             </button>
             <button
               type="button"
-              onClick={() => setStage("words")}
+              onClick={() => handleStageChange("words")}
               className={`py-2 px-2 rounded-xl text-xs font-bold transition-colors truncate cursor-pointer ${
                 stage === "words"
                   ? "bg-white text-indigo-700 shadow-xs"
@@ -449,7 +519,7 @@ export function BasicFoundationModal({
             {hasKanjiStage && (
               <button
                 type="button"
-                onClick={() => setStage("kanji")}
+                onClick={() => handleStageChange("kanji")}
                 className={`py-2 px-2 rounded-xl text-xs font-bold transition-colors truncate cursor-pointer ${
                   stage === "kanji"
                     ? "bg-white text-indigo-700 shadow-xs"
@@ -465,7 +535,7 @@ export function BasicFoundationModal({
             )}
             <button
               type="button"
-              onClick={() => setStage("sentences")}
+              onClick={() => handleStageChange("sentences")}
               className={`py-2 px-2 rounded-xl text-xs font-bold transition-colors truncate cursor-pointer ${
                 stage === "sentences"
                   ? "bg-white text-indigo-700 shadow-xs"
@@ -1024,7 +1094,7 @@ export function BasicFoundationModal({
                 <span className="text-xs text-slate-500">Langkah 1 · Huruf & Cara Baca</span>
                 <button
                   type="button"
-                  onClick={() => setStage("words")}
+                  onClick={() => handleStageChange("words")}
                   className="min-h-[48px] px-6 rounded-2xl bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-sm border-b-4 border-indigo-700 inline-flex items-center gap-2 cursor-pointer"
                 >
                   <span>Lanjut: Kata Dasar</span>
@@ -1035,14 +1105,14 @@ export function BasicFoundationModal({
               <>
                 <button
                   type="button"
-                  onClick={() => setStage("letters")}
+                  onClick={() => handleStageChange("letters")}
                   className="min-h-[44px] px-4 rounded-2xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-bold text-sm cursor-pointer"
                 >
                   Kembali ke Huruf
                 </button>
                 <button
                   type="button"
-                  onClick={() => setStage(hasKanjiStage ? "kanji" : "sentences")}
+                  onClick={() => handleStageChange(hasKanjiStage ? "kanji" : "sentences")}
                   className="min-h-[48px] px-6 rounded-2xl bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-sm border-b-4 border-indigo-700 inline-flex items-center gap-2 cursor-pointer"
                 >
                   <span>
@@ -1061,14 +1131,14 @@ export function BasicFoundationModal({
               <>
                 <button
                   type="button"
-                  onClick={() => setStage("words")}
+                  onClick={() => handleStageChange("words")}
                   className="min-h-[44px] px-4 rounded-2xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-bold text-sm cursor-pointer"
                 >
                   Kembali ke Kata
                 </button>
                 <button
                   type="button"
-                  onClick={() => setStage("sentences")}
+                  onClick={() => handleStageChange("sentences")}
                   className="min-h-[48px] px-6 rounded-2xl bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-sm border-b-4 border-indigo-700 inline-flex items-center gap-2 cursor-pointer"
                 >
                   <span>Lanjut: Susun Kalimat</span>
