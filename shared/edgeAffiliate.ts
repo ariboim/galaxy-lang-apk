@@ -4,6 +4,7 @@ import {
   confirmTeamLeaderBonusByAdmin,
   getAffiliateRecapForAdmin,
   getOwnAffiliateClosingsForPartner,
+  markMonthlyPayrollPaidByAdmin,
   recordBuyerAffiliateAttributionInStore,
   registerAffiliatePartnerInStore,
   requestAffiliateWithdrawalInStore,
@@ -265,10 +266,13 @@ export async function handleAffiliateMyRecap(
         partnerMemberNumber: result.partnerMemberNumber,
         partnerName: result.partnerName,
         partnerRegisteredAtMs: result.partnerRegisteredAtMs,
+        activePeriod: result.activePeriod,
         closings: result.closings,
+        activePeriodClosings: result.activePeriodClosings,
         payoutSetting: result.payoutSetting,
         withdrawals: result.withdrawals,
         teamLeader: result.teamLeader,
+        monthlyHistory: result.monthlyHistory,
         storageMode: result.storageMode,
       },
       request
@@ -512,6 +516,7 @@ export async function handleAdminAffiliateTeamBonusConfirm(
       env,
       leaderPartnerCode: typeof body.leaderPartnerCode === "string" ? body.leaderPartnerCode : "",
       tierId: body.tierId as TeamTierId,
+      periodKey: typeof body.periodKey === "string" ? body.periodKey : undefined,
       confirmedBy: adminSession.username || "Admin",
       note: typeof body.note === "string" ? body.note : undefined,
     });
@@ -521,6 +526,7 @@ export async function handleAdminAffiliateTeamBonusConfirm(
         ok: true,
         confirmation: result.confirmation,
         teamLeader: result.teamLeader,
+        periodKey: result.periodKey,
         storageMode: result.storageMode,
       },
       request
@@ -534,6 +540,61 @@ export async function handleAdminAffiliateTeamBonusConfirm(
           err instanceof Error
             ? err.message
             : "Gagal mengonfirmasi bonus target tim.",
+      },
+      request
+    );
+  }
+}
+
+export async function handleAdminAffiliatePayrollStatus(
+  context: EdgeAffiliateContext
+): Promise<Response> {
+  const { request, env } = context;
+  const rejected = handlePreflightOrMethod(request, ["POST"]);
+  if (rejected) return rejected;
+
+  const authHeader = request.headers.get("authorization") || "";
+  const token = authHeader.toLowerCase().startsWith("bearer ")
+    ? authHeader.slice(7).trim()
+    : "";
+  const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+  if (!adminSession) {
+    return jsonResponse(
+      401,
+      { ok: false, error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang." },
+      request
+    );
+  }
+
+  try {
+    const body = await parseJsonBody(request);
+    const result = await markMonthlyPayrollPaidByAdmin({
+      env,
+      periodKey: typeof body.periodKey === "string" ? body.periodKey : "",
+      partnerCode: typeof body.partnerCode === "string" ? body.partnerCode : "",
+      paid: Boolean(body.paid),
+      paidBy: adminSession.username || "Admin",
+      note: typeof body.note === "string" ? body.note : undefined,
+    });
+    return jsonResponse(
+      200,
+      {
+        ok: true,
+        mark: result.mark,
+        record: result.record,
+        storageMode: result.storageMode,
+      },
+      request
+    );
+  } catch (err) {
+    return jsonResponse(
+      400,
+      {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Gagal memperbarui status penggajian bulanan.",
       },
       request
     );

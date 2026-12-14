@@ -42,6 +42,7 @@ import {
   fetchAdminNotifTestStatus,
   fetchAdminUsers,
   loginAdminSession,
+  markAdminMonthlyPayrollPaid,
   recordAdminNotifLocalPreview,
   triggerAdminNotifTest,
   unblockUserViaAdmin,
@@ -393,6 +394,7 @@ export function AdminDashboardPage({
   const [affiliateRecapError, setAffiliateRecapError] = useState<string | null>(null);
   const [updatingWithdrawalId, setUpdatingWithdrawalId] = useState<string | null>(null);
   const [confirmingTeamBonusKey, setConfirmingTeamBonusKey] = useState<string | null>(null);
+  const [markingPayrollKey, setMarkingPayrollKey] = useState<string | null>(null);
   const [notifTestScope, setNotifTestScope] = useState<
     "webhook_pipeline" | "active_subscriptions" | "target" | "current_device"
   >("webhook_pipeline");
@@ -639,25 +641,33 @@ export function AdminDashboardPage({
 
   const handleConfirmTeamLeaderBonus = async (
     leaderPartnerCode: string,
-    tierId: TeamTierId
+    tierId: TeamTierId,
+    periodKey?: string
   ) => {
     if (!adminToken) return;
-    const actionKey = `${leaderPartnerCode}::${tierId}`;
+    const actionKey = periodKey
+      ? `${periodKey}::${leaderPartnerCode}::${tierId}`
+      : `${leaderPartnerCode}::${tierId}`;
     setConfirmingTeamBonusKey(actionKey);
     try {
       const res = await confirmAdminTeamLeaderBonus(adminToken, {
         leaderPartnerCode,
         tierId,
+        periodKey,
       });
       setAffiliateRecap((prev) => {
         if (!prev) return prev;
+        const activeKey = prev.activePeriod?.periodKey;
+        const isCurrentPeriod = !periodKey || !activeKey || periodKey === activeKey;
         return {
           ...prev,
-          partners: prev.partners.map((p) =>
-            p.partnerCode === leaderPartnerCode
-              ? { ...p, teamLeader: res.teamLeader }
-              : p
-          ),
+          partners: isCurrentPeriod
+            ? prev.partners.map((p) =>
+                p.partnerCode === leaderPartnerCode
+                  ? { ...p, teamLeader: res.teamLeader }
+                  : p
+              )
+            : prev.partners,
         };
       });
       showToast(
@@ -676,6 +686,62 @@ export function AdminDashboardPage({
       );
     } finally {
       setConfirmingTeamBonusKey(null);
+    }
+  };
+
+  const handleMarkMonthlyPayrollPaid = async (
+    periodKey: string,
+    partnerCode: string,
+    paid: boolean
+  ) => {
+    if (!adminToken) return;
+    const actionKey = `${periodKey}::${partnerCode}`;
+    setMarkingPayrollKey(actionKey);
+    try {
+      const res = await markAdminMonthlyPayrollPaid(adminToken, {
+        periodKey,
+        partnerCode,
+        paid,
+      });
+      if (res.record) {
+        setAffiliateRecap((prev) => {
+          if (!prev?.monthlyPayroll) return prev;
+          return {
+            ...prev,
+            monthlyPayroll: prev.monthlyPayroll.map((periodSummary) => {
+              if (periodSummary.period.periodKey !== periodKey) {
+                return periodSummary;
+              }
+              const nextRecords = periodSummary.records.map((rec) =>
+                rec.partnerCode === partnerCode ? res.record! : rec
+              );
+              return {
+                ...periodSummary,
+                paidPartnersCount: nextRecords.filter(
+                  (rec) => rec.payrollStatus === "Sudah Dibayar"
+                ).length,
+                records: nextRecords,
+              };
+            }),
+          };
+        });
+      }
+      showToast(
+        "success",
+        paid ? "Penggajian Ditandai Sudah Dibayar" : "Status Penggajian Dikembalikan",
+        paid
+          ? `Penggajian periode ${periodKey} untuk mitra ?href:${partnerCode} telah ditandai lunas.`
+          : `Status penggajian periode ${periodKey} untuk mitra ?href:${partnerCode} dikembalikan.`
+      );
+      void loadAffiliateRecap(false);
+    } catch (err) {
+      showToast(
+        "error",
+        "Gagal Memperbarui Status Penggajian",
+        err instanceof Error ? err.message : "Terjadi kesalahan saat menyimpan status penggajian."
+      );
+    } finally {
+      setMarkingPayrollKey(null);
     }
   };
 
@@ -2201,6 +2267,8 @@ export function AdminDashboardPage({
           updatingWithdrawalId={updatingWithdrawalId}
           onConfirmTeamBonus={handleConfirmTeamLeaderBonus}
           confirmingTeamBonusKey={confirmingTeamBonusKey}
+          onMarkPayrollPaid={handleMarkMonthlyPayrollPaid}
+          markingPayrollKey={markingPayrollKey}
         />
 
         {/* Admin-Only E-Certificate Preview & Print Simulation (Client-side only, zero DB impact) */}

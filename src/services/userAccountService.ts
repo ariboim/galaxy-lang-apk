@@ -1885,12 +1885,14 @@ export async function confirmAdminTeamLeaderBonus(
   payload: {
     leaderPartnerCode: string;
     tierId: import("../../shared/affiliate").TeamTierId;
+    periodKey?: string;
     note?: string;
   }
 ): Promise<{
   ok: boolean;
   confirmation: import("../../shared/affiliate").AffiliateTeamBonusConfirmationRecord;
   teamLeader: import("../../shared/affiliate").TeamLeaderSummaryPayload;
+  periodKey?: string;
   storageMode: "supabase" | "memory";
 }> {
   const res = await fetchAdminWithTimeout(
@@ -1910,7 +1912,42 @@ export async function confirmAdminTeamLeaderBonus(
     ok: boolean;
     confirmation: import("../../shared/affiliate").AffiliateTeamBonusConfirmationRecord;
     teamLeader: import("../../shared/affiliate").TeamLeaderSummaryPayload;
+    periodKey?: string;
     storageMode: "supabase" | "memory";
   }>(res);
 }
 
+export async function markAdminMonthlyPayrollPaid(
+  token: string,
+  payload: {
+    periodKey: string;
+    partnerCode: string;
+    paid: boolean;
+    note?: string;
+  }
+): Promise<{
+  ok: boolean;
+  mark: import("../../shared/affiliate").AffiliateMonthlyPayrollMarkRecord;
+  record: import("../../shared/affiliate").AffiliateMonthlyPayrollPartnerItem | null;
+  storageMode: "supabase" | "memory";
+}> {
+  const res = await fetchAdminWithTimeout(
+    buildApiUrl("/api/admin/affiliate-payroll-status"),
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    },
+    10000
+  );
+  return parseSafeAdminJson<{
+    ok: boolean;
+    mark: import("../../shared/affiliate").AffiliateMonthlyPayrollMarkRecord;
+    record: import("../../shared/affiliate").AffiliateMonthlyPayrollPartnerItem | null;
+    storageMode: "supabase" | "memory";
+  }>(res);
+}

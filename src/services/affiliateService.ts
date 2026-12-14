@@ -15,9 +15,12 @@ import { getMayarPlan, type MayarPlanId } from "../../shared/mayar";
 import type {
   AffiliatePayoutSettingRecord,
   AffiliateWithdrawalRecord,
+  MonthlyPerformancePeriodInfo,
   OwnPartnerClosingPublicItem,
+  PartnerMonthlyHistoryItem,
   TeamLeaderSummaryPayload,
 } from "../../shared/affiliate";
+import { getWibMonthKey, isTimestampInWibMonth } from "../../shared/teamLeader";
 import { buildApiUrl } from "../lib/api";
 import { auth, db, handleFirestoreError, OperationType } from "../lib/firebase";
 import type {
@@ -151,6 +154,17 @@ export function summarizeAffiliateReferrals(
     totalWithdrawnOrPendingIdr,
     availableCommissionIdr,
   };
+}
+
+export function filterAffiliateReferralsByPeriod(
+  referrals: AffiliateReferralDoc[],
+  periodKey?: string
+): AffiliateReferralDoc[] {
+  const targetKey = periodKey || getWibMonthKey(Date.now());
+  return referrals.filter((item) => {
+    const ts = getReferralSortTimestamp(item);
+    return ts > 0 && isTimestampInWibMonth(ts, targetKey);
+  });
 }
 
 export async function fetchOwnAffiliateProfile(
@@ -345,10 +359,12 @@ interface BackendPartnerRecapResponse {
   partnerSequence: number | null;
   partnerMemberNumber: string | null;
   partnerRegisteredAtMs: number | null;
+  activePeriod?: MonthlyPerformancePeriodInfo;
   closings: OwnPartnerClosingPublicItem[];
   payoutSetting: AffiliatePayoutSettingRecord | null;
   withdrawals: AffiliateWithdrawalRecord[];
   teamLeader?: TeamLeaderSummaryPayload;
+  monthlyHistory?: PartnerMonthlyHistoryItem[];
 }
 
 export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRecapResponse> {
@@ -382,10 +398,12 @@ export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRec
           partnerSequence?: number | null;
           partnerMemberNumber?: string | null;
           partnerRegisteredAtMs?: number | null;
+          activePeriod?: MonthlyPerformancePeriodInfo;
           closings?: OwnPartnerClosingPublicItem[];
           payoutSetting?: AffiliatePayoutSettingRecord | null;
           withdrawals?: AffiliateWithdrawalRecord[];
           teamLeader?: TeamLeaderSummaryPayload;
+          monthlyHistory?: PartnerMonthlyHistoryItem[];
         }
       | null;
     if (!data?.ok) return empty;
@@ -398,10 +416,12 @@ export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRec
           : null,
       partnerRegisteredAtMs:
         typeof data.partnerRegisteredAtMs === "number" ? data.partnerRegisteredAtMs : null,
+      activePeriod: data.activePeriod,
       closings: Array.isArray(data.closings) ? data.closings : [],
       payoutSetting: data.payoutSetting ?? null,
       withdrawals: Array.isArray(data.withdrawals) ? data.withdrawals : [],
       teamLeader: data.teamLeader,
+      monthlyHistory: Array.isArray(data.monthlyHistory) ? data.monthlyHistory : undefined,
     };
   } catch {
     return empty;
@@ -815,11 +835,13 @@ export async function fetchOwnAffiliateDashboard(
     partnerSequence: resolvedSequence,
     partnerMemberNumber: resolvedMemberNumber,
     partnerRegisteredAtMs: resolvedRegisteredAtMs,
+    activePeriod: backend.activePeriod,
     referrals,
     payoutSetting: resolvedPayoutSetting,
     withdrawals,
     summary: summarizeAffiliateReferrals(referrals, withdrawals),
     teamLeader: backend.teamLeader,
+    monthlyHistory: backend.monthlyHistory,
   };
 }
 

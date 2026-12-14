@@ -10,11 +10,22 @@ import {
   computeTeamLeaderSummary,
   createEmptyTeamLeaderSummary,
   getTeamTierById,
+  getWibMonthKey,
+  getWibMonthWindow,
+  isTimestampInWibMonth,
+  isValidMonthKey,
   isValidTeamTierId,
+  makeMonthlyPayrollId,
   makeTeamBonusConfirmationId,
+  type AffiliateMonthlyPayrollMarkRecord,
+  type AffiliateMonthlyPayrollPartnerItem,
+  type AffiliateMonthlyPayrollPeriodSummary,
+  type AffiliateMonthlyPayrollStatus,
   type AffiliateTeamBonusConfirmationRecord,
   type AffiliateTeamDuplicationRecord,
   type AffiliateTeamRelationRecord,
+  type MonthlyPerformancePeriodInfo,
+  type PartnerMonthlyHistoryItem,
   type TeamBonusStatus,
   type TeamLeaderDirectMemberPublicItem,
   type TeamLeaderDuplicationPublicItem,
@@ -23,9 +34,15 @@ import {
 } from "./teamLeader.ts";
 
 export type {
+  AffiliateMonthlyPayrollMarkRecord,
+  AffiliateMonthlyPayrollPartnerItem,
+  AffiliateMonthlyPayrollPeriodSummary,
+  AffiliateMonthlyPayrollStatus,
   AffiliateTeamBonusConfirmationRecord,
   AffiliateTeamDuplicationRecord,
   AffiliateTeamRelationRecord,
+  MonthlyPerformancePeriodInfo,
+  PartnerMonthlyHistoryItem,
   TeamBonusStatus,
   TeamLeaderDirectMemberPublicItem,
   TeamLeaderDuplicationPublicItem,
@@ -141,6 +158,8 @@ export interface AffiliateLedgerStore {
   teamRelations?: Record<string, AffiliateTeamRelationRecord>;
   teamDuplications?: Record<string, AffiliateTeamDuplicationRecord>;
   teamBonusConfirmations?: Record<string, AffiliateTeamBonusConfirmationRecord>;
+  monthlyPayrollMarks?: Record<string, AffiliateMonthlyPayrollMarkRecord>;
+  monthlyPayrollRecords?: Record<string, AffiliateMonthlyPayrollPartnerItem>;
   updatedAtMs: number;
 }
 
@@ -158,6 +177,9 @@ export interface AffiliatePartnerSummaryItem {
   referredUserCount: number;
   totalVolumeIdr: number;
   totalCommissionIdr: number;
+  lifetimeClosingCount?: number;
+  lifetimeVolumeIdr?: number;
+  lifetimeCommissionIdr?: number;
   lastClosingAtMs: number | null;
   closings: AffiliateServerClosingRecord[];
   teamLeader?: TeamLeaderSummaryPayload;
@@ -166,12 +188,16 @@ export interface AffiliatePartnerSummaryItem {
 export interface AdminAffiliateRecapPayload {
   storageMode: "supabase" | "memory";
   dataSources?: string[];
+  activePeriod?: MonthlyPerformancePeriodInfo;
   totals: {
     totalPartners: number;
     partnersWithClosings: number;
     totalClosings: number;
     totalVolumeIdr: number;
     totalCommissionIdr: number;
+    lifetimeClosings?: number;
+    lifetimeVolumeIdr?: number;
+    lifetimeCommissionIdr?: number;
     pendingWithdrawalsCount: number;
     pendingWithdrawalsIdr: number;
     totalTeamLeaders?: number;
@@ -182,6 +208,7 @@ export interface AdminAffiliateRecapPayload {
   partners: AffiliatePartnerSummaryItem[];
   recentClosings: AffiliateServerClosingRecord[];
   withdrawals: AffiliateWithdrawalRecord[];
+  monthlyPayroll?: AffiliateMonthlyPayrollPeriodSummary[];
   fetchedAt: string;
 }
 
@@ -226,6 +253,8 @@ let memoryLedger: AffiliateLedgerStore = {
   teamRelations: {},
   teamDuplications: {},
   teamBonusConfirmations: {},
+  monthlyPayrollMarks: {},
+  monthlyPayrollRecords: {},
   updatedAtMs: 0,
 };
 
@@ -785,6 +814,8 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
     teamRelations: {},
     teamDuplications: {},
     teamBonusConfirmations: {},
+    monthlyPayrollMarks: {},
+    monthlyPayrollRecords: {},
     updatedAtMs: 0,
   };
   if (!raw || typeof raw !== "object") return base;
@@ -1107,9 +1138,15 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
       const leaderCode = sanitizePartnerCode(rec.leaderPartnerCode);
       if (!isValidPartnerCode(leaderCode) || !isValidTeamTierId(rec.tierId)) continue;
       const tier = getTeamTierById(rec.tierId);
-      const id = makeTeamBonusConfirmationId(leaderCode, rec.tierId);
+      const confirmedAtMs =
+        typeof rec.confirmedAtMs === "number" && rec.confirmedAtMs > 0 ? rec.confirmedAtMs : Date.now();
+      const periodKey = isValidMonthKey(rec.periodKey)
+        ? rec.periodKey
+        : getWibMonthKey(confirmedAtMs);
+      const id = makeTeamBonusConfirmationId(leaderCode, rec.tierId, periodKey);
       base.teamBonusConfirmations![id] = {
-        id: (typeof rec.id === "string" && rec.id.trim()) || key.trim() || id,
+        id: (typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : key.trim()) || id,
+        periodKey,
         leaderPartnerCode: leaderCode,
         leaderUid: typeof rec.leaderUid === "string" ? rec.leaderUid.trim().slice(0, 128) : "",
         leaderEmail: normalizeEmail(rec.leaderEmail),
@@ -1123,13 +1160,94 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
           typeof rec.bonusAmountIdr === "number" && rec.bonusAmountIdr >= 0
             ? Math.round(rec.bonusAmountIdr)
             : tier.bonusAmountIdr,
-        confirmedAtMs:
-          typeof rec.confirmedAtMs === "number" && rec.confirmedAtMs > 0 ? rec.confirmedAtMs : Date.now(),
+        confirmedAtMs,
         confirmedBy:
           typeof rec.confirmedBy === "string" && rec.confirmedBy.trim()
             ? rec.confirmedBy.trim().slice(0, 80)
             : "Admin",
         ...(typeof rec.note === "string" && rec.note.trim() ? { note: rec.note.trim().slice(0, 200) } : {}),
+      };
+    }
+  }
+
+  if (obj.monthlyPayrollMarks && typeof obj.monthlyPayrollMarks === "object") {
+    for (const [key, val] of Object.entries(obj.monthlyPayrollMarks as Record<string, unknown>)) {
+      if (!val || typeof val !== "object") continue;
+      const rec = val as Partial<AffiliateMonthlyPayrollMarkRecord>;
+      const periodKey = isValidMonthKey(rec.periodKey) ? rec.periodKey : "";
+      const partnerCode = sanitizePartnerCode(rec.partnerCode);
+      if (!periodKey || !isValidPartnerCode(partnerCode)) continue;
+      const id = makeMonthlyPayrollId(periodKey, partnerCode);
+      base.monthlyPayrollMarks![id] = {
+        id: (typeof rec.id === "string" && rec.id.trim()) || key.trim() || id,
+        periodKey,
+        partnerCode,
+        paid: Boolean(rec.paid),
+        paidAtMs:
+          typeof rec.paidAtMs === "number" && rec.paidAtMs > 0 ? rec.paidAtMs : null,
+        paidBy:
+          typeof rec.paidBy === "string" && rec.paidBy.trim()
+            ? rec.paidBy.trim().slice(0, 80)
+            : null,
+        ...(typeof rec.note === "string" && rec.note.trim() ? { note: rec.note.trim().slice(0, 200) } : {}),
+        updatedAtMs:
+          typeof rec.updatedAtMs === "number" && rec.updatedAtMs > 0 ? rec.updatedAtMs : Date.now(),
+      };
+    }
+  }
+
+  if (obj.monthlyPayrollRecords && typeof obj.monthlyPayrollRecords === "object") {
+    for (const [key, val] of Object.entries(obj.monthlyPayrollRecords as Record<string, unknown>)) {
+      if (!val || typeof val !== "object") continue;
+      const rec = val as Partial<AffiliateMonthlyPayrollPartnerItem>;
+      const periodKey = isValidMonthKey(rec.periodKey) ? rec.periodKey : "";
+      const partnerCode = sanitizePartnerCode(rec.partnerCode);
+      if (!periodKey || !isValidPartnerCode(partnerCode)) continue;
+      const id = makeMonthlyPayrollId(periodKey, partnerCode);
+      const win = getWibMonthWindow(periodKey);
+      base.monthlyPayrollRecords![id] = {
+        id,
+        periodKey,
+        periodLabel: typeof rec.periodLabel === "string" && rec.periodLabel.trim() ? rec.periodLabel.trim() : win.label,
+        cutOffAtMs: typeof rec.cutOffAtMs === "number" && rec.cutOffAtMs > 0 ? rec.cutOffAtMs : win.cutOffAtMs,
+        cutOffLabel: typeof rec.cutOffLabel === "string" && rec.cutOffLabel.trim() ? rec.cutOffLabel.trim() : win.cutOffLabel,
+        periodClosed: Boolean(rec.periodClosed),
+        partnerCode,
+        partnerUid: typeof rec.partnerUid === "string" ? rec.partnerUid : "",
+        partnerEmail: normalizeEmail(rec.partnerEmail),
+        partnerName:
+          typeof rec.partnerName === "string" && rec.partnerName.trim()
+            ? rec.partnerName.trim().slice(0, 100)
+            : partnerCode,
+        ...(typeof rec.partnerMemberNumber === "string" && rec.partnerMemberNumber.trim()
+          ? { partnerMemberNumber: rec.partnerMemberNumber.trim() }
+          : {}),
+        personalClosingCount: Math.max(0, Math.round(Number(rec.personalClosingCount) || 0)),
+        personalVolumeIdr: Math.max(0, Math.round(Number(rec.personalVolumeIdr) || 0)),
+        personalCommissionIdr: Math.max(0, Math.round(Number(rec.personalCommissionIdr) || 0)),
+        directMembersCount: Math.max(0, Math.round(Number(rec.directMembersCount) || 0)),
+        teamClosingsCount: Math.max(0, Math.round(Number(rec.teamClosingsCount) || 0)),
+        teamVolumeIdr: Math.max(0, Math.round(Number(rec.teamVolumeIdr) || 0)),
+        highestReachedTierId: isValidTeamTierId(rec.highestReachedTierId) ? rec.highestReachedTierId : null,
+        highestReachedTierName:
+          typeof rec.highestReachedTierName === "string" ? rec.highestReachedTierName : null,
+        teamBonusStatus:
+          rec.teamBonusStatus === "Terkonfirmasi" ||
+          rec.teamBonusStatus === "Target Tercapai / Menunggu Konfirmasi Admin"
+            ? rec.teamBonusStatus
+            : "Dalam Proses",
+        teamConfirmedBonusIdr: Math.max(0, Math.round(Number(rec.teamConfirmedBonusIdr) || 0)),
+        teamPendingBonusIdr: Math.max(0, Math.round(Number(rec.teamPendingBonusIdr) || 0)),
+        teamTiers: Array.isArray(rec.teamTiers) ? rec.teamTiers : [],
+        totalPayableIdr: Math.max(0, Math.round(Number(rec.totalPayableIdr) || 0)),
+        payrollStatus:
+          rec.payrollStatus === "Sudah Dibayar" || rec.payrollStatus === "Siap Penggajian"
+            ? rec.payrollStatus
+            : "Periode Berjalan",
+        paidAtMs: typeof rec.paidAtMs === "number" && rec.paidAtMs > 0 ? rec.paidAtMs : null,
+        paidBy: typeof rec.paidBy === "string" ? rec.paidBy : null,
+        ...(typeof rec.payrollNote === "string" && rec.payrollNote.trim() ? { payrollNote: rec.payrollNote.trim() } : {}),
+        recordedAtMs: typeof rec.recordedAtMs === "number" && rec.recordedAtMs > 0 ? rec.recordedAtMs : Date.now(),
       };
     }
   }
@@ -1152,6 +1270,8 @@ function mergeLedgers(
     teamRelations: { ...(remote.teamRelations || {}) },
     teamDuplications: { ...(remote.teamDuplications || {}) },
     teamBonusConfirmations: { ...(remote.teamBonusConfirmations || {}) },
+    monthlyPayrollMarks: { ...(remote.monthlyPayrollMarks || {}) },
+    monthlyPayrollRecords: { ...(remote.monthlyPayrollRecords || {}) },
     updatedAtMs: Math.max(remote.updatedAtMs, local.updatedAtMs, Date.now()),
   };
 
@@ -1238,6 +1358,20 @@ function mergeLedgers(
     const existing = merged.teamBonusConfirmations![id];
     if (!existing || rec.confirmedAtMs >= existing.confirmedAtMs) {
       merged.teamBonusConfirmations![id] = rec;
+    }
+  }
+
+  for (const [id, rec] of Object.entries(local.monthlyPayrollMarks || {})) {
+    const existing = merged.monthlyPayrollMarks![id];
+    if (!existing || rec.updatedAtMs >= existing.updatedAtMs) {
+      merged.monthlyPayrollMarks![id] = rec;
+    }
+  }
+
+  for (const [id, rec] of Object.entries(local.monthlyPayrollRecords || {})) {
+    const existing = merged.monthlyPayrollRecords![id];
+    if (!existing || rec.recordedAtMs >= existing.recordedAtMs) {
+      merged.monthlyPayrollRecords![id] = rec;
     }
   }
 
@@ -2971,8 +3105,19 @@ function buildTeamLeaderSummaryForPartner(
     uid?: string;
     email?: string;
     includePrivateEmails: boolean;
+    periodKey?: string;
+    nowMs?: number;
   }
 ): TeamLeaderSummaryPayload {
+  const targetNowMs =
+    typeof params.nowMs === "number" && Number.isFinite(params.nowMs) && params.nowMs > 0
+      ? params.nowMs
+      : Date.now();
+  const targetPeriodKey = isValidMonthKey(params.periodKey)
+    ? params.periodKey.trim()
+    : getWibMonthKey(targetNowMs);
+  const periodInfo = getWibMonthWindow(targetPeriodKey, targetNowMs);
+
   try {
     const cleanCode = sanitizePartnerCode(params.partnerCode);
     const cleanUid = (params.uid || "").trim();
@@ -3008,9 +3153,11 @@ function buildTeamLeaderSummaryForPartner(
 
     const matchedDuplicationsRaw = Object.values(ledger.teamDuplications || {})
       .filter((dup) => {
-        if (cleanCode && dup.leaderPartnerCode === cleanCode) return true;
-        if (cleanUid && dup.leaderUid && dup.leaderUid === cleanUid) return true;
-        return false;
+        const matchesLeader =
+          (cleanCode && dup.leaderPartnerCode === cleanCode) ||
+          (cleanUid && dup.leaderUid && dup.leaderUid === cleanUid);
+        if (!matchesLeader) return false;
+        return isTimestampInWibMonth(dup.approvedAtMs, targetPeriodKey);
       })
       .sort((a, b) => b.approvedAtMs - a.approvedAtMs);
 
@@ -3054,11 +3201,20 @@ function buildTeamLeaderSummaryForPartner(
       if (!isValidPartnerCode(rel.memberPartnerCode)) continue;
       if (cleanCode && rel.memberPartnerCode === cleanCode) continue;
 
-      const memberPartner = ledger.partners[rel.memberPartnerCode];
       const stats = memberStatsByCode.get(rel.memberPartnerCode) || {
         closingCount: 0,
         totalVolumeIdr: 0,
       };
+      if (
+        periodInfo.closed &&
+        rel.lockedAtMs > 0 &&
+        rel.lockedAtMs >= periodInfo.cutOffAtMs &&
+        stats.closingCount === 0
+      ) {
+        continue;
+      }
+
+      const memberPartner = ledger.partners[rel.memberPartnerCode];
       directMembersMap.set(rel.memberPartnerCode, {
         memberPartnerCode: rel.memberPartnerCode,
         memberUid: memberPartner?.partnerUid || rel.memberUid,
@@ -3081,6 +3237,14 @@ function buildTeamLeaderSummaryForPartner(
         closingCount: 0,
         totalVolumeIdr: 0,
       };
+      if (
+        periodInfo.closed &&
+        partner.createdAtMs > 0 &&
+        partner.createdAtMs >= periodInfo.cutOffAtMs &&
+        stats.closingCount === 0
+      ) {
+        continue;
+      }
       directMembersMap.set(partner.partnerCode, {
         memberPartnerCode: partner.partnerCode,
         memberUid: partner.partnerUid,
@@ -3104,17 +3268,334 @@ function buildTeamLeaderSummaryForPartner(
         (cleanUid && conf.leaderUid && conf.leaderUid === cleanUid) ||
         (cleanEmail && conf.leaderEmail && conf.leaderEmail === cleanEmail);
       if (!matchesLeader) continue;
+      const confPeriodKey = isValidMonthKey(conf.periodKey)
+        ? conf.periodKey
+        : getWibMonthKey(conf.confirmedAtMs);
+      if (confPeriodKey !== targetPeriodKey) continue;
       confirmationsByTierId[conf.tierId] = conf;
     }
 
     return computeTeamLeaderSummary({
+      period: periodInfo,
       myLeader,
       directMembers,
       duplications,
       confirmationsByTierId,
     });
   } catch {
-    return createEmptyTeamLeaderSummary();
+    return createEmptyTeamLeaderSummary(periodInfo);
+  }
+}
+
+function findPayoutSummaryForPartner(
+  ledger: AffiliateLedgerStore,
+  params: { partnerCode: string; partnerUid?: string; partnerEmail?: string }
+): AffiliateMonthlyPayrollPartnerItem["payoutSummary"] {
+  try {
+    const cleanUid = (params.partnerUid || "").trim();
+    const cleanEmail = normalizeEmail(params.partnerEmail);
+    const cleanCode = sanitizePartnerCode(params.partnerCode);
+    const matched =
+      (cleanUid ? ledger.payoutSettings[cleanUid] : undefined) ||
+      Object.values(ledger.payoutSettings || {}).find(
+        (item) =>
+          (cleanEmail && item.partnerEmail === cleanEmail) ||
+          (cleanCode && sanitizePartnerCode(item.partnerCode) === cleanCode)
+      );
+    if (!matched) return null;
+    return {
+      payoutType: matched.payoutType,
+      providerName: matched.providerName,
+      accountNumber: matched.accountNumber,
+      accountHolderName: matched.accountHolderName,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function collectObservedMonthKeys(
+  ledger: AffiliateLedgerStore,
+  nowMs = Date.now()
+): string[] {
+  const keys = new Set<string>([getWibMonthKey(nowMs)]);
+  try {
+    for (const closing of Object.values(ledger.closings || {})) {
+      if (closing.approvedAtMs > 0) {
+        keys.add(getWibMonthKey(closing.approvedAtMs));
+      }
+    }
+    for (const dup of Object.values(ledger.teamDuplications || {})) {
+      if (dup.approvedAtMs > 0) {
+        keys.add(getWibMonthKey(dup.approvedAtMs));
+      }
+    }
+    for (const conf of Object.values(ledger.teamBonusConfirmations || {})) {
+      if (isValidMonthKey(conf.periodKey)) {
+        keys.add(conf.periodKey.trim());
+      } else if (conf.confirmedAtMs > 0) {
+        keys.add(getWibMonthKey(conf.confirmedAtMs));
+      }
+    }
+    for (const mark of Object.values(ledger.monthlyPayrollMarks || {})) {
+      if (isValidMonthKey(mark.periodKey)) {
+        keys.add(mark.periodKey.trim());
+      }
+    }
+    for (const rec of Object.values(ledger.monthlyPayrollRecords || {})) {
+      if (isValidMonthKey(rec.periodKey)) {
+        keys.add(rec.periodKey.trim());
+      }
+    }
+  } catch {
+    // non-fatal period key scan fallback
+  }
+  return Array.from(keys).sort((a, b) => b.localeCompare(a));
+}
+
+function syncMonthlyPerformanceArchiveInLedger(
+  ledger: AffiliateLedgerStore,
+  nowMs = Date.now()
+): boolean {
+  let changed = false;
+  try {
+    if (!ledger.monthlyPayrollRecords) {
+      ledger.monthlyPayrollRecords = {};
+    }
+    if (!ledger.monthlyPayrollMarks) {
+      ledger.monthlyPayrollMarks = {};
+    }
+
+    const periodKeys = collectObservedMonthKeys(ledger, nowMs);
+    const activePeriodKey = getWibMonthKey(nowMs);
+
+    const allCodes = new Set<string>(Object.keys(ledger.partners || {}));
+    for (const closing of Object.values(ledger.closings || {})) {
+      if (isValidPartnerCode(closing.partnerCode)) allCodes.add(closing.partnerCode);
+    }
+    for (const attr of Object.values(ledger.attributions || {})) {
+      if (isValidPartnerCode(attr.partnerCode)) allCodes.add(attr.partnerCode);
+    }
+    for (const dup of Object.values(ledger.teamDuplications || {})) {
+      if (isValidPartnerCode(dup.leaderPartnerCode)) allCodes.add(dup.leaderPartnerCode);
+      if (isValidPartnerCode(dup.memberPartnerCode)) allCodes.add(dup.memberPartnerCode);
+    }
+    for (const rel of Object.values(ledger.teamRelations || {})) {
+      if (isValidPartnerCode(rel.leaderPartnerCode)) allCodes.add(rel.leaderPartnerCode);
+      if (isValidPartnerCode(rel.memberPartnerCode)) allCodes.add(rel.memberPartnerCode);
+    }
+
+    for (const periodKey of periodKeys) {
+      const win = getWibMonthWindow(periodKey, nowMs);
+      for (const code of allCodes) {
+        if (!isValidPartnerCode(code)) continue;
+        const meta = ledger.partners[code];
+        const partnerClosings = Object.values(ledger.closings || {}).filter(
+          (c) =>
+            c.partnerCode === code &&
+            c.status === "approved" &&
+            isTimestampInWibMonth(c.approvedAtMs, periodKey)
+        );
+        const personalClosingCount = partnerClosings.length;
+        const personalVolumeIdr = partnerClosings.reduce(
+          (sum, c) => sum + (c.planPriceIdr || 0),
+          0
+        );
+        const personalCommissionIdr = partnerClosings.reduce(
+          (sum, c) => sum + (c.commissionIdr || 0),
+          0
+        );
+
+        const partnerUid = meta?.partnerUid || partnerClosings[0]?.partnerUid || "";
+        const partnerEmail = meta?.partnerEmail || partnerClosings[0]?.partnerEmail || "";
+        const partnerName = meta?.partnerName || partnerClosings[0]?.partnerName || code;
+
+        const tl = buildTeamLeaderSummaryForPartner(ledger, {
+          partnerCode: code,
+          uid: partnerUid,
+          email: partnerEmail,
+          includePrivateEmails: true,
+          periodKey,
+          nowMs,
+        });
+
+        const payrollId = makeMonthlyPayrollId(periodKey, code);
+        const mark = ledger.monthlyPayrollMarks[payrollId];
+        const existingRecord = ledger.monthlyPayrollRecords[payrollId];
+
+        const hasActivity =
+          personalClosingCount > 0 ||
+          tl.teamClosingsCount > 0 ||
+          tl.totalConfirmedBonusIdr > 0 ||
+          tl.totalPendingBonusIdr > 0 ||
+          Boolean(mark);
+
+        const registeredByCutoff =
+          Boolean(meta) &&
+          (!meta.createdAtMs || meta.createdAtMs <= win.cutOffAtMs);
+
+        if (periodKey !== activePeriodKey && !hasActivity && !registeredByCutoff) {
+          continue;
+        }
+
+        const payrollStatus: AffiliateMonthlyPayrollStatus = mark?.paid
+          ? "Sudah Dibayar"
+          : win.closed
+            ? "Siap Penggajian"
+            : "Periode Berjalan";
+
+        const payoutSummary = findPayoutSummaryForPartner(ledger, {
+          partnerCode: code,
+          partnerUid,
+          partnerEmail,
+        });
+
+        const totalPayableIdr = personalCommissionIdr + tl.totalConfirmedBonusIdr;
+
+        const nextRecord: AffiliateMonthlyPayrollPartnerItem = {
+          id: payrollId,
+          periodKey,
+          periodLabel: win.label,
+          cutOffAtMs: win.cutOffAtMs,
+          cutOffLabel: win.cutOffLabel,
+          periodClosed: win.closed,
+          partnerCode: code,
+          partnerUid,
+          partnerEmail,
+          partnerName,
+          ...(meta?.partnerMemberNumber ? { partnerMemberNumber: meta.partnerMemberNumber } : {}),
+          payoutSummary,
+          personalClosingCount,
+          personalVolumeIdr,
+          personalCommissionIdr,
+          directMembersCount: tl.directMembers.length,
+          teamClosingsCount: tl.teamClosingsCount,
+          teamVolumeIdr: tl.teamVolumeIdr,
+          highestReachedTierId: tl.highestReachedTier?.tier.id ?? null,
+          highestReachedTierName: tl.highestReachedTier?.tier.name ?? null,
+          teamBonusStatus: tl.overallStatus,
+          teamConfirmedBonusIdr: tl.totalConfirmedBonusIdr,
+          teamPendingBonusIdr: tl.totalPendingBonusIdr,
+          teamTiers: tl.tiers,
+          totalPayableIdr,
+          payrollStatus,
+          paidAtMs: mark?.paid ? mark.paidAtMs : null,
+          paidBy: mark?.paid ? mark.paidBy : null,
+          ...(mark?.note ? { payrollNote: mark.note } : {}),
+          recordedAtMs: existingRecord?.recordedAtMs || nowMs,
+        };
+
+        if (
+          !existingRecord ||
+          existingRecord.periodClosed !== nextRecord.periodClosed ||
+          existingRecord.personalClosingCount !== nextRecord.personalClosingCount ||
+          existingRecord.personalVolumeIdr !== nextRecord.personalVolumeIdr ||
+          existingRecord.personalCommissionIdr !== nextRecord.personalCommissionIdr ||
+          existingRecord.teamClosingsCount !== nextRecord.teamClosingsCount ||
+          existingRecord.teamVolumeIdr !== nextRecord.teamVolumeIdr ||
+          existingRecord.teamConfirmedBonusIdr !== nextRecord.teamConfirmedBonusIdr ||
+          existingRecord.teamPendingBonusIdr !== nextRecord.teamPendingBonusIdr ||
+          existingRecord.payrollStatus !== nextRecord.payrollStatus ||
+          existingRecord.totalPayableIdr !== nextRecord.totalPayableIdr ||
+          existingRecord.directMembersCount !== nextRecord.directMembersCount ||
+          existingRecord.paidAtMs !== nextRecord.paidAtMs
+        ) {
+          ledger.monthlyPayrollRecords[payrollId] = nextRecord;
+          changed = true;
+        }
+      }
+    }
+  } catch {
+    return changed;
+  }
+  return changed;
+}
+
+function buildMonthlyPayrollPeriods(
+  ledger: AffiliateLedgerStore,
+  options: { includePrivateEmails: boolean; nowMs?: number }
+): AffiliateMonthlyPayrollPeriodSummary[] {
+  const nowMs =
+    typeof options.nowMs === "number" && Number.isFinite(options.nowMs) && options.nowMs > 0
+      ? options.nowMs
+      : Date.now();
+  try {
+    syncMonthlyPerformanceArchiveInLedger(ledger, nowMs);
+    const periodKeys = collectObservedMonthKeys(ledger, nowMs);
+    const recordsByPeriod = new Map<string, AffiliateMonthlyPayrollPartnerItem[]>();
+
+    for (const rec of Object.values(ledger.monthlyPayrollRecords || {})) {
+      const list = recordsByPeriod.get(rec.periodKey) || [];
+      list.push(
+        options.includePrivateEmails
+          ? rec
+          : {
+              ...rec,
+              partnerEmail: "",
+              payoutSummary: undefined,
+            }
+      );
+      recordsByPeriod.set(rec.periodKey, list);
+    }
+
+    return periodKeys.map((periodKey) => {
+      const period = getWibMonthWindow(periodKey, nowMs);
+      const records = (recordsByPeriod.get(periodKey) || []).sort((a, b) => {
+        if (b.totalPayableIdr !== a.totalPayableIdr) {
+          return b.totalPayableIdr - a.totalPayableIdr;
+        }
+        const aActivity = a.personalClosingCount + a.teamClosingsCount;
+        const bActivity = b.personalClosingCount + b.teamClosingsCount;
+        if (bActivity !== aActivity) return bActivity - aActivity;
+        return a.partnerCode.localeCompare(b.partnerCode);
+      });
+
+      let activePerformersCount = 0;
+      let totalPersonalClosings = 0;
+      let totalPersonalVolumeIdr = 0;
+      let totalPersonalCommissionIdr = 0;
+      let totalTeamClosings = 0;
+      let totalTeamVolumeIdr = 0;
+      let totalTeamConfirmedBonusIdr = 0;
+      let totalTeamPendingBonusIdr = 0;
+      let totalPayableIdr = 0;
+      let paidPartnersCount = 0;
+
+      for (const r of records) {
+        if (r.personalClosingCount > 0 || r.teamClosingsCount > 0 || r.totalPayableIdr > 0) {
+          activePerformersCount += 1;
+        }
+        totalPersonalClosings += r.personalClosingCount;
+        totalPersonalVolumeIdr += r.personalVolumeIdr;
+        totalPersonalCommissionIdr += r.personalCommissionIdr;
+        totalTeamClosings += r.teamClosingsCount;
+        totalTeamVolumeIdr += r.teamVolumeIdr;
+        totalTeamConfirmedBonusIdr += r.teamConfirmedBonusIdr;
+        totalTeamPendingBonusIdr += r.teamPendingBonusIdr;
+        totalPayableIdr += r.totalPayableIdr;
+        if (r.payrollStatus === "Sudah Dibayar") {
+          paidPartnersCount += 1;
+        }
+      }
+
+      return {
+        period,
+        partnerCount: records.length,
+        activePerformersCount,
+        totalPersonalClosings,
+        totalPersonalVolumeIdr,
+        totalPersonalCommissionIdr,
+        totalTeamClosings,
+        totalTeamVolumeIdr,
+        totalTeamConfirmedBonusIdr,
+        totalTeamPendingBonusIdr,
+        totalPayableIdr,
+        paidPartnersCount,
+        records,
+      };
+    });
+  } catch {
+    return [];
   }
 }
 
@@ -3437,6 +3918,7 @@ export async function approveAffiliateCommissionForAdminActivation(params: {
   try {
     reconcileTeamRelationsInLedger(ledger);
     syncTeamDuplicationsInLedger(ledger);
+    syncMonthlyPerformanceArchiveInLedger(ledger, nowMs);
   } catch {
     // non-fatal team performance duplication fallback
   }
@@ -3459,29 +3941,39 @@ export async function approveAffiliateCommissionForAdminActivation(params: {
 }
 
 export async function getAffiliateRecapForAdmin(
-  env: AffiliateEnv
+  env: AffiliateEnv,
+  nowMs = Date.now()
 ): Promise<AdminAffiliateRecapPayload> {
   const { ledger, storageMode, dataSources } = await discoverComprehensiveAffiliateState(env);
+  const targetNowMs =
+    typeof nowMs === "number" && Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  const activePeriodKey = getWibMonthKey(targetNowMs);
+  const activePeriod = getWibMonthWindow(activePeriodKey, targetNowMs);
 
   try {
     const relUpdated = reconcileTeamRelationsInLedger(ledger);
     const dupUpdated = syncTeamDuplicationsInLedger(ledger);
-    if (relUpdated || dupUpdated) {
+    const archiveUpdated = syncMonthlyPerformanceArchiveInLedger(ledger, targetNowMs);
+    if (relUpdated || dupUpdated || archiveUpdated) {
       await writeAffiliateLedger(env, ledger).catch(() => {});
     }
   } catch {
     // non-fatal team sync fallback
   }
 
-  const referralCountByPartner = new Map<string, Set<string>>();
+  const activeReferralCountByPartner = new Map<string, Set<string>>();
   for (const attr of Object.values(ledger.attributions)) {
-    const set = referralCountByPartner.get(attr.partnerCode) || new Set<string>();
+    if (!isTimestampInWibMonth(attr.capturedAtMs, activePeriodKey)) continue;
+    const set = activeReferralCountByPartner.get(attr.partnerCode) || new Set<string>();
     set.add(attr.buyerEmail);
-    referralCountByPartner.set(attr.partnerCode, set);
+    activeReferralCountByPartner.set(attr.partnerCode, set);
   }
 
-  const closingsByPartner = new Map<string, AffiliateServerClosingRecord[]>();
+  const lifetimeClosingsByPartner = new Map<string, AffiliateServerClosingRecord[]>();
+  const activeClosingsByPartner = new Map<string, AffiliateServerClosingRecord[]>();
   const allClosings: AffiliateServerClosingRecord[] = [];
+  const activePeriodAllClosings: AffiliateServerClosingRecord[] = [];
+
   for (const closing of Object.values(ledger.closings)) {
     const partnerMeta = ledger.partners[closing.partnerCode];
     const enriched: AffiliateServerClosingRecord = partnerMeta
@@ -3497,26 +3989,37 @@ export async function getAffiliateRecapForAdmin(
       : closing;
     allClosings.push(enriched);
 
-    const list = closingsByPartner.get(enriched.partnerCode) || [];
-    list.push(enriched);
-    closingsByPartner.set(enriched.partnerCode, list);
+    const lifetimeList = lifetimeClosingsByPartner.get(enriched.partnerCode) || [];
+    lifetimeList.push(enriched);
+    lifetimeClosingsByPartner.set(enriched.partnerCode, lifetimeList);
 
-    const refSet = referralCountByPartner.get(enriched.partnerCode) || new Set<string>();
-    refSet.add(enriched.buyerEmail || enriched.buyerUid || enriched.id);
-    referralCountByPartner.set(enriched.partnerCode, refSet);
+    if (isTimestampInWibMonth(enriched.approvedAtMs, activePeriodKey)) {
+      activePeriodAllClosings.push(enriched);
+      const activeList = activeClosingsByPartner.get(enriched.partnerCode) || [];
+      activeList.push(enriched);
+      activeClosingsByPartner.set(enriched.partnerCode, activeList);
+
+      const refSet =
+        activeReferralCountByPartner.get(enriched.partnerCode) || new Set<string>();
+      refSet.add(enriched.buyerEmail || enriched.buyerUid || enriched.id);
+      activeReferralCountByPartner.set(enriched.partnerCode, refSet);
+    }
   }
 
   allClosings.sort((a, b) => b.approvedAtMs - a.approvedAtMs);
+  activePeriodAllClosings.sort((a, b) => b.approvedAtMs - a.approvedAtMs);
 
   const allPartnerCodes = new Set<string>([
     ...Object.keys(ledger.partners),
-    ...Array.from(closingsByPartner.keys()),
-    ...Array.from(referralCountByPartner.keys()),
+    ...Array.from(lifetimeClosingsByPartner.keys()),
+    ...Array.from(activeReferralCountByPartner.keys()),
   ]);
 
   const partners: AffiliatePartnerSummaryItem[] = [];
   let totalVolumeIdr = 0;
   let totalCommissionIdr = 0;
+  let lifetimeVolumeIdr = 0;
+  let lifetimeCommissionIdr = 0;
   let partnersWithClosings = 0;
   let totalTeamLeaders = 0;
   let totalTeamDuplications = 0;
@@ -3526,36 +4029,52 @@ export async function getAffiliateRecapForAdmin(
   for (const code of allPartnerCodes) {
     if (!isValidPartnerCode(code)) continue;
     const meta = ledger.partners[code];
-    const partnerClosings = (closingsByPartner.get(code) || []).sort(
+    const lifetimePartnerClosings = (lifetimeClosingsByPartner.get(code) || []).sort(
       (a, b) => b.approvedAtMs - a.approvedAtMs
     );
-    const partnerVolume = partnerClosings.reduce(
+    const activePartnerClosings = (activeClosingsByPartner.get(code) || []).sort(
+      (a, b) => b.approvedAtMs - a.approvedAtMs
+    );
+
+    const activeVolume = activePartnerClosings.reduce(
       (sum, item) => sum + (item.planPriceIdr || 0),
       0
     );
-    const partnerCommission = partnerClosings.reduce(
+    const activeCommission = activePartnerClosings.reduce(
+      (sum, item) => sum + (item.commissionIdr || 0),
+      0
+    );
+    const lifetimePartnerVolume = lifetimePartnerClosings.reduce(
+      (sum, item) => sum + (item.planPriceIdr || 0),
+      0
+    );
+    const lifetimePartnerCommission = lifetimePartnerClosings.reduce(
       (sum, item) => sum + (item.commissionIdr || 0),
       0
     );
 
-    if (partnerClosings.length > 0) {
+    if (activePartnerClosings.length > 0) {
       partnersWithClosings += 1;
     }
-    totalVolumeIdr += partnerVolume;
-    totalCommissionIdr += partnerCommission;
+    totalVolumeIdr += activeVolume;
+    totalCommissionIdr += activeCommission;
+    lifetimeVolumeIdr += lifetimePartnerVolume;
+    lifetimeCommissionIdr += lifetimePartnerCommission;
 
     const registeredAtMs =
       meta?.createdAtMs && meta.createdAtMs > 0
         ? meta.createdAtMs
         : meta?.updatedAtMs && meta.updatedAtMs > 0
           ? meta.updatedAtMs
-          : partnerClosings[partnerClosings.length - 1]?.createdAtMs || null;
+          : lifetimePartnerClosings[lifetimePartnerClosings.length - 1]?.createdAtMs || null;
 
     const teamLeader = buildTeamLeaderSummaryForPartner(ledger, {
       partnerCode: code,
-      uid: meta?.partnerUid || partnerClosings[0]?.partnerUid || "",
-      email: meta?.partnerEmail || partnerClosings[0]?.partnerEmail || "",
+      uid: meta?.partnerUid || lifetimePartnerClosings[0]?.partnerUid || "",
+      email: meta?.partnerEmail || lifetimePartnerClosings[0]?.partnerEmail || "",
       includePrivateEmails: true,
+      periodKey: activePeriodKey,
+      nowMs: targetNowMs,
     });
     if (teamLeader.directMembers.length > 0 || teamLeader.teamClosingsCount > 0) {
       totalTeamLeaders += 1;
@@ -3568,20 +4087,24 @@ export async function getAffiliateRecapForAdmin(
 
     partners.push({
       partnerCode: code,
-      partnerUid: meta?.partnerUid || partnerClosings[0]?.partnerUid || "",
-      partnerEmail: meta?.partnerEmail || partnerClosings[0]?.partnerEmail || "",
-      partnerName: meta?.partnerName || partnerClosings[0]?.partnerName || code,
+      partnerUid: meta?.partnerUid || lifetimePartnerClosings[0]?.partnerUid || "",
+      partnerEmail: meta?.partnerEmail || lifetimePartnerClosings[0]?.partnerEmail || "",
+      partnerName: meta?.partnerName || lifetimePartnerClosings[0]?.partnerName || code,
       partnerSequence: meta?.partnerSequence,
       partnerMemberNumber: meta?.partnerMemberNumber,
       status: meta?.active === false ? "inactive" : "active",
       registeredAtMs,
       commissionRate: AFFILIATE_DEFAULT_COMMISSION_RATE,
-      closingCount: partnerClosings.length,
-      referredUserCount: referralCountByPartner.get(code)?.size || partnerClosings.length,
-      totalVolumeIdr: partnerVolume,
-      totalCommissionIdr: partnerCommission,
-      lastClosingAtMs: partnerClosings[0]?.approvedAtMs || null,
-      closings: partnerClosings,
+      closingCount: activePartnerClosings.length,
+      referredUserCount:
+        activeReferralCountByPartner.get(code)?.size || activePartnerClosings.length,
+      totalVolumeIdr: activeVolume,
+      totalCommissionIdr: activeCommission,
+      lifetimeClosingCount: lifetimePartnerClosings.length,
+      lifetimeVolumeIdr: lifetimePartnerVolume,
+      lifetimeCommissionIdr: lifetimePartnerCommission,
+      lastClosingAtMs: activePartnerClosings[0]?.approvedAtMs || null,
+      closings: activePartnerClosings,
       teamLeader,
     });
   }
@@ -3611,15 +4134,24 @@ export async function getAffiliateRecapForAdmin(
     }
   }
 
+  const monthlyPayroll = buildMonthlyPayrollPeriods(ledger, {
+    includePrivateEmails: true,
+    nowMs: targetNowMs,
+  });
+
   return {
     storageMode,
     dataSources,
+    activePeriod,
     totals: {
       totalPartners: partners.length,
       partnersWithClosings,
-      totalClosings: allClosings.length,
+      totalClosings: activePeriodAllClosings.length,
       totalVolumeIdr,
       totalCommissionIdr,
+      lifetimeClosings: allClosings.length,
+      lifetimeVolumeIdr,
+      lifetimeCommissionIdr,
       pendingWithdrawalsCount,
       pendingWithdrawalsIdr,
       totalTeamLeaders,
@@ -3628,9 +4160,10 @@ export async function getAffiliateRecapForAdmin(
       pendingTeamBonusConfirmations,
     },
     partners,
-    recentClosings: allClosings.slice(0, 50),
+    recentClosings: activePeriodAllClosings.slice(0, 50),
     withdrawals,
-    fetchedAt: new Date().toISOString(),
+    monthlyPayroll,
+    fetchedAt: new Date(targetNowMs).toISOString(),
   };
 }
 
@@ -3903,11 +4436,14 @@ export async function confirmTeamLeaderBonusByAdmin(params: {
   env: AffiliateEnv;
   leaderPartnerCode: string;
   tierId: TeamTierId;
+  periodKey?: string;
   confirmedBy?: string;
   note?: string;
+  nowMs?: number;
 }): Promise<{
   confirmation: AffiliateTeamBonusConfirmationRecord;
   teamLeader: TeamLeaderSummaryPayload;
+  periodKey: string;
   storageMode: "supabase" | "memory";
 }> {
   const leaderCode = sanitizePartnerCode(params.leaderPartnerCode);
@@ -3917,6 +4453,14 @@ export async function confirmTeamLeaderBonusByAdmin(params: {
   if (!isValidTeamTierId(params.tierId)) {
     throw new Error("Tier bonus Team Leader tidak valid.");
   }
+
+  const targetNowMs =
+    typeof params.nowMs === "number" && Number.isFinite(params.nowMs) && params.nowMs > 0
+      ? params.nowMs
+      : Date.now();
+  const targetPeriodKey = isValidMonthKey(params.periodKey)
+    ? params.periodKey.trim()
+    : getWibMonthKey(targetNowMs);
 
   const { ledger } = await discoverComprehensiveAffiliateState(params.env);
   try {
@@ -3932,25 +4476,27 @@ export async function confirmTeamLeaderBonusByAdmin(params: {
     uid: leaderPartner?.partnerUid,
     email: leaderPartner?.partnerEmail,
     includePrivateEmails: true,
+    periodKey: targetPeriodKey,
+    nowMs: targetNowMs,
   });
 
   const tierItem = teamLeaderSummary.tiers.find((t) => t.tier.id === params.tierId);
   if (!tierItem || !tierItem.reached) {
     throw new Error(
-      `Mitra ${leaderCode} belum memenuhi target ${getTeamTierById(params.tierId).name}.`
+      `Mitra ${leaderCode} belum memenuhi target ${getTeamTierById(params.tierId).name} pada periode ${getWibMonthWindow(targetPeriodKey, targetNowMs).label}.`
     );
   }
 
   if (!ledger.teamBonusConfirmations) {
     ledger.teamBonusConfirmations = {};
   }
-  const id = makeTeamBonusConfirmationId(leaderCode, params.tierId);
+  const id = makeTeamBonusConfirmationId(leaderCode, params.tierId, targetPeriodKey);
   const existing = ledger.teamBonusConfirmations[id];
-  const nowMs = Date.now();
   const cleanNote = typeof params.note === "string" ? params.note.trim().slice(0, 200) : "";
 
   const confirmation: AffiliateTeamBonusConfirmationRecord = existing || {
     id,
+    periodKey: targetPeriodKey,
     leaderPartnerCode: leaderCode,
     leaderUid: leaderPartner?.partnerUid || "",
     leaderEmail: leaderPartner?.partnerEmail || "",
@@ -3958,12 +4504,13 @@ export async function confirmTeamLeaderBonusByAdmin(params: {
     tierId: params.tierId,
     tierName: tierItem.tier.name,
     bonusAmountIdr: tierItem.tier.bonusAmountIdr,
-    confirmedAtMs: nowMs,
+    confirmedAtMs: targetNowMs,
     confirmedBy: (params.confirmedBy || "Admin").trim().slice(0, 80) || "Admin",
     ...(cleanNote ? { note: cleanNote } : {}),
   };
 
   ledger.teamBonusConfirmations[id] = confirmation;
+  syncMonthlyPerformanceArchiveInLedger(ledger, targetNowMs);
   const storageMode = await writeAffiliateLedger(params.env, ledger);
 
   const updatedSummary = buildTeamLeaderSummaryForPartner(ledger, {
@@ -3971,11 +4518,71 @@ export async function confirmTeamLeaderBonusByAdmin(params: {
     uid: leaderPartner?.partnerUid,
     email: leaderPartner?.partnerEmail,
     includePrivateEmails: true,
+    periodKey: targetPeriodKey,
+    nowMs: targetNowMs,
   });
 
   return {
     confirmation,
     teamLeader: updatedSummary,
+    periodKey: targetPeriodKey,
+    storageMode,
+  };
+}
+
+export async function markMonthlyPayrollPaidByAdmin(params: {
+  env: AffiliateEnv;
+  periodKey: string;
+  partnerCode: string;
+  paid: boolean;
+  paidBy?: string;
+  note?: string;
+  nowMs?: number;
+}): Promise<{
+  mark: AffiliateMonthlyPayrollMarkRecord;
+  record: AffiliateMonthlyPayrollPartnerItem | null;
+  storageMode: "supabase" | "memory";
+}> {
+  if (!isValidMonthKey(params.periodKey)) {
+    throw new Error("Format periode bulan penggajian tidak valid (YYYY-MM).");
+  }
+  const periodKey = params.periodKey.trim();
+  const partnerCode = sanitizePartnerCode(params.partnerCode);
+  if (!isValidPartnerCode(partnerCode)) {
+    throw new Error("Kode mitra tidak valid untuk pencatatan penggajian.");
+  }
+
+  const targetNowMs =
+    typeof params.nowMs === "number" && Number.isFinite(params.nowMs) && params.nowMs > 0
+      ? params.nowMs
+      : Date.now();
+  const { ledger } = await discoverComprehensiveAffiliateState(params.env);
+  if (!ledger.monthlyPayrollMarks) {
+    ledger.monthlyPayrollMarks = {};
+  }
+
+  const id = makeMonthlyPayrollId(periodKey, partnerCode);
+  const cleanNote = typeof params.note === "string" ? params.note.trim().slice(0, 200) : "";
+  const paidBy = (params.paidBy || "Admin").trim().slice(0, 80) || "Admin";
+
+  const mark: AffiliateMonthlyPayrollMarkRecord = {
+    id,
+    periodKey,
+    partnerCode,
+    paid: Boolean(params.paid),
+    paidAtMs: params.paid ? targetNowMs : null,
+    paidBy: params.paid ? paidBy : null,
+    ...(cleanNote ? { note: cleanNote } : {}),
+    updatedAtMs: targetNowMs,
+  };
+
+  ledger.monthlyPayrollMarks[id] = mark;
+  syncMonthlyPerformanceArchiveInLedger(ledger, targetNowMs);
+  const storageMode = await writeAffiliateLedger(params.env, ledger);
+
+  return {
+    mark,
+    record: ledger.monthlyPayrollRecords?.[id] || null,
     storageMode,
   };
 }
@@ -3984,26 +4591,38 @@ export async function getOwnAffiliateClosingsForPartner(params: {
   env: AffiliateEnv;
   uid: string;
   email: string;
+  nowMs?: number;
 }): Promise<{
   partnerCode: string | null;
   partnerSequence: number | null;
   partnerMemberNumber: string | null;
   partnerName: string | null;
   partnerRegisteredAtMs: number | null;
+  activePeriod: MonthlyPerformancePeriodInfo;
   closings: OwnPartnerClosingPublicItem[];
+  activePeriodClosings: OwnPartnerClosingPublicItem[];
   payoutSetting: AffiliatePayoutSettingRecord | null;
   withdrawals: AffiliateWithdrawalRecord[];
   teamLeader: TeamLeaderSummaryPayload;
+  monthlyHistory: PartnerMonthlyHistoryItem[];
   storageMode: "supabase" | "memory";
 }> {
   const cleanUid = (params.uid || "").trim();
   const cleanEmail = normalizeEmail(params.email);
+  const targetNowMs =
+    typeof params.nowMs === "number" && Number.isFinite(params.nowMs) && params.nowMs > 0
+      ? params.nowMs
+      : Date.now();
+  const activePeriodKey = getWibMonthKey(targetNowMs);
+  const activePeriod = getWibMonthWindow(activePeriodKey, targetNowMs);
+
   const { ledger, storageMode } = await discoverComprehensiveAffiliateState(params.env);
 
   try {
     const relUpdated = reconcileTeamRelationsInLedger(ledger);
     const dupUpdated = syncTeamDuplicationsInLedger(ledger);
-    if (relUpdated || dupUpdated) {
+    const archiveUpdated = syncMonthlyPerformanceArchiveInLedger(ledger, targetNowMs);
+    if (relUpdated || dupUpdated || archiveUpdated) {
       await writeAffiliateLedger(params.env, ledger).catch(() => {});
     }
   } catch {
@@ -4040,6 +4659,10 @@ export async function getOwnAffiliateClosingsForPartner(params: {
   }
 
   closings.sort((a, b) => b.approvedAtMs - a.approvedAtMs);
+  const activePeriodClosings = closings.filter((c) =>
+    isTimestampInWibMonth(c.approvedAtMs, activePeriodKey)
+  );
+
   const firstCode = Array.from(matchedPartnerCodes)[0] || null;
   const matchedPartner =
     (firstCode ? ledger.partners[firstCode] : undefined) ||
@@ -4072,7 +4695,39 @@ export async function getOwnAffiliateClosingsForPartner(params: {
     uid: cleanUid,
     email: cleanEmail,
     includePrivateEmails: false,
+    periodKey: activePeriodKey,
+    nowMs: targetNowMs,
   });
+
+  const monthlyHistory: PartnerMonthlyHistoryItem[] = [];
+  if (resolvedPartnerCode) {
+    const periods = buildMonthlyPayrollPeriods(ledger, {
+      includePrivateEmails: false,
+      nowMs: targetNowMs,
+    });
+    for (const periodSummary of periods) {
+      const rec = periodSummary.records.find(
+        (r) => r.partnerCode === resolvedPartnerCode
+      );
+      if (!rec) continue;
+      monthlyHistory.push({
+        period: periodSummary.period,
+        personalClosingCount: rec.personalClosingCount,
+        personalVolumeIdr: rec.personalVolumeIdr,
+        personalCommissionIdr: rec.personalCommissionIdr,
+        directMembersCount: rec.directMembersCount,
+        teamClosingsCount: rec.teamClosingsCount,
+        teamVolumeIdr: rec.teamVolumeIdr,
+        highestReachedTierName: rec.highestReachedTierName,
+        teamBonusStatus: rec.teamBonusStatus,
+        teamConfirmedBonusIdr: rec.teamConfirmedBonusIdr,
+        teamPendingBonusIdr: rec.teamPendingBonusIdr,
+        totalPayableIdr: rec.totalPayableIdr,
+        payrollStatus: rec.payrollStatus,
+        paidAtMs: rec.paidAtMs,
+      });
+    }
+  }
 
   return {
     partnerCode: resolvedPartnerCode,
@@ -4080,10 +4735,13 @@ export async function getOwnAffiliateClosingsForPartner(params: {
     partnerMemberNumber: matchedPartner?.partnerMemberNumber ?? null,
     partnerName: matchedPartner?.partnerName ?? null,
     partnerRegisteredAtMs: matchedPartner?.createdAtMs ?? null,
+    activePeriod,
     closings,
+    activePeriodClosings,
     payoutSetting,
     withdrawals,
     teamLeader,
+    monthlyHistory,
     storageMode,
   };
 }

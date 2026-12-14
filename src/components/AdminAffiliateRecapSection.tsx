@@ -4,11 +4,13 @@ import {
   Award,
   BadgePercent,
   Banknote,
+  Calendar,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
+  Download,
   Handshake,
   Layers,
   Loader2,
@@ -21,10 +23,12 @@ import {
 } from "lucide-react";
 import type {
   AdminAffiliateRecapPayload,
+  AffiliateMonthlyPayrollPeriodSummary,
   AffiliateWithdrawalRecord,
   AffiliateWithdrawalStatus,
   TeamTierId,
 } from "../../shared/affiliate";
+import { getWibMonthKey, getWibMonthWindow } from "../../shared/teamLeader";
 import { buildAffiliateShareUrl, formatIdrCurrency } from "../utils/affiliateReferral";
 
 interface AdminAffiliateRecapSectionProps {
@@ -40,9 +44,16 @@ interface AdminAffiliateRecapSectionProps {
   updatingWithdrawalId?: string | null;
   onConfirmTeamBonus?: (
     leaderPartnerCode: string,
-    tierId: TeamTierId
+    tierId: TeamTierId,
+    periodKey?: string
   ) => Promise<void>;
   confirmingTeamBonusKey?: string | null;
+  onMarkPayrollPaid?: (
+    periodKey: string,
+    partnerCode: string,
+    paid: boolean
+  ) => Promise<void>;
+  markingPayrollKey?: string | null;
 }
 
 function formatClosingDateId(ms: number | null | undefined): string {
@@ -107,6 +118,82 @@ function shortenUid(uid: string): string {
   return `${clean.slice(0, 6)}...${clean.slice(-4)}`;
 }
 
+function escapeCsvCell(value: string | number | null | undefined): string {
+  const str = String(value ?? "");
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function downloadPayrollCsv(periodSummary: AffiliateMonthlyPayrollPeriodSummary): void {
+  try {
+    const header = [
+      "Periode",
+      "Cut-Off WIB",
+      "Nama Mitra",
+      "Email",
+      "Kode Referral",
+      "NIK Mitra",
+      "Closing Pribadi",
+      "Omzet Pribadi (IDR)",
+      "Komisi Pribadi 20% (IDR)",
+      "Anggota Tim",
+      "Closing Tim",
+      "Omzet Tim (IDR)",
+      "Tier Tertinggi",
+      "Status Bonus Tim",
+      "Bonus Tim Terkonfirmasi (IDR)",
+      "Bonus Tim Menunggu Konfirmasi (IDR)",
+      "Total Hak Penggajian (IDR)",
+      "Tujuan Rekening / E-Wallet",
+      "Status Penggajian",
+      "Waktu Dibayar",
+    ];
+    const rows = periodSummary.records.map((rec) => {
+      const payoutLabel = rec.payoutSummary
+        ? `${rec.payoutSummary.payoutType === "ewallet" ? "E-Wallet" : "Bank"} ${rec.payoutSummary.providerName} - ${rec.payoutSummary.accountNumber} a.n. ${rec.payoutSummary.accountHolderName}`
+        : "Belum disimpan mitra";
+      return [
+        periodSummary.period.label,
+        periodSummary.period.cutOffLabel,
+        rec.partnerName,
+        rec.partnerEmail,
+        `?href:${rec.partnerCode}`,
+        rec.partnerMemberNumber || "",
+        rec.personalClosingCount,
+        rec.personalVolumeIdr,
+        rec.personalCommissionIdr,
+        rec.directMembersCount,
+        rec.teamClosingsCount,
+        rec.teamVolumeIdr,
+        rec.highestReachedTierName || "-",
+        rec.teamBonusStatus,
+        rec.teamConfirmedBonusIdr,
+        rec.teamPendingBonusIdr,
+        rec.totalPayableIdr,
+        payoutLabel,
+        rec.payrollStatus,
+        rec.paidAtMs ? formatClosingDateId(rec.paidAtMs) : "-",
+      ]
+        .map(escapeCsvCell)
+        .join(",");
+    });
+    const csvContent = `\uFEFF${header.map(escapeCsvCell).join(",")}\n${rows.join("\n")}`;
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `rekap-penggajian-superlingo-${periodSummary.period.periodKey}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    // ignore download errors safely
+  }
+}
+
 export function AdminAffiliateRecapSection({
   recap,
   loading,
@@ -116,10 +203,24 @@ export function AdminAffiliateRecapSection({
   updatingWithdrawalId,
   onConfirmTeamBonus,
   confirmingTeamBonusKey,
+  onMarkPayrollPaid,
+  markingPayrollKey,
 }: AdminAffiliateRecapSectionProps) {
   const [expandedPartnerCode, setExpandedPartnerCode] = useState<string | null>(null);
-  const [adminViewTab, setAdminViewTab] = useState<"partners" | "team" | "withdrawals">("partners");
+  const [adminViewTab, setAdminViewTab] = useState<
+    "partners" | "team" | "payroll" | "withdrawals"
+  >("partners");
+  const [selectedPayrollPeriodKey, setSelectedPayrollPeriodKey] = useState<string>("");
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+
+  const activePeriod =
+    recap?.activePeriod ?? getWibMonthWindow(getWibMonthKey());
+  const monthlyPayroll = recap?.monthlyPayroll ?? [];
+  const resolvedPayrollPeriod =
+    monthlyPayroll.find((p) => p.period.periodKey === selectedPayrollPeriodKey) ??
+    monthlyPayroll.find((p) => p.period.closed) ??
+    monthlyPayroll[0] ??
+    null;
 
   const totals = recap?.totals ?? {
     totalPartners: 0,
@@ -208,6 +309,30 @@ export function AdminAffiliateRecapSection({
         </div>
       )}
 
+      {/* Monthly Cut-Off Policy Banner */}
+      <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+        <div className="flex items-start gap-2 text-sky-950 min-w-0">
+          <Calendar className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+          <p className="leading-relaxed">
+            <strong>Periode Aktif: {activePeriod.label}</strong>{" "}
+            <span className="text-sky-800 tabular-nums">
+              (Cut-off {activePeriod.cutOffLabel})
+            </span>{" "}
+            <span className="text-slate-600">
+              · Performa pribadi &amp; Team Leader direset otomatis tiap akhir bulan pukul 24:00 WIB, sedangkan seluruh arsip bulanan tersimpan di tab{" "}
+              <button
+                type="button"
+                onClick={() => setAdminViewTab("payroll")}
+                className="font-bold text-sky-700 underline underline-offset-2 cursor-pointer"
+              >
+                Rekap Bulanan &amp; Penggajian
+              </button>
+              .
+            </span>
+          </p>
+        </div>
+      </div>
+
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1">
@@ -219,7 +344,7 @@ export function AdminAffiliateRecapSection({
             {totals.totalPartners}
           </p>
           <p className="text-[11px] text-slate-500 tabular-nums">
-            {totals.partnersWithClosings} punya closing
+            {totals.partnersWithClosings} closing bulan ini
             {partnersWithoutClosings > 0 ? ` · ${partnersWithoutClosings} belum closing` : ""}
           </p>
         </div>
@@ -227,34 +352,49 @@ export function AdminAffiliateRecapSection({
         <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1">
           <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
             <TrendingUp className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-            <span>Total Closing Sah</span>
+            <span>Closing ({activePeriod.shortLabel})</span>
           </div>
           <p className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums">
             {totals.totalClosings}
           </p>
-          <p className="text-[11px] text-slate-500">Paket Premium aktif</p>
+          <p className="text-[11px] text-slate-500 tabular-nums">
+            {typeof totals.lifetimeClosings === "number" &&
+            totals.lifetimeClosings !== totals.totalClosings
+              ? `Akumulasi total: ${totals.lifetimeClosings} closing`
+              : "Paket Premium aktif"}
+          </p>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1">
           <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
             <BadgePercent className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-            <span>Omzet Closing Mitra</span>
+            <span>Omzet ({activePeriod.shortLabel})</span>
           </div>
           <p className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums">
             {formatIdrCurrency(totals.totalVolumeIdr)}
           </p>
-          <p className="text-[11px] text-slate-500">Total nilai paket tervalidasi</p>
+          <p className="text-[11px] text-slate-500 tabular-nums">
+            {typeof totals.lifetimeVolumeIdr === "number" &&
+            totals.lifetimeVolumeIdr !== totals.totalVolumeIdr
+              ? `Total: ${formatIdrCurrency(totals.lifetimeVolumeIdr)}`
+              : "Nilai paket tervalidasi"}
+          </p>
         </div>
 
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5 space-y-1">
           <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-800">
             <Wallet className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            <span>Total Komisi 20%</span>
+            <span>Komisi 20% ({activePeriod.shortLabel})</span>
           </div>
           <p className="text-lg sm:text-xl font-extrabold text-emerald-800 tabular-nums">
             {formatIdrCurrency(totals.totalCommissionIdr)}
           </p>
-          <p className="text-[11px] text-emerald-700">Disetujui otomatis</p>
+          <p className="text-[11px] text-emerald-700 tabular-nums">
+            {typeof totals.lifetimeCommissionIdr === "number" &&
+            totals.lifetimeCommissionIdr !== totals.totalCommissionIdr
+              ? `Akumulasi: ${formatIdrCurrency(totals.lifetimeCommissionIdr)}`
+              : "Disetujui otomatis"}
+          </p>
         </div>
 
         <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5 space-y-1 col-span-2 lg:col-span-1">
@@ -294,6 +434,17 @@ export function AdminAffiliateRecapSection({
           }`}
         >
           Team Leader &amp; Bonus Tim ({teamLeaders.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setAdminViewTab("payroll")}
+          className={`px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors whitespace-nowrap ${
+            adminViewTab === "payroll"
+              ? "bg-white text-slate-900 shadow-xs"
+              : "text-slate-600 hover:text-slate-900"
+          }`}
+        >
+          Rekap Bulanan &amp; Penggajian ({monthlyPayroll.length})
         </button>
         <button
           type="button"
@@ -410,8 +561,11 @@ export function AdminAffiliateRecapSection({
                     {/* Tier Target Progress & Admin Confirmation */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                       {tl.tiers.map((tierItem) => {
-                        const actionKey = `${partner.partnerCode}::${tierItem.tier.id}`;
-                        const isConfirming = confirmingTeamBonusKey === actionKey;
+                        const periodActionKey = `${activePeriod.periodKey}::${partner.partnerCode}::${tierItem.tier.id}`;
+                        const legacyActionKey = `${partner.partnerCode}::${tierItem.tier.id}`;
+                        const isConfirming =
+                          confirmingTeamBonusKey === periodActionKey ||
+                          confirmingTeamBonusKey === legacyActionKey;
                         return (
                           <div
                             key={tierItem.tier.id}
@@ -456,7 +610,8 @@ export function AdminAffiliateRecapSection({
                                   onClick={() =>
                                     void onConfirmTeamBonus(
                                       partner.partnerCode,
-                                      tierItem.tier.id
+                                      tierItem.tier.id,
+                                      activePeriod.periodKey
                                     )
                                   }
                                   className="min-h-[30px] px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
@@ -546,6 +701,408 @@ export function AdminAffiliateRecapSection({
                 );
               })}
             </div>
+          )}
+        </div>
+      ) : adminViewTab === "payroll" ? (
+        <div className="space-y-4">
+          {!resolvedPayrollPeriod ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 text-center space-y-1">
+              <p className="text-xs sm:text-sm font-bold text-slate-800">
+                Belum ada arsip rekap performa bulanan tercatat
+              </p>
+              <p className="text-xs text-slate-500">
+                Setelah mitra terdaftar atau memiliki closing pribadi maupun tim, rekap performa bulanan untuk penggajian akan otomatis terekam di sini.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <label
+                    htmlFor="admin-payroll-period-select"
+                    className="text-xs font-extrabold text-slate-700 whitespace-nowrap"
+                  >
+                    Periode Penggajian:
+                  </label>
+                  <select
+                    id="admin-payroll-period-select"
+                    value={resolvedPayrollPeriod.period.periodKey}
+                    onChange={(e) => setSelectedPayrollPeriodKey(e.target.value)}
+                    className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-900"
+                  >
+                    {monthlyPayroll.map((p) => (
+                      <option key={p.period.periodKey} value={p.period.periodKey}>
+                        {p.period.label} ({p.period.closed ? "Sudah Cut-Off · Siap Penggajian" : "Periode Berjalan"})
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                    Cut-off: {resolvedPayrollPeriod.period.cutOffLabel}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => downloadPayrollCsv(resolvedPayrollPeriod)}
+                  className="min-h-[36px] px-3.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 self-start md:self-auto cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 text-sky-600" />
+                  <span>Export CSV Penggajian</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-0.5">
+                  <p className="text-[11px] font-bold text-slate-500">Mitra Berperforma</p>
+                  <p className="text-lg font-extrabold text-slate-900">
+                    {resolvedPayrollPeriod.activePerformersCount} / {resolvedPayrollPeriod.partnerCount}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Memiliki closing pribadi atau tim
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-0.5">
+                  <p className="text-[11px] font-bold text-slate-500">Komisi Pribadi (20%)</p>
+                  <p className="text-lg font-extrabold text-slate-900">
+                    {formatIdrCurrency(resolvedPayrollPeriod.totalPersonalCommissionIdr)}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {resolvedPayrollPeriod.totalPersonalClosings} closing sah
+                  </p>
+                </div>
+                <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-3 space-y-0.5">
+                  <p className="text-[11px] font-bold text-sky-900">Bonus Team Leader</p>
+                  <p className="text-lg font-extrabold text-sky-950">
+                    {formatIdrCurrency(resolvedPayrollPeriod.totalTeamConfirmedBonusIdr)}
+                  </p>
+                  <p className="text-[11px] text-sky-800">
+                    {resolvedPayrollPeriod.totalTeamPendingBonusIdr > 0
+                      ? `Pending konfirmasi: ${formatIdrCurrency(resolvedPayrollPeriod.totalTeamPendingBonusIdr)}`
+                      : `${resolvedPayrollPeriod.totalTeamClosings} closing tim`}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-0.5">
+                  <p className="text-[11px] font-bold text-emerald-800">Total Hak Penggajian</p>
+                  <p className="text-lg font-extrabold text-emerald-900">
+                    {formatIdrCurrency(resolvedPayrollPeriod.totalPayableIdr)}
+                  </p>
+                  <p className="text-[11px] text-emerald-700">
+                    {resolvedPayrollPeriod.paidPartnersCount} / {resolvedPayrollPeriod.partnerCount} mitra dibayar
+                  </p>
+                </div>
+              </div>
+
+              {resolvedPayrollPeriod.records.length === 0 ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 text-center text-xs text-slate-500">
+                  Belum ada catatan performa mitra pada periode ini.
+                </div>
+              ) : (
+                <>
+                  {/* Desktop Payroll Table */}
+                  <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                          <th className="py-3 px-4">Mitra</th>
+                          <th className="py-3 px-4">Performa Pribadi</th>
+                          <th className="py-3 px-4">Performa Team Leader</th>
+                          <th className="py-3 px-4">Rekening / E-Wallet</th>
+                          <th className="py-3 px-4 text-right">Total Hak &amp; Penggajian</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-xs">
+                        {resolvedPayrollPeriod.records.map((rec) => {
+                          const markKey = `${rec.periodKey}::${rec.partnerCode}`;
+                          const isMarking = markingPayrollKey === markKey;
+                          const isPaid = rec.payrollStatus === "Sudah Dibayar";
+                          const unconfirmedReachedTiers = rec.teamTiers.filter(
+                            (t) => t.reached && !t.confirmed
+                          );
+                          return (
+                            <tr key={rec.id} className="hover:bg-slate-50/70 align-top">
+                              <td className="py-3 px-4 space-y-0.5">
+                                <p className="font-bold text-slate-900 text-sm">{rec.partnerName}</p>
+                                <p className="font-mono text-[11px] font-bold text-sky-700">
+                                  ?href:{rec.partnerCode}
+                                </p>
+                                {rec.partnerEmail && (
+                                  <p className="text-[11px] text-slate-500 break-all">
+                                    {rec.partnerEmail}
+                                  </p>
+                                )}
+                                {rec.partnerMemberNumber && (
+                                  <p className="text-[11px] font-mono text-slate-400">
+                                    NIK: {rec.partnerMemberNumber}
+                                  </p>
+                                )}
+                              </td>
+
+                              <td className="py-3 px-4 tabular-nums space-y-0.5">
+                                <p className="font-bold text-slate-900">
+                                  {rec.personalClosingCount} closing
+                                </p>
+                                <p className="text-[11px] text-slate-500">
+                                  Omzet {formatIdrCurrency(rec.personalVolumeIdr)}
+                                </p>
+                                <p className="font-extrabold text-emerald-700">
+                                  +{formatIdrCurrency(rec.personalCommissionIdr)}
+                                </p>
+                              </td>
+
+                              <td className="py-3 px-4 tabular-nums space-y-1">
+                                <p className="font-bold text-slate-900">
+                                  {rec.directMembersCount} anggota · {rec.teamClosingsCount} closing tim
+                                </p>
+                                <p className="text-[11px] text-slate-500">
+                                  Omzet tim {formatIdrCurrency(rec.teamVolumeIdr)}
+                                </p>
+                                <p className="text-[11px] font-bold text-sky-800">
+                                  Bonus terkonfirmasi: {formatIdrCurrency(rec.teamConfirmedBonusIdr)}
+                                  {rec.highestReachedTierName ? ` · ${rec.highestReachedTierName}` : ""}
+                                </p>
+                                {unconfirmedReachedTiers.length > 0 && onConfirmTeamBonus && (
+                                  <div className="flex flex-wrap gap-1.5 pt-1">
+                                    {unconfirmedReachedTiers.map((tierItem) => {
+                                      const confirmKey = `${rec.periodKey}::${rec.partnerCode}::${tierItem.tier.id}`;
+                                      const isConfirming = confirmingTeamBonusKey === confirmKey;
+                                      return (
+                                        <button
+                                          key={tierItem.tier.id}
+                                          type="button"
+                                          disabled={isConfirming}
+                                          onClick={() =>
+                                            void onConfirmTeamBonus(
+                                              rec.partnerCode,
+                                              tierItem.tier.id,
+                                              rec.periodKey
+                                            )
+                                          }
+                                          className="min-h-[28px] px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                        >
+                                          {isConfirming ? (
+                                            <Loader2 className="w-3 h-3 animate-spin" />
+                                          ) : (
+                                            <Award className="w-3 h-3" />
+                                          )}
+                                          <span>Konfirmasi {tierItem.tier.shortName}</span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </td>
+
+                              <td className="py-3 px-4">
+                                {rec.payoutSummary ? (
+                                  <div className="space-y-0.5 text-[11px]">
+                                    <p className="font-bold text-slate-800">
+                                      {rec.payoutSummary.payoutType === "ewallet" ? "E-Wallet" : "Bank"}{" "}
+                                      {rec.payoutSummary.providerName}
+                                    </p>
+                                    <p className="font-mono text-slate-700">
+                                      {rec.payoutSummary.accountNumber}
+                                    </p>
+                                    <p className="text-slate-500">
+                                      a.n. {rec.payoutSummary.accountHolderName}
+                                    </p>
+                                  </div>
+                                ) : (
+                                  <span className="text-[11px] text-slate-400">
+                                    Belum diisi mitra
+                                  </span>
+                                )}
+                              </td>
+
+                              <td className="py-3 px-4 text-right tabular-nums space-y-1.5">
+                                <p className="text-sm font-extrabold text-slate-900">
+                                  {formatIdrCurrency(rec.totalPayableIdr)}
+                                </p>
+                                <div>
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-extrabold ${
+                                      isPaid
+                                        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                        : rec.payrollStatus === "Siap Penggajian"
+                                          ? "border-amber-200 bg-amber-50 text-amber-800"
+                                          : "border-slate-200 bg-slate-100 text-slate-600"
+                                    }`}
+                                  >
+                                    {rec.payrollStatus}
+                                  </span>
+                                </div>
+                                {rec.paidAtMs && isPaid && (
+                                  <p className="text-[10px] text-slate-400">
+                                    Dibayar {formatClosingDateId(rec.paidAtMs)}
+                                  </p>
+                                )}
+                                {onMarkPayrollPaid && (rec.totalPayableIdr > 0 || isPaid) && (
+                                  <div>
+                                    <button
+                                      type="button"
+                                      disabled={isMarking}
+                                      onClick={() =>
+                                        void onMarkPayrollPaid(
+                                          rec.periodKey,
+                                          rec.partnerCode,
+                                          !isPaid
+                                        )
+                                      }
+                                      className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                                        isPaid
+                                          ? "border border-slate-200 bg-white hover:bg-slate-100 text-slate-700"
+                                          : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                                      }`}
+                                    >
+                                      {isMarking ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <CheckCircle2 className="w-3 h-3" />
+                                      )}
+                                      <span>{isPaid ? "Batalkan Lunas" : "Tandai Lunas"}</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Mobile Payroll Cards */}
+                  <div className="md:hidden space-y-2.5">
+                    {resolvedPayrollPeriod.records.map((rec) => {
+                      const markKey = `${rec.periodKey}::${rec.partnerCode}`;
+                      const isMarking = markingPayrollKey === markKey;
+                      const isPaid = rec.payrollStatus === "Sudah Dibayar";
+                      const unconfirmedReachedTiers = rec.teamTiers.filter(
+                        (t) => t.reached && !t.confirmed
+                      );
+                      return (
+                        <div
+                          key={rec.id}
+                          className="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 space-y-2.5 text-xs tabular-nums"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-sm font-extrabold text-slate-900">
+                                {rec.partnerName}
+                              </p>
+                              <p className="font-mono text-[11px] font-bold text-sky-700">
+                                ?href:{rec.partnerCode}
+                              </p>
+                              {rec.partnerEmail && (
+                                <p className="text-[11px] text-slate-500 break-all">
+                                  {rec.partnerEmail}
+                                </p>
+                              )}
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[11px] font-extrabold shrink-0 ${
+                                isPaid
+                                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                  : rec.payrollStatus === "Siap Penggajian"
+                                    ? "border-amber-200 bg-amber-50 text-amber-800"
+                                    : "border-slate-200 bg-slate-100 text-slate-600"
+                              }`}
+                            >
+                              {rec.payrollStatus}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                              <p className="text-[11px] font-semibold text-slate-500">
+                                Pribadi ({rec.personalClosingCount} closing)
+                              </p>
+                              <p className="font-extrabold text-emerald-700">
+                                +{formatIdrCurrency(rec.personalCommissionIdr)}
+                              </p>
+                            </div>
+                            <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-2.5">
+                              <p className="text-[11px] font-semibold text-sky-800">
+                                Tim ({rec.teamClosingsCount} closing)
+                              </p>
+                              <p className="font-extrabold text-sky-900">
+                                +{formatIdrCurrency(rec.teamConfirmedBonusIdr)}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="rounded-lg border border-slate-200 bg-white p-2.5 flex items-center justify-between gap-2">
+                            <div>
+                              <p className="text-[10px] font-bold uppercase text-slate-400">
+                                Total Hak Penggajian
+                              </p>
+                              <p className="text-sm font-extrabold text-slate-900">
+                                {formatIdrCurrency(rec.totalPayableIdr)}
+                              </p>
+                            </div>
+                            {onMarkPayrollPaid && (rec.totalPayableIdr > 0 || isPaid) && (
+                              <button
+                                type="button"
+                                disabled={isMarking}
+                                onClick={() =>
+                                  void onMarkPayrollPaid(
+                                    rec.periodKey,
+                                    rec.partnerCode,
+                                    !isPaid
+                                  )
+                                }
+                                className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                                  isPaid
+                                    ? "border border-slate-200 bg-white text-slate-700"
+                                    : "bg-emerald-600 text-white"
+                                }`}
+                              >
+                                {isMarking ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="w-3 h-3" />
+                                )}
+                                <span>{isPaid ? "Batalkan Lunas" : "Tandai Lunas"}</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {unconfirmedReachedTiers.length > 0 && onConfirmTeamBonus && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {unconfirmedReachedTiers.map((tierItem) => {
+                                const confirmKey = `${rec.periodKey}::${rec.partnerCode}::${tierItem.tier.id}`;
+                                const isConfirming = confirmingTeamBonusKey === confirmKey;
+                                return (
+                                  <button
+                                    key={tierItem.tier.id}
+                                    type="button"
+                                    disabled={isConfirming}
+                                    onClick={() =>
+                                      void onConfirmTeamBonus(
+                                        rec.partnerCode,
+                                        tierItem.tier.id,
+                                        rec.periodKey
+                                      )
+                                    }
+                                    className="min-h-[30px] px-2.5 py-1 rounded-lg bg-amber-600 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                                  >
+                                    {isConfirming ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Award className="w-3 h-3" />
+                                    )}
+                                    <span>Konfirmasi Bonus {tierItem.tier.shortName}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </>
           )}
         </div>
       ) : adminViewTab === "withdrawals" ? (
@@ -773,10 +1330,14 @@ export function AdminAffiliateRecapSection({
                         </td>
                         <td className="py-3 px-4 tabular-nums">
                           <p className="font-bold text-slate-900">
-                            {partner.closingCount} closing
+                            {partner.closingCount} closing ({activePeriod.shortLabel})
                           </p>
                           <p className="text-[11px] text-slate-500">
                             {partner.referredUserCount} user referral
+                            {typeof partner.lifetimeClosingCount === "number" &&
+                            partner.lifetimeClosingCount !== partner.closingCount
+                              ? ` · Total ${partner.lifetimeClosingCount} closing`
+                              : ""}
                           </p>
                         </td>
                         <td className="py-3 px-4 tabular-nums whitespace-nowrap">
@@ -786,6 +1347,12 @@ export function AdminAffiliateRecapSection({
                           <p className="font-extrabold text-emerald-700">
                             +{formatIdrCurrency(partner.totalCommissionIdr)}
                           </p>
+                          {typeof partner.lifetimeCommissionIdr === "number" &&
+                          partner.lifetimeCommissionIdr !== partner.totalCommissionIdr ? (
+                            <p className="text-[10px] text-slate-400">
+                              Total: +{formatIdrCurrency(partner.lifetimeCommissionIdr)}
+                            </p>
+                          ) : null}
                         </td>
                         <td className="py-3 px-4 tabular-nums">
                           {hasTeamDetails && tl ? (

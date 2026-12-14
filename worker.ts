@@ -36,6 +36,8 @@ import { onRequest as onNotifStatusRequest } from "./functions/api/notifications
 import { onRequest as onNotifWebhookRequest } from "./functions/api/notifications/webhook";
 import { onRequest as onAdminNotifTestRequest } from "./functions/api/admin/notif-test";
 import { onRequest as onAdminAffiliateRecapRequest } from "./functions/api/admin/affiliate-recap";
+import { onRequest as onAdminAffiliateTeamBonusConfirmRequest } from "./functions/api/admin/affiliate-team-bonus-confirm";
+import { onRequest as onAdminAffiliatePayrollStatusRequest } from "./functions/api/admin/affiliate-payroll-status";
 import { onRequest as onAdminAffiliateWithdrawalStatusRequest } from "./functions/api/admin/affiliate-withdrawal-status";
 import { onRequest as onAffiliateRegisterPartnerRequest } from "./functions/api/affiliate/register-partner";
 import { onRequest as onAffiliateAttributeRequest } from "./functions/api/affiliate/attribute";
@@ -332,6 +334,14 @@ export default {
 
       if (pathname === "/api/admin/affiliate-recap") {
         return await onAdminAffiliateRecapRequest({ request, env });
+      }
+
+      if (pathname === "/api/admin/affiliate-team-bonus-confirm") {
+        return await onAdminAffiliateTeamBonusConfirmRequest({ request, env });
+      }
+
+      if (pathname === "/api/admin/affiliate-payroll-status") {
+        return await onAdminAffiliatePayrollStatusRequest({ request, env });
       }
 
       if (pathname === "/api/admin/affiliate-withdrawal-status") {

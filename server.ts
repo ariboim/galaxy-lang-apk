@@ -40,6 +40,7 @@ import {
   confirmTeamLeaderBonusByAdmin,
   getAffiliateRecapForAdmin,
   getOwnAffiliateClosingsForPartner,
+  markMonthlyPayrollPaidByAdmin,
   recordBuyerAffiliateAttributionInStore,
   registerAffiliatePartnerInStore,
   registerNodeFirestoreAffiliateReader,
@@ -2670,10 +2671,13 @@ Include:
         partnerMemberNumber: result.partnerMemberNumber,
         partnerName: result.partnerName,
         partnerRegisteredAtMs: result.partnerRegisteredAtMs,
+        activePeriod: result.activePeriod,
         closings: result.closings,
+        activePeriodClosings: result.activePeriodClosings,
         payoutSetting: result.payoutSetting,
         withdrawals: result.withdrawals,
         teamLeader: result.teamLeader,
+        monthlyHistory: result.monthlyHistory,
         storageMode: result.storageMode,
       });
     } catch (err) {
@@ -2874,6 +2878,7 @@ Include:
         leaderPartnerCode:
           typeof req.body?.leaderPartnerCode === "string" ? req.body.leaderPartnerCode : "",
         tierId: req.body?.tierId as TeamTierId,
+        periodKey: typeof req.body?.periodKey === "string" ? req.body.periodKey : undefined,
         confirmedBy: adminSession.username || "Admin",
         note: typeof req.body?.note === "string" ? req.body.note : undefined,
       });
@@ -2881,6 +2886,7 @@ Include:
         ok: true,
         confirmation: result.confirmation,
         teamLeader: result.teamLeader,
+        periodKey: result.periodKey,
         storageMode: result.storageMode,
       });
     } catch (err) {
@@ -2890,6 +2896,48 @@ Include:
           err instanceof Error
             ? err.message
             : "Gagal mengonfirmasi bonus target tim.",
+      });
+    }
+  });
+
+  app.post("/api/admin/affiliate-payroll-status", async (req, res) => {
+    const authHeader =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const token = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const env = getServerAdminEnv();
+    const adminSession = token ? await verifyAdminSessionToken(token, env) : null;
+    if (!adminSession) {
+      res.status(401).json({
+        ok: false,
+        error: "Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login ulang.",
+      });
+      return;
+    }
+
+    try {
+      const result = await markMonthlyPayrollPaidByAdmin({
+        env,
+        periodKey: typeof req.body?.periodKey === "string" ? req.body.periodKey : "",
+        partnerCode: typeof req.body?.partnerCode === "string" ? req.body.partnerCode : "",
+        paid: Boolean(req.body?.paid),
+        paidBy: adminSession.username || "Admin",
+        note: typeof req.body?.note === "string" ? req.body.note : undefined,
+      });
+      res.json({
+        ok: true,
+        mark: result.mark,
+        record: result.record,
+        storageMode: result.storageMode,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Gagal memperbarui status penggajian bulanan.",
       });
     }
   });

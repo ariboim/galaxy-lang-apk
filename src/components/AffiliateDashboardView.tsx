@@ -3,10 +3,12 @@ import {
   ArrowLeft,
   BadgePercent,
   Banknote,
+  Calendar,
   Check,
   Clock,
   Copy,
   CreditCard,
+  History,
   Link2,
   Loader2,
   Megaphone,
@@ -15,9 +17,11 @@ import {
   Users,
   Wallet,
 } from "lucide-react";
+import { getWibMonthKey, getWibMonthWindow } from "../../shared/teamLeader";
 import {
   activatePartnerAccount,
   fetchOwnAffiliateDashboard,
+  filterAffiliateReferralsByPeriod,
   summarizeAffiliateReferrals,
 } from "../services/affiliateService";
 import type {
@@ -190,6 +194,19 @@ export function AffiliateDashboardView({
   const referrals = data?.referrals ?? [];
   const payoutSetting = data?.payoutSetting ?? null;
   const withdrawals = data?.withdrawals ?? [];
+  const activePeriod = useMemo(
+    () => data?.activePeriod ?? getWibMonthWindow(getWibMonthKey()),
+    [data?.activePeriod]
+  );
+  const activePeriodReferrals = useMemo(
+    () => filterAffiliateReferralsByPeriod(referrals, activePeriod.periodKey),
+    [referrals, activePeriod.periodKey]
+  );
+  const monthlySummary = useMemo(
+    () => summarizeAffiliateReferrals(activePeriodReferrals, withdrawals),
+    [activePeriodReferrals, withdrawals]
+  );
+  const monthlyHistory = data?.monthlyHistory ?? [];
 
   const handleSavedPayoutSetting = (nextSetting: AffiliatePayoutSettingDoc) => {
     setData((prev) =>
@@ -394,18 +411,33 @@ export function AffiliateDashboardView({
         />
       ) : (
         <>
-          {/* Personal Commission Monitor (20% per Closing) */}
+          {/* Monthly Cut-Off Rule Strip */}
+          <div className="rounded-2xl border border-sky-200 bg-sky-50/70 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div className="flex items-start sm:items-center gap-2 text-slate-800">
+              <Calendar className="w-4 h-4 text-sky-600 shrink-0 mt-0.5 sm:mt-0" />
+              <span>
+                Periode Aktif: <strong className="font-extrabold text-slate-900">{activePeriod.label}</strong>{" "}
+                <span aria-hidden="true">·</span> Cut-off setiap akhir bulan pukul <strong>24:00 WIB</strong>{" "}
+                (<span className="tabular-nums font-semibold">{activePeriod.cutOffLabel}</span>). Setelah cut-off, performa pribadi &amp; tim direset ke 0 sementara seluruh data bulanan tersimpan di Admin untuk penggajian.
+              </span>
+            </div>
+            <span className="text-[11px] font-extrabold text-emerald-700 whitespace-nowrap tabular-nums shrink-0">
+              Saldo Siap Tarik: {formatIdrCurrency(summary.availableCommissionIdr)}
+            </span>
+          </div>
+
+          {/* Personal Commission Monitor (20% per Closing - Monthly Period) */}
           <section className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-7 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-lg font-extrabold text-slate-900">
-              Performa Pribadi · Panel Pantau Komisi ({AFFILIATE_COMMISSION_RATE}%)
+              Performa Pribadi ({activePeriod.label}) · Komisi ({AFFILIATE_COMMISSION_RATE}%)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Perhitungan otomatis 20% dari setiap closing paket premium pribadi yang masuk lewat link afiliasimu (tidak tercampur dengan duplikasi tim).
+              Perhitungan 20% dari closing paket premium pribadi pada periode berjalan (direset otomatis setiap akhir bulan pukul 24:00 WIB).
             </p>
           </div>
-          <div className="text-xs font-semibold text-slate-500 inline-flex items-center gap-1.5">
+          <div className="text-xs font-semibold text-slate-500 inline-flex items-center gap-1.5 shrink-0">
             <BadgePercent className="w-4 h-4 text-emerald-600" />
             <span>Skema Komisi Tetap 20%</span>
           </div>
@@ -415,71 +447,74 @@ export function AffiliateDashboardView({
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-1.5">
             <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
               <Wallet className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>Komisi Terkonfirmasi (20%)</span>
+              <span>Komisi Bulan Ini (20%)</span>
             </div>
             <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
-              {formatIdrCurrency(summary.totalApprovedCommissionIdr)}
+              {formatIdrCurrency(monthlySummary.totalApprovedCommissionIdr)}
             </p>
             <p className="text-xs text-emerald-700 tabular-nums">
-              Dari {summary.approvedClosings} closing paket premium aktif
+              {monthlySummary.approvedClosings} closing sah ({activePeriod.shortLabel}) · Total saldo: {formatIdrCurrency(summary.availableCommissionIdr)}
             </p>
           </div>
 
           <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4 space-y-1.5">
             <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800">
               <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>Komisi Pending</span>
+              <span>Komisi Pending Bulan Ini</span>
             </div>
             <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
-              {formatIdrCurrency(summary.totalPendingCommissionIdr)}
+              {formatIdrCurrency(monthlySummary.totalPendingCommissionIdr)}
             </p>
             <p className="text-xs text-amber-800 tabular-nums">
-              {summary.pendingClosings} transaksi menunggu pembayaran/konfirmasi
+              {monthlySummary.pendingClosings} transaksi menunggu pembayaran/konfirmasi
             </p>
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
             <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
               <TrendingUp className="w-4 h-4 text-sky-600 shrink-0" />
-              <span>Total Closing Premium</span>
+              <span>Closing Bulan Ini</span>
             </div>
             <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
-              {summary.totalClosings}
+              {monthlySummary.totalClosings}
             </p>
             <p className="text-xs text-slate-500 tabular-nums">
-              Omzet closing sah: {formatIdrCurrency(summary.totalVolumeIdr)}
+              Omzet sah: {formatIdrCurrency(monthlySummary.totalVolumeIdr)}
             </p>
           </div>
         </div>
 
-        {/* Referral Closings Ledger */}
+        {/* Referral Closings Ledger (Active Month) */}
         <div className="pt-2 border-t border-slate-100 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-extrabold text-slate-900 inline-flex items-center gap-2">
               <Users className="w-4 h-4 text-sky-600" />
-              <span>Rincian Closing Paket Premium</span>
+              <span>Rincian Closing Pribadi · {activePeriod.label}</span>
             </h3>
             <span className="text-xs text-slate-500 tabular-nums">
-              {referrals.length} catatan
+              {activePeriodReferrals.length} catatan bulan ini
+              {referrals.length > activePeriodReferrals.length
+                ? ` · ${referrals.length} total semua periode`
+                : ""}
             </span>
           </div>
 
-          {referrals.length === 0 ? (
+          {activePeriodReferrals.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-6 text-center space-y-2">
               <p className="text-sm font-bold text-slate-800">
-                Belum ada closing paket premium dari link afiliasimu
+                Belum ada closing paket premium pada periode {activePeriod.label}
               </p>
               <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
                 Bagikan link{" "}
                 <span className="font-mono font-bold text-sky-700 break-all">
                   {shareUrl}
                 </span>{" "}
-                ke calon pengguna. Saat mereka mendaftar dan upgrade paket Premium, komisi 20% otomatis tercatat di sini.
+                ke calon pengguna. Saat mereka mendaftar dan upgrade paket Premium sebelum cut-off {activePeriod.cutOffLabel}, komisi 20% otomatis tercatat di sini.
               </p>
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
-              {referrals.map((item) => {
+              {activePeriodReferrals.map((item) => {
                 const isApproved = item.status === "approved";
                 const isRejected = item.status === "rejected";
                 const statusLabel = isApproved
@@ -547,7 +582,78 @@ export function AffiliateDashboardView({
           <AffiliateTeamLeaderSection
             partnerCode={partnerCode}
             teamLeader={data?.teamLeader}
+            activePeriod={activePeriod}
           />
+
+          {/* Monthly Cut-Off Archive (Personal + Team Leader Performance History) */}
+          {monthlyHistory.length > 0 && (
+            <section
+              aria-label="Riwayat Cut-Off Performa Bulanan"
+              className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-7 space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base sm:text-lg font-extrabold text-slate-900 inline-flex items-center gap-2">
+                    <History className="w-4 h-4 text-sky-600 shrink-0" />
+                    <span>Riwayat Cut-Off Performa &amp; Penggajian Bulanan</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Rekap otomatis performa pribadi dan Team Leader per periode cut-off (akhir bulan pukul 24:00 WIB).
+                  </p>
+                </div>
+                <span className="text-xs font-semibold text-slate-500 tabular-nums">
+                  {monthlyHistory.length} periode tercatat
+                </span>
+              </div>
+
+              <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200">
+                {monthlyHistory.map((hist) => (
+                  <div
+                    key={hist.period.periodKey}
+                    className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 tabular-nums"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-extrabold text-slate-900">
+                          {hist.period.label}
+                        </span>
+                        <span className="text-xs text-slate-400" aria-hidden="true">·</span>
+                        <span
+                          className={`text-xs font-bold ${
+                            hist.payrollStatus === "Sudah Dibayar"
+                              ? "text-emerald-700"
+                              : hist.payrollStatus === "Siap Penggajian"
+                                ? "text-amber-800"
+                                : "text-sky-700"
+                          }`}
+                        >
+                          {hist.payrollStatus}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        Pribadi: <strong className="text-slate-800">{hist.personalClosingCount} closing</strong> ({formatIdrCurrency(hist.personalCommissionIdr)})
+                        {" · "}
+                        Team Leader: <strong className="text-slate-800">{hist.teamClosingsCount} closing tim</strong> ({formatIdrCurrency(hist.teamVolumeIdr)})
+                        {hist.highestReachedTierName ? ` · ${hist.highestReachedTierName}` : ""}
+                      </p>
+                    </div>
+
+                    <div className="md:text-right shrink-0 space-y-0.5">
+                      <p className="text-sm font-extrabold text-emerald-700">
+                        Total Hak: {formatIdrCurrency(hist.totalPayableIdr)}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Komisi 20% ({formatIdrCurrency(hist.personalCommissionIdr)}) + Bonus Tim ({formatIdrCurrency(hist.teamConfirmedBonusIdr)})
+                        {hist.teamPendingBonusIdr > 0
+                          ? ` · Pending konfirmasi ${formatIdrCurrency(hist.teamPendingBonusIdr)}`
+                          : ""}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </>
       )}
     </div>

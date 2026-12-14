@@ -1,5 +1,104 @@
 import type { MayarPlanId } from "./mayar.ts";
 
+export const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+const INDONESIAN_MONTHS_FULL = [
+  "Januari",
+  "Februari",
+  "Maret",
+  "April",
+  "Mei",
+  "Juni",
+  "Juli",
+  "Agustus",
+  "September",
+  "Oktober",
+  "November",
+  "Desember",
+] as const;
+
+const INDONESIAN_MONTHS_SHORT = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "Mei",
+  "Jun",
+  "Jul",
+  "Agu",
+  "Sep",
+  "Okt",
+  "Nov",
+  "Des",
+] as const;
+
+export interface MonthlyPerformancePeriodInfo {
+  periodKey: string;
+  label: string;
+  shortLabel: string;
+  startAtMs: number;
+  cutOffAtMs: number;
+  cutOffLabel: string;
+  closed: boolean;
+}
+
+export function isValidMonthKey(raw: unknown): raw is string {
+  return typeof raw === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(raw.trim());
+}
+
+export function getWibMonthKey(timestampMs = Date.now()): string {
+  try {
+    const safeMs =
+      typeof timestampMs === "number" && Number.isFinite(timestampMs) && timestampMs > 0
+        ? timestampMs
+        : Date.now();
+    const wib = new Date(safeMs + WIB_OFFSET_MS);
+    const year = wib.getUTCFullYear();
+    const month = String(wib.getUTCMonth() + 1).padStart(2, "0");
+    return `${year}-${month}`;
+  } catch {
+    const nowWib = new Date(Date.now() + WIB_OFFSET_MS);
+    return `${nowWib.getUTCFullYear()}-${String(nowWib.getUTCMonth() + 1).padStart(2, "0")}`;
+  }
+}
+
+export function getWibMonthWindow(
+  periodKey: string,
+  nowMs = Date.now()
+): MonthlyPerformancePeriodInfo {
+  const safeKey = isValidMonthKey(periodKey) ? periodKey.trim() : getWibMonthKey(nowMs);
+  const [yearStr, monthStr] = safeKey.split("-");
+  const year = Number.parseInt(yearStr, 10);
+  const monthIdx = Math.max(0, Math.min(11, Number.parseInt(monthStr, 10) - 1));
+
+  const startAtMs = Date.UTC(year, monthIdx, 1, 0, 0, 0, 0) - WIB_OFFSET_MS;
+  const cutOffAtMs = Date.UTC(year, monthIdx + 1, 1, 0, 0, 0, 0) - WIB_OFFSET_MS;
+  const lastDayOfMonth = new Date(Date.UTC(year, monthIdx + 1, 0)).getUTCDate();
+
+  const fullMonth = INDONESIAN_MONTHS_FULL[monthIdx] || "Desember";
+  const shortMonth = INDONESIAN_MONTHS_SHORT[monthIdx] || "Des";
+
+  return {
+    periodKey: safeKey,
+    label: `${fullMonth} ${year}`,
+    shortLabel: `${shortMonth} ${year}`,
+    startAtMs,
+    cutOffAtMs,
+    cutOffLabel: `${lastDayOfMonth} ${shortMonth} ${year} · 24:00 WIB`,
+    closed: nowMs >= cutOffAtMs,
+  };
+}
+
+export function isTimestampInWibMonth(timestampMs: number, periodKey: string): boolean {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return false;
+  const win = getWibMonthWindow(periodKey);
+  return timestampMs >= win.startAtMs && timestampMs < win.cutOffAtMs;
+}
+
+export function isPeriodClosed(periodKey: string, nowMs = Date.now()): boolean {
+  return nowMs >= getWibMonthWindow(periodKey, nowMs).cutOffAtMs;
+}
+
 export type TeamTierId =
   | "tier_1_bronze"
   | "tier_2_silver"
@@ -101,6 +200,7 @@ export interface AffiliateTeamDuplicationRecord {
 
 export interface AffiliateTeamBonusConfirmationRecord {
   id: string;
+  periodKey?: string;
   leaderPartnerCode: string;
   leaderUid: string;
   leaderEmail: string;
@@ -111,6 +211,22 @@ export interface AffiliateTeamBonusConfirmationRecord {
   confirmedAtMs: number;
   confirmedBy: string;
   note?: string;
+}
+
+export type AffiliateMonthlyPayrollStatus =
+  | "Periode Berjalan"
+  | "Siap Penggajian"
+  | "Sudah Dibayar";
+
+export interface AffiliateMonthlyPayrollMarkRecord {
+  id: string;
+  periodKey: string;
+  partnerCode: string;
+  paid: boolean;
+  paidAtMs: number | null;
+  paidBy: string | null;
+  note?: string;
+  updatedAtMs: number;
 }
 
 export interface TeamTierProgressItem {
@@ -150,6 +266,7 @@ export interface TeamLeaderDuplicationPublicItem {
 }
 
 export interface TeamLeaderSummaryPayload {
+  period?: MonthlyPerformancePeriodInfo;
   myLeader: {
     partnerCode: string;
     partnerName: string;
@@ -166,6 +283,77 @@ export interface TeamLeaderSummaryPayload {
   overallStatus: TeamBonusStatus;
   totalConfirmedBonusIdr: number;
   totalPendingBonusIdr: number;
+}
+
+export interface AffiliateMonthlyPayrollPartnerItem {
+  id: string;
+  periodKey: string;
+  periodLabel: string;
+  cutOffAtMs: number;
+  cutOffLabel: string;
+  periodClosed: boolean;
+  partnerCode: string;
+  partnerUid: string;
+  partnerEmail: string;
+  partnerName: string;
+  partnerMemberNumber?: string;
+  payoutSummary?: {
+    payoutType: "bank" | "ewallet";
+    providerName: string;
+    accountNumber: string;
+    accountHolderName: string;
+  } | null;
+  personalClosingCount: number;
+  personalVolumeIdr: number;
+  personalCommissionIdr: number;
+  directMembersCount: number;
+  teamClosingsCount: number;
+  teamVolumeIdr: number;
+  highestReachedTierId: TeamTierId | null;
+  highestReachedTierName: string | null;
+  teamBonusStatus: TeamBonusStatus;
+  teamConfirmedBonusIdr: number;
+  teamPendingBonusIdr: number;
+  teamTiers: TeamTierProgressItem[];
+  totalPayableIdr: number;
+  payrollStatus: AffiliateMonthlyPayrollStatus;
+  paidAtMs: number | null;
+  paidBy: string | null;
+  payrollNote?: string;
+  recordedAtMs: number;
+}
+
+export interface AffiliateMonthlyPayrollPeriodSummary {
+  period: MonthlyPerformancePeriodInfo;
+  partnerCount: number;
+  activePerformersCount: number;
+  totalPersonalClosings: number;
+  totalPersonalVolumeIdr: number;
+  totalPersonalCommissionIdr: number;
+  totalTeamClosings: number;
+  totalTeamVolumeIdr: number;
+  totalTeamConfirmedBonusIdr: number;
+  totalTeamPendingBonusIdr: number;
+  totalPayableIdr: number;
+  paidPartnersCount: number;
+  records: AffiliateMonthlyPayrollPartnerItem[];
+}
+
+export interface PartnerMonthlyHistoryItem {
+  period: MonthlyPerformancePeriodInfo;
+  personalClosingCount: number;
+  personalVolumeIdr: number;
+  personalCommissionIdr: number;
+  directMembersCount: number;
+  teamClosingsCount: number;
+  teamVolumeIdr: number;
+  highestReachedTierName: string | null;
+  teamBonusStatus: TeamBonusStatus;
+  teamConfirmedBonusIdr: number;
+  teamPendingBonusIdr: number;
+  totalPayableIdr: number;
+  payrollStatus: AffiliateMonthlyPayrollStatus;
+  paidAtMs: number | null;
 }
 
 export function isValidTeamTierId(raw: unknown): raw is TeamTierId {
@@ -185,12 +373,22 @@ export function getTeamTierById(tierId: TeamTierId): TeamLeaderTierDefinition {
 
 export function makeTeamBonusConfirmationId(
   leaderPartnerCode: string,
-  tierId: TeamTierId
+  tierId: TeamTierId,
+  periodKey?: string
 ): string {
-  return `${leaderPartnerCode.trim().toLowerCase()}::${tierId}`;
+  const cleanCode = leaderPartnerCode.trim().toLowerCase();
+  if (isValidMonthKey(periodKey)) {
+    return `${periodKey.trim()}::${cleanCode}::${tierId}`;
+  }
+  return `${cleanCode}::${tierId}`;
+}
+
+export function makeMonthlyPayrollId(periodKey: string, partnerCode: string): string {
+  return `${periodKey.trim()}::${partnerCode.trim().toLowerCase()}`;
 }
 
 export function computeTeamLeaderSummary(params: {
+  period?: MonthlyPerformancePeriodInfo;
   myLeader: TeamLeaderSummaryPayload["myLeader"];
   directMembers: TeamLeaderDirectMemberPublicItem[];
   duplications: TeamLeaderDuplicationPublicItem[];
@@ -263,6 +461,7 @@ export function computeTeamLeaderSummary(params: {
     }
 
     return {
+      ...(params.period ? { period: params.period } : {}),
       myLeader: params.myLeader,
       directMembers: params.directMembers,
       teamClosingsCount,
@@ -277,6 +476,7 @@ export function computeTeamLeaderSummary(params: {
     };
   } catch {
     return {
+      ...(params.period ? { period: params.period } : {}),
       myLeader: params.myLeader ?? null,
       directMembers: [],
       teamClosingsCount: 0,
@@ -302,8 +502,11 @@ export function computeTeamLeaderSummary(params: {
   }
 }
 
-export function createEmptyTeamLeaderSummary(): TeamLeaderSummaryPayload {
+export function createEmptyTeamLeaderSummary(
+  period?: MonthlyPerformancePeriodInfo
+): TeamLeaderSummaryPayload {
   return computeTeamLeaderSummary({
+    period,
     myLeader: null,
     directMembers: [],
     duplications: [],

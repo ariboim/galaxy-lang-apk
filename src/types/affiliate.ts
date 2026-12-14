@@ -2,6 +2,8 @@ import type { MayarPlanId } from "../../shared/mayar";
 import type {
   AffiliatePayoutType,
   AffiliateWithdrawalStatus,
+  MonthlyPerformancePeriodInfo,
+  PartnerMonthlyHistoryItem,
   TeamLeaderSummaryPayload,
   TeamTierId,
 } from "../../shared/affiliate";
@@ -10,6 +12,8 @@ export type AffiliateReferralStatus = "pending" | "approved" | "rejected";
 export type {
   AffiliatePayoutType,
   AffiliateWithdrawalStatus,
+  MonthlyPerformancePeriodInfo,
+  PartnerMonthlyHistoryItem,
   TeamLeaderSummaryPayload,
   TeamTierId,
 };
@@ -96,9 +100,11 @@ export interface AffiliateDashboardData {
   partnerSequence?: number | null;
   partnerMemberNumber?: string | null;
   partnerRegisteredAtMs?: number | null;
+  activePeriod?: MonthlyPerformancePeriodInfo;
   referrals: AffiliateReferralDoc[];
   payoutSetting: AffiliatePayoutSettingDoc | null;
   withdrawals: AffiliateWithdrawalDoc[];
   summary: AffiliateCommissionSummary;
   teamLeader?: TeamLeaderSummaryPayload;
+  monthlyHistory?: PartnerMonthlyHistoryItem[];
 }

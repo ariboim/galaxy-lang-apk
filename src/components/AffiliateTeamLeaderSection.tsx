@@ -1,5 +1,6 @@
 import {
   Award,
+  Calendar,
   CheckCircle2,
   Clock,
   Layers,
@@ -10,6 +11,9 @@ import {
 } from "lucide-react";
 import {
   createEmptyTeamLeaderSummary,
+  getWibMonthKey,
+  getWibMonthWindow,
+  type MonthlyPerformancePeriodInfo,
   type TeamBonusStatus,
   type TeamLeaderSummaryPayload,
 } from "../../shared/teamLeader";
@@ -18,6 +22,7 @@ import { buildAffiliateShareUrl, formatIdrCurrency } from "../utils/affiliateRef
 interface AffiliateTeamLeaderSectionProps {
   partnerCode: string;
   teamLeader?: TeamLeaderSummaryPayload | null;
+  activePeriod?: MonthlyPerformancePeriodInfo | null;
 }
 
 function formatDateShort(ms: number | null | undefined): string {
@@ -62,6 +67,7 @@ function getTeamStatusTone(status: TeamBonusStatus): {
 export function AffiliateTeamLeaderSection({
   partnerCode,
   teamLeader,
+  activePeriod,
 }: AffiliateTeamLeaderSectionProps) {
   let resolved: TeamLeaderSummaryPayload;
   try {
@@ -70,6 +76,8 @@ export function AffiliateTeamLeaderSection({
     resolved = createEmptyTeamLeaderSummary();
   }
 
+  const periodInfo =
+    resolved.period ?? activePeriod ?? getWibMonthWindow(getWibMonthKey());
   const shareUrl = partnerCode ? buildAffiliateShareUrl(partnerCode) : "";
   const overallTone = getTeamStatusTone(resolved.overallStatus);
 
@@ -92,18 +100,24 @@ export function AffiliateTeamLeaderSection({
             </span>
           </div>
           <h2 className="text-lg font-extrabold text-slate-900">
-            Performa Tim (Duplikasi) &amp; Bonus Target Tier
+            Performa Tim ({periodInfo.label}) &amp; Bonus Target Tier
           </h2>
           <p className="text-xs text-slate-500 leading-relaxed max-w-2xl">
             Setiap mitra baru yang mendaftar atau aktif melalui link{" "}
             <span className="font-mono font-bold text-slate-700">?href:{partnerCode || "..."}</span>{" "}
-            otomatis terkunci di tim langsung Anda. Closing sah mereka tercatat 100% di komisi pribadi masing-masing sekaligus terduplikasi ke performa tim Anda.
+            otomatis terkunci permanen di tim langsung Anda. Closing sah tim pada bulan berjalan terduplikasi ke performa tim Anda, lalu direset otomatis setelah cut-off akhir bulan pukul 24:00 WIB (riwayat bulanan tetap tersimpan di Admin).
           </p>
         </div>
 
-        <div className="text-xs font-semibold text-slate-500 inline-flex items-center gap-1.5 shrink-0">
-          <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span>Anti-Duplikasi &amp; Anti-Self-Referral</span>
+        <div className="flex flex-col sm:items-end gap-1 shrink-0 text-xs font-semibold text-slate-500">
+          <div className="inline-flex items-center gap-1.5 text-slate-700 tabular-nums">
+            <Calendar className="w-4 h-4 text-sky-600 shrink-0" />
+            <span>Cut-off {periodInfo.cutOffLabel}</span>
+          </div>
+          <div className="inline-flex items-center gap-1.5">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>Anti-Duplikasi &amp; Anti-Self-Referral</span>
+          </div>
         </div>
       </div>
 
