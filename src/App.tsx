@@ -35,6 +35,7 @@ import {
 } from "./components/CheckoutModal";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ExamPracticeView } from "./components/ExamPracticeView";
+import { ExitConfirmModal } from "./components/ExitConfirmModal";
 import { HeadsetTipCard } from "./components/HeadsetTipCard";
 import { JourneyPath } from "./components/JourneyPath";
 import { LanguagePicker } from "./components/LanguagePickerModal";
@@ -112,6 +113,21 @@ import {
   playStudyAlarmChime,
   sendStudyBrowserNotification,
 } from "./utils/alarm";
+import {
+  attemptSafeAppExit,
+  ensureHistoryBaseAndSentinel,
+  evaluateBackPress,
+  getTopRegisteredOverlay,
+  isSuperlingoGuardState,
+  pushHistorySentinel,
+  pushViewSnapshot,
+  ROOT_VIEW_SNAPSHOT,
+  subscribeBackOverlayRegistry,
+  type AppSpecialRoute,
+  type AppSubView,
+  type AppViewSnapshot,
+} from "./utils/backNavigation";
+import { stopSpeaking } from "./utils/speech";
 
 function isUpgradeOrPricingLocation(): boolean {
   if (typeof window === "undefined") return false;
@@ -278,6 +294,9 @@ export default function App() {
     return "journey";
   });
 
+  const historySeqRef = useRef<number>(1);
+  const guardsAheadRef = useRef<number>(0);
+
   const navigateAppRoute = useCallback((path: string, tab: AppTab) => {
     setIsPaymentSuccessRoute(false);
     setIsPaymentConfirmationRoute(false);
@@ -286,7 +305,13 @@ export default function App() {
     setActiveTab(tab);
     if (typeof window !== "undefined") {
       try {
-        window.history.pushState({}, "", path);
+        historySeqRef.current += 1;
+        window.history.pushState(
+          { __superlingoGuard: true, seq: historySeqRef.current },
+          "",
+          path
+        );
+        guardsAheadRef.current += 1;
       } catch {
         // ignore history API errors
       }
@@ -305,7 +330,13 @@ export default function App() {
       if (typeof window !== "undefined") {
         try {
           const targetPath = `/${route}${query ? (query.startsWith("?") ? query : `?${query}`) : ""}`;
-          window.history.pushState({}, "", targetPath);
+          historySeqRef.current += 1;
+          window.history.pushState(
+            { __superlingoGuard: true, seq: historySeqRef.current },
+            "",
+            targetPath
+          );
+          guardsAheadRef.current += 1;
         } catch {
           // ignore history API errors
         }
@@ -313,76 +344,6 @@ export default function App() {
     },
     []
   );
-
-  useEffect(() => {
-    const handlePopState = () => {
-      const normalizedPath = window.location.pathname.replace(/\/+$/, "") || "/";
-      const params = new URLSearchParams(window.location.search);
-      const pageParam = (params.get("page") || "").toLowerCase();
-      if (normalizedPath === "/admin/notif-test" || pageParam === "admin-notif-test") {
-        setIsAdminNotifTestRoute(true);
-        setIsAdminRoute(false);
-        setIsPaymentSuccessRoute(false);
-        setIsPaymentConfirmationRoute(false);
-        return;
-      }
-      if (normalizedPath === "/admin" || pageParam === "admin") {
-        setIsAdminRoute(true);
-        setIsAdminNotifTestRoute(false);
-        setIsPaymentSuccessRoute(false);
-        setIsPaymentConfirmationRoute(false);
-        return;
-      }
-      if (normalizedPath === "/konfirmasi-pembayaran" || pageParam === "konfirmasi-pembayaran") {
-        setIsPaymentConfirmationRoute(true);
-        setIsPaymentSuccessRoute(false);
-        setIsAdminRoute(false);
-        setIsAdminNotifTestRoute(false);
-        return;
-      }
-      if (normalizedPath === "/payment-success" || pageParam === "payment-success") {
-        setIsPaymentSuccessRoute(true);
-        setIsPaymentConfirmationRoute(false);
-        setIsAdminRoute(false);
-        setIsAdminNotifTestRoute(false);
-        return;
-      }
-      setIsPaymentSuccessRoute(false);
-      setIsPaymentConfirmationRoute(false);
-      setIsAdminRoute(false);
-      setIsAdminNotifTestRoute(false);
-      if (isUpgradeOrPricingLocation()) {
-        setCheckoutOpen(true);
-        return;
-      }
-      setCheckoutOpen(false);
-      if (normalizedPath === "/dashboard") {
-        setActiveTab("dashboard");
-        return;
-      }
-      const deepLink = parseClubDeepLinkFromLocation();
-      if (deepLink) {
-        setClubDeepLink(deepLink);
-        setClubViewOpen(true);
-        setActiveTab("dashboard");
-        return;
-      }
-      const tabParam = params.get("tab");
-      if (
-        tabParam === "journey" ||
-        tabParam === "speak" ||
-        tabParam === "leaderboard" ||
-        tabParam === "languages" ||
-        tabParam === "dashboard"
-      ) {
-        setActiveTab(tabParam);
-      } else {
-        setActiveTab("journey");
-      }
-    };
-    window.addEventListener("popstate", handlePopState);
-    return () => window.removeEventListener("popstate", handlePopState);
-  }, []);
 
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfileDoc | null>(null);
@@ -440,7 +401,14 @@ export default function App() {
     setCheckoutOpen(false);
     if (typeof window !== "undefined" && isUpgradeOrPricingLocation()) {
       try {
-        window.history.replaceState({}, "", "/");
+        window.history.replaceState(
+          window.history.state || {
+            __superlingoGuard: true,
+            seq: historySeqRef.current,
+          },
+          "",
+          "/"
+        );
       } catch {
         // ignore history API errors
       }
@@ -452,7 +420,13 @@ export default function App() {
     setPromoBannerState((prev) => ({ ...prev, isOpen: false }));
     if (typeof window !== "undefined") {
       try {
-        window.history.pushState({}, "", "/upgrade");
+        historySeqRef.current += 1;
+        window.history.pushState(
+          { __superlingoGuard: true, seq: historySeqRef.current },
+          "",
+          "/upgrade"
+        );
+        guardsAheadRef.current += 1;
       } catch {
         // ignore history API errors
       }
@@ -1761,7 +1735,13 @@ export default function App() {
   const handleOpenUpgradePage = useCallback(() => {
     if (typeof window !== "undefined") {
       try {
-        window.history.pushState({}, "", "/upgrade");
+        historySeqRef.current += 1;
+        window.history.pushState(
+          { __superlingoGuard: true, seq: historySeqRef.current },
+          "",
+          "/upgrade"
+        );
+        guardsAheadRef.current += 1;
       } catch {
         // ignore history API errors
       }
@@ -1864,6 +1844,503 @@ export default function App() {
     };
   }, [activeTab, clubViewOpen, hasActivePass, isVerifiedAuthenticated, level]);
 
+  const [exitConfirmState, setExitConfirmState] = useState<{
+    isOpen: boolean;
+    reason: "root" | "double_back";
+  }>({ isOpen: false, reason: "root" });
+  const [exitBlockedNotice, setExitBlockedNotice] = useState<string | null>(null);
+  const viewStackRef = useRef<AppViewSnapshot[]>([ROOT_VIEW_SNAPSHOT]);
+  const lastBackPressAtRef = useRef<number>(0);
+  const allowingExitRef = useRef<boolean>(false);
+  const skipNextStackPushRef = useRef<boolean>(false);
+  const prevHasModalOrOverlayRef = useRef<boolean>(false);
+  const exitFallbackTimerRef = useRef<number | null>(null);
+
+  const currentSpecialRoute: AppSpecialRoute = isAdminNotifTestRoute
+    ? "admin_notif_test"
+    : isAdminRoute
+      ? "admin"
+      : isPaymentConfirmationRoute
+        ? "payment_confirmation"
+        : isPaymentSuccessRoute
+          ? "payment_success"
+          : checkoutOpen && isUpgradeOrPricingLocation()
+            ? "upgrade"
+            : "none";
+
+  const currentSubView: AppSubView =
+    activeTab === "dashboard"
+      ? examViewOpen
+        ? "exam"
+        : videoLessonsViewOpen
+          ? "video"
+          : clubViewOpen && hasActivePass && isVerifiedAuthenticated
+            ? "club"
+            : affiliateViewOpen && Boolean(authUser)
+              ? "affiliate"
+              : kidsClubNoticeOpen && level === "kids"
+                ? "kids_club_notice"
+                : clubPremiumRuleOpen && !hasActivePass
+                  ? "club_rule"
+                  : "none"
+      : "none";
+
+  const currentViewSnapshot = useMemo<AppViewSnapshot>(
+    () => ({
+      tab: activeTab,
+      subView: currentSubView,
+      specialRoute: currentSpecialRoute,
+    }),
+    [activeTab, currentSpecialRoute, currentSubView]
+  );
+
+  const hasAppModalOpen = Boolean(
+    certificateModalRecord ||
+      (affiliateBannerOpen && isVerifiedAuthenticated && authUser) ||
+      funGameOpen ||
+      (hasActivePass && activeSectionQuiz !== null) ||
+      (!requiresRegistration && activeLessonNode !== null) ||
+      checkoutOpen ||
+      (promoBannerState.isOpen &&
+        !hasActivePass &&
+        !checkoutOpen &&
+        !isAdminRoute &&
+        !isAdminNotifTestRoute &&
+        !isPaymentSuccessRoute &&
+        !isPaymentConfirmationRoute) ||
+      scheduleModalOpen ||
+      languageModalOpen
+  );
+
+  const closeTopAppModal = useCallback((): boolean => {
+    try {
+      stopSpeaking();
+    } catch {
+      // ignore audio cleanup error
+    }
+    try {
+      if (certificateModalRecord) {
+        setCertificateModalRecord(null);
+        return true;
+      }
+      if (affiliateBannerOpen && isVerifiedAuthenticated && authUser) {
+        setAffiliateBannerOpen(false);
+        return true;
+      }
+      if (funGameOpen) {
+        setFunGameOpen(false);
+        return true;
+      }
+      if (hasActivePass && activeSectionQuiz !== null) {
+        setActiveSectionQuiz(null);
+        return true;
+      }
+      if (!requiresRegistration && activeLessonNode !== null) {
+        setActiveLessonNode(null);
+        return true;
+      }
+      if (checkoutOpen) {
+        handleCloseCheckout();
+        return true;
+      }
+      if (promoBannerState.isOpen && !hasActivePass) {
+        handleClosePromoBanner();
+        return true;
+      }
+      if (scheduleModalOpen) {
+        setScheduleModalOpen(false);
+        return true;
+      }
+      if (languageModalOpen) {
+        setLanguageModalOpen(false);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }, [
+    activeLessonNode,
+    activeSectionQuiz,
+    affiliateBannerOpen,
+    authUser,
+    certificateModalRecord,
+    checkoutOpen,
+    funGameOpen,
+    handleCloseCheckout,
+    handleClosePromoBanner,
+    hasActivePass,
+    isVerifiedAuthenticated,
+    languageModalOpen,
+    promoBannerState.isOpen,
+    requiresRegistration,
+    scheduleModalOpen,
+  ]);
+
+  const applyViewSnapshot = useCallback((targetView: AppViewSnapshot) => {
+    try {
+      stopSpeaking();
+    } catch {
+      // ignore audio stop error
+    }
+    try {
+      skipNextStackPushRef.current = true;
+      setIsAdminNotifTestRoute(targetView.specialRoute === "admin_notif_test");
+      setIsAdminRoute(targetView.specialRoute === "admin");
+      setIsPaymentConfirmationRoute(targetView.specialRoute === "payment_confirmation");
+      setIsPaymentSuccessRoute(targetView.specialRoute === "payment_success");
+
+      if (targetView.specialRoute === "none" && typeof window !== "undefined") {
+        try {
+          const normalizedPath = window.location.pathname.replace(/\/+$/, "") || "/";
+          if (
+            normalizedPath === "/admin" ||
+            normalizedPath === "/admin/notif-test" ||
+            normalizedPath === "/konfirmasi-pembayaran" ||
+            normalizedPath === "/payment-success" ||
+            normalizedPath === "/upgrade" ||
+            normalizedPath === "/pricing"
+          ) {
+            window.history.replaceState(
+              { __superlingoGuard: true, seq: historySeqRef.current },
+              "",
+              targetView.tab === "dashboard" ? "/dashboard" : "/"
+            );
+          }
+        } catch {
+          // ignore URL restore error
+        }
+      }
+
+      setExamViewOpen(targetView.subView === "exam");
+      setVideoLessonsViewOpen(targetView.subView === "video");
+      setClubViewOpen(targetView.subView === "club");
+      if (targetView.subView !== "club") {
+        setClubDeepLink(null);
+      }
+      setAffiliateViewOpen(targetView.subView === "affiliate");
+      setKidsClubNoticeOpen(targetView.subView === "kids_club_notice");
+      setClubPremiumRuleOpen(targetView.subView === "club_rule");
+      setActiveTab(targetView.tab);
+    } catch {
+      setActiveTab("journey");
+    }
+  }, []);
+
+  const ensureSentinelActive = useCallback((forcePush = false) => {
+    if (typeof window === "undefined" || allowingExitRef.current) return;
+    try {
+      if (forcePush) {
+        historySeqRef.current += 1;
+        if (pushHistorySentinel(historySeqRef.current)) {
+          guardsAheadRef.current = Math.min(8, guardsAheadRef.current + 1);
+        }
+        return;
+      }
+      if (!isSuperlingoGuardState(window.history.state)) {
+        historySeqRef.current += 1;
+        if (ensureHistoryBaseAndSentinel(historySeqRef.current)) {
+          guardsAheadRef.current = Math.max(1, guardsAheadRef.current);
+        }
+      }
+    } catch {
+      // ignore sentinel error
+    }
+  }, []);
+
+  const backNavLiveRef = useRef({
+    exitConfirmOpen: exitConfirmState.isOpen,
+    hasAppModalOpen,
+    currentView: currentViewSnapshot,
+    closeTopAppModal,
+    applyViewSnapshot,
+    ensureSentinelActive,
+  });
+  backNavLiveRef.current = {
+    exitConfirmOpen: exitConfirmState.isOpen,
+    hasAppModalOpen,
+    currentView: currentViewSnapshot,
+    closeTopAppModal,
+    applyViewSnapshot,
+    ensureSentinelActive,
+  };
+
+  // Keep view navigation stack & history sentinel synchronized when opening modals/tabs/sub-views
+  useEffect(() => {
+    try {
+      if (skipNextStackPushRef.current) {
+        skipNextStackPushRef.current = false;
+      } else {
+        viewStackRef.current = pushViewSnapshot(
+          viewStackRef.current,
+          currentViewSnapshot
+        );
+      }
+
+      const hasTopOverlay = Boolean(hasAppModalOpen || getTopRegisteredOverlay());
+      const justOpenedOverlay = hasTopOverlay && !prevHasModalOrOverlayRef.current;
+      prevHasModalOrOverlayRef.current = hasTopOverlay;
+
+      if (justOpenedOverlay) {
+        ensureSentinelActive(true);
+      } else {
+        ensureSentinelActive(false);
+      }
+    } catch {
+      // ignore navigation stack sync error
+    }
+  }, [currentViewSnapshot, ensureSentinelActive, hasAppModalOpen]);
+
+  // Also ensure sentinel when child components open a registered overlay (e.g., Video Player / E-Certificate Info)
+  useEffect(() => {
+    return subscribeBackOverlayRegistry(() => {
+      try {
+        if (getTopRegisteredOverlay()) {
+          backNavLiveRef.current.ensureSentinelActive(true);
+        }
+      } catch {
+        // ignore registry sync error
+      }
+    });
+  }, []);
+
+  const handleUnifiedBackPress = useCallback((source: "popstate" | "apk_back") => {
+    try {
+      if (allowingExitRef.current) {
+        return;
+      }
+
+      const live = backNavLiveRef.current;
+      const topOverlay = getTopRegisteredOverlay();
+      const nowMs = Date.now();
+
+      const evaluated = evaluateBackPress({
+        exitConfirmOpen: live.exitConfirmOpen,
+        hasAppModalOpen: live.hasAppModalOpen,
+        topRegisteredOverlayId: topOverlay?.id || null,
+        currentView: live.currentView,
+        viewStack: viewStackRef.current,
+        lastBackPressAt: lastBackPressAtRef.current,
+        now: nowMs,
+      });
+
+      viewStackRef.current = evaluated.nextViewStack;
+      lastBackPressAtRef.current = evaluated.nextLastBackPressAt;
+
+      switch (evaluated.resolution.action) {
+        case "dismiss_exit_confirm": {
+          setExitBlockedNotice(null);
+          setExitConfirmState({ isOpen: false, reason: "root" });
+          if (source === "popstate") {
+            live.ensureSentinelActive(true);
+          }
+          break;
+        }
+        case "close_registered_overlay": {
+          try {
+            stopSpeaking();
+          } catch {
+            // ignore audio error
+          }
+          topOverlay?.close();
+          if (source === "popstate") {
+            live.ensureSentinelActive(true);
+          }
+          break;
+        }
+        case "close_app_modal": {
+          live.closeTopAppModal();
+          if (source === "popstate") {
+            live.ensureSentinelActive(true);
+          }
+          break;
+        }
+        case "go_previous_view": {
+          live.applyViewSnapshot(evaluated.resolution.targetView);
+          if (source === "popstate") {
+            live.ensureSentinelActive(false);
+          }
+          break;
+        }
+        case "show_exit_confirm": {
+          setExitBlockedNotice(null);
+          setExitConfirmState({
+            isOpen: true,
+            reason: evaluated.resolution.reason,
+          });
+          if (source === "popstate") {
+            live.ensureSentinelActive(true);
+          }
+          break;
+        }
+      }
+    } catch {
+      try {
+        setExitConfirmState({ isOpen: true, reason: "root" });
+        if (source === "popstate") {
+          backNavLiveRef.current.ensureSentinelActive(true);
+        }
+      } catch {
+        // fail-safe silent guard
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    try {
+      ensureSentinelActive(false);
+    } catch {
+      // ignore mount sentinel error
+    }
+
+    const onPopState = () => {
+      try {
+        guardsAheadRef.current = Math.max(0, guardsAheadRef.current - 1);
+        handleUnifiedBackPress("popstate");
+      } catch {
+        // ignore popstate handler error
+      }
+    };
+
+    const onHardwareBackButton = (event: Event) => {
+      try {
+        if (typeof event.preventDefault === "function") {
+          event.preventDefault();
+        }
+        handleUnifiedBackPress("apk_back");
+      } catch {
+        // ignore APK backbutton error
+      }
+    };
+
+    const onUserInteraction = () => {
+      try {
+        if (!allowingExitRef.current && !isSuperlingoGuardState(window.history.state)) {
+          ensureSentinelActive(false);
+        }
+      } catch {
+        // ignore interaction sentinel error
+      }
+    };
+
+    window.addEventListener("popstate", onPopState);
+    document.addEventListener("backbutton", onHardwareBackButton);
+    window.addEventListener("pointerdown", onUserInteraction, { passive: true });
+    window.addEventListener("keydown", onUserInteraction, { passive: true });
+
+    let capacitorRemove: (() => void) | null = null;
+    try {
+      const win = window as Window & {
+        Capacitor?: {
+          Plugins?: {
+            App?: {
+              addListener?: (
+                eventName: string,
+                cb: () => void
+              ) => Promise<{ remove?: () => void }> | { remove?: () => void };
+            };
+          };
+        };
+      };
+      const capApp = win.Capacitor?.Plugins?.App;
+      if (capApp && typeof capApp.addListener === "function") {
+        const handle = capApp.addListener("backButton", () => {
+          handleUnifiedBackPress("apk_back");
+        });
+        if (handle && typeof (handle as Promise<{ remove?: () => void }>).then === "function") {
+          void (handle as Promise<{ remove?: () => void }>)
+            .then((listener) => {
+              capacitorRemove = listener?.remove || null;
+            })
+            .catch(() => null);
+        } else if (handle && typeof (handle as { remove?: () => void }).remove === "function") {
+          capacitorRemove = (handle as { remove: () => void }).remove;
+        }
+      }
+    } catch {
+      // Capacitor bridge not present
+    }
+
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      document.removeEventListener("backbutton", onHardwareBackButton);
+      window.removeEventListener("pointerdown", onUserInteraction);
+      window.removeEventListener("keydown", onUserInteraction);
+      try {
+        capacitorRemove?.();
+      } catch {
+        // ignore listener cleanup error
+      }
+      if (exitFallbackTimerRef.current !== null) {
+        window.clearTimeout(exitFallbackTimerRef.current);
+        exitFallbackTimerRef.current = null;
+      }
+    };
+  }, [ensureSentinelActive, handleUnifiedBackPress]);
+
+  const handleContinueLearning = useCallback(() => {
+    try {
+      allowingExitRef.current = false;
+      setExitBlockedNotice(null);
+      setExitConfirmState({ isOpen: false, reason: "root" });
+      ensureSentinelActive(false);
+    } catch {
+      setExitConfirmState({ isOpen: false, reason: "root" });
+    }
+  }, [ensureSentinelActive]);
+
+  const handleConfirmExit = useCallback(() => {
+    try {
+      stopSpeaking();
+    } catch {
+      // ignore audio stop error
+    }
+    try {
+      allowingExitRef.current = true;
+      setExitBlockedNotice(null);
+      const result = attemptSafeAppExit(guardsAheadRef.current);
+
+      if (result === "browser_blocked") {
+        allowingExitRef.current = false;
+        ensureSentinelActive(false);
+        setExitBlockedNotice(
+          "Browser tidak mengizinkan penutupan tab otomatis. Silakan tutup tab ini secara manual, atau ketuk Lanjut Belajar."
+        );
+        return;
+      }
+
+      if (result === "history_back" && typeof window !== "undefined") {
+        if (exitFallbackTimerRef.current !== null) {
+          window.clearTimeout(exitFallbackTimerRef.current);
+        }
+        exitFallbackTimerRef.current = window.setTimeout(() => {
+          allowingExitRef.current = false;
+          ensureSentinelActive(true);
+          setExitBlockedNotice(
+            "Tidak ada halaman sebelumnya di tab ini. Silakan tutup tab browser atau ketuk Lanjut Belajar."
+          );
+        }, 450);
+      }
+    } catch {
+      allowingExitRef.current = false;
+      setExitBlockedNotice(
+        "Silakan tutup tab atau aplikasi ini secara manual, atau ketuk Lanjut Belajar."
+      );
+    }
+  }, [ensureSentinelActive]);
+
+  const exitConfirmModalNode = (
+    <ExitConfirmModal
+      isOpen={exitConfirmState.isOpen}
+      reason={exitConfirmState.reason}
+      browserExitNotice={exitBlockedNotice}
+      onContinueLearning={handleContinueLearning}
+      onConfirmExit={handleConfirmExit}
+    />
+  );
+
   const navItems: { id: AppTab; label: string; icon: typeof Compass }[] = [
     { id: "journey", label: "Learn", icon: Compass },
     { id: "speak", label: "AI Tutor", icon: MessageCircle },
@@ -1887,6 +2364,7 @@ export default function App() {
           onBackToAdmin={() => openSpecialRoute("admin")}
           onNavigateHome={() => navigateAppRoute("/", "journey")}
         />
+        {exitConfirmModalNode}
       </ErrorBoundary>
     );
   }
@@ -1901,6 +2379,7 @@ export default function App() {
           onOpenNotifTest={() => openSpecialRoute("admin/notif-test")}
           onNavigateHome={() => navigateAppRoute("/", "journey")}
         />
+        {exitConfirmModalNode}
       </ErrorBoundary>
     );
   }
@@ -1917,6 +2396,7 @@ export default function App() {
           onNavigateDashboard={() => navigateAppRoute("/dashboard", "dashboard")}
           onNavigateHome={() => navigateAppRoute("/", "journey")}
         />
+        {exitConfirmModalNode}
       </ErrorBoundary>
     );
   }
@@ -1936,6 +2416,7 @@ export default function App() {
           onOpenCheckout={() => setCheckoutOpen(true)}
           onOpenPaymentConfirmation={() => openSpecialRoute("konfirmasi-pembayaran")}
         />
+        {exitConfirmModalNode}
       </ErrorBoundary>
     );
   }
@@ -3015,6 +3496,8 @@ export default function App() {
           record={certificateModalRecord}
           onClose={() => setCertificateModalRecord(null)}
         />
+
+        {exitConfirmModalNode}
       </div>
     </ErrorBoundary>
   );

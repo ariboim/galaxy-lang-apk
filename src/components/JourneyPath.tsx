@@ -29,6 +29,7 @@ import type {
   AdvanceCertificateRecord,
   AdvanceProgressSummary,
 } from "../utils/advanceCertificate";
+import { registerBackOverlay } from "../utils/backNavigation";
 import { formatStudyDaysSummary } from "../utils/alarm";
 import { prefetchNativeAudio, speakNativeText, unlockSpeechAudio } from "../utils/speech";
 
@@ -134,6 +135,17 @@ export function JourneyPath({
   useEffect(() => {
     prefetchNativeAudio([{ text: language.greeting, speechLang: language.speechLang }], 1);
   }, [language.greeting, language.speechLang]);
+
+  useEffect(() => {
+    if (!certInfoOpen) return;
+    try {
+      return registerBackOverlay("journey-cert-info", () => {
+        setCertInfoOpen(false);
+      }, 110);
+    } catch {
+      return undefined;
+    }
+  }, [certInfoOpen]);
 
   const handlePlayGreeting = () => {
     try {

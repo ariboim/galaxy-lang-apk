@@ -33,6 +33,7 @@ import {
   type VideoLevel,
 } from "../data/videoLessons";
 import type { DifficultyLevel, LanguageItem } from "../types";
+import { registerBackOverlay } from "../utils/backNavigation";
 import {
   prefetchNativeAudio,
   speakNativeText,
@@ -506,6 +507,28 @@ export function VideoLessonsView({
     setModalErrorNotice(null);
     setSelectedVideo(null);
   }, [clearAdvanceTimer]);
+
+  useEffect(() => {
+    if (!selectedVideo) return;
+    try {
+      return registerBackOverlay("video-lesson-player", () => {
+        handleCloseVideoModal();
+      }, 120);
+    } catch {
+      return undefined;
+    }
+  }, [handleCloseVideoModal, selectedVideo]);
+
+  useEffect(() => {
+    if (!lockedPromptVideo) return;
+    try {
+      return registerBackOverlay("video-upgrade-prompt", () => {
+        setLockedPromptVideo(null);
+      }, 125);
+    } catch {
+      return undefined;
+    }
+  }, [lockedPromptVideo]);
 
   const activeCaptionIndex = useMemo(() => {
     if (!selectedVideo) return 0;
