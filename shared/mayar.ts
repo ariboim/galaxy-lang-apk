@@ -25,7 +25,7 @@ export const MAYAR_PAYMENT_LINKS: Record<MayarPlanId, string> = {
   "90_days": "https://indo-digital.myr.id/plink/link-pembayaran-superlingo-90-hari",
   "180_days": "https://indo-digital.myr.id/plink/link-pembayaran-superlingo-180-hari",
   "365_days": "https://indo-digital.myr.id/plink/link-pembayaran-superlingo-365-hari",
-  family_30_days: "https://indo-digital.myr.id/plink/link-pembayaran-langganan-30-hari",
+  family_30_days: "https://indo-digital.myr.id/pl/link-pembayaran-family-pack",
 };
 
 export const MAYAR_SUBSCRIPTION_PLANS: MayarSubscriptionPlan[] = [
