@@ -73,6 +73,21 @@ export function formatCountdown(expiresAt: number, now: number): string {
   return `${days}d ${String(hours).padStart(2, "0")}h ${String(mins).padStart(2, "0")}m ${String(secs).padStart(2, "0")}s`;
 }
 
+export function resolvePendingPlanId(
+  planId: SubscriptionPlanId | string | undefined,
+  orderRef?: string
+): SubscriptionPlanId {
+  const normalizedRef = (orderRef || "").toUpperCase();
+  if (
+    planId === "family_30_days" ||
+    normalizedRef.includes("6AKUN") ||
+    normalizedRef.includes("FAMILY")
+  ) {
+    return "family_30_days";
+  }
+  return getMayarPlan(planId).id;
+}
+
 export function readPendingMayarCheckout(): PendingMayarCheckout | null {
   try {
     const raw = localStorage.getItem(PENDING_MAYAR_STORAGE_KEY);
@@ -84,7 +99,10 @@ export function readPendingMayarCheckout(): PendingMayarCheckout | null {
       localStorage.removeItem(PENDING_MAYAR_STORAGE_KEY);
       return null;
     }
-    return parsed;
+    return {
+      ...parsed,
+      planId: resolvePendingPlanId(parsed.planId, parsed.orderRef),
+    };
   } catch {
     return null;
   }
@@ -432,7 +450,12 @@ export function CheckoutModal({
                     <span className="font-semibold text-slate-800">{userEmail}</span>, silakan konfirmasi kepada Admin melalui WhatsApp agar paket Premium segera diaktifkan.
                   </p>
                   <p className="text-[11px] font-semibold text-sky-700">
-                    Ref: {pendingCheckout.orderRef} · {getMayarPlan(pendingCheckout.planId).label}
+                    Ref: {pendingCheckout.orderRef} ·{" "}
+                    {
+                      getMayarPlan(
+                        resolvePendingPlanId(pendingCheckout.planId, pendingCheckout.orderRef)
+                      ).label
+                    }
                   </p>
                 </div>
 
@@ -449,10 +472,13 @@ export function CheckoutModal({
                   )}
 
                   <a
-                    href={buildMayarCheckoutUrl(pendingCheckout.planId, {
-                      email: userEmail,
-                      name: userName,
-                    })}
+                    href={buildMayarCheckoutUrl(
+                      resolvePendingPlanId(pendingCheckout.planId, pendingCheckout.orderRef),
+                      {
+                        email: userEmail,
+                        name: userName,
+                      }
+                    )}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="h-10 px-3 rounded-xl bg-white hover:bg-slate-50 border border-sky-200 text-sky-700 text-xs font-bold inline-flex items-center justify-center gap-1.5"

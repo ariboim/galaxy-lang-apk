@@ -105,22 +105,39 @@ export const MAYAR_ADMIN_60_PLAN: MayarSubscriptionPlan = {
 };
 
 export function getMayarPlan(planId: string | undefined | null): MayarSubscriptionPlan {
-  if (planId === "test_1_day") {
+  const clean = typeof planId === "string" ? planId.trim().toLowerCase() : "";
+  if (clean === "test_1_day") {
     return MAYAR_TEST_PLAN;
   }
-  if (planId === "60_days") {
+  if (clean === "60_days") {
     return MAYAR_ADMIN_60_PLAN;
   }
-  const match = MAYAR_SUBSCRIPTION_PLANS.find((plan) => plan.id === planId);
+  if (
+    clean === "family_30_days" ||
+    clean === "family" ||
+    clean === "family_pack" ||
+    clean === "family-pack" ||
+    clean.includes("family")
+  ) {
+    return (
+      MAYAR_SUBSCRIPTION_PLANS.find((plan) => plan.id === "family_30_days") ||
+      MAYAR_SUBSCRIPTION_PLANS[0]
+    );
+  }
+  const match = MAYAR_SUBSCRIPTION_PLANS.find((plan) => plan.id === clean);
   return match || MAYAR_SUBSCRIPTION_PLANS[0];
 }
 
 export function buildMayarCheckoutUrl(
-  planId: MayarPlanId,
+  planId: MayarPlanId | string,
   customer?: { email?: string; name?: string }
 ): string {
   const plan = getMayarPlan(planId);
-  const url = new URL(plan.paymentUrl);
+  const targetUrl =
+    plan.id === "family_30_days"
+      ? MAYAR_PAYMENT_LINKS.family_30_days
+      : plan.paymentUrl;
+  const url = new URL(targetUrl);
   const cleanEmail = customer?.email?.trim();
   const cleanName = customer?.name?.trim();
   if (cleanEmail) {
