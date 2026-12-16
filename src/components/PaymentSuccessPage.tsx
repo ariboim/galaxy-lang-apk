@@ -228,6 +228,10 @@ export function PaymentSuccessPage({
             planLabel: result.plan || activatedPlan.label,
             durationDays: result.durationDays || activatedPlan.durationDays,
             priceIdr: result.priceIdr || activatedPlan.priceIdr,
+            familyRole:
+              result.familyRole ||
+              (activatedPlan.id === "family_30_days" ? "family_master" : undefined),
+            familyMasterEmail: result.familyMasterEmail,
           };
 
           if (result.customerEmail && !targetEmail) {

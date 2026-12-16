@@ -4,7 +4,8 @@ export type MayarPlanId =
   | "60_days"
   | "90_days"
   | "180_days"
-  | "365_days";
+  | "365_days"
+  | "family_30_days";
 
 export interface MayarSubscriptionPlan {
   id: MayarPlanId;
@@ -24,6 +25,7 @@ export const MAYAR_PAYMENT_LINKS: Record<MayarPlanId, string> = {
   "90_days": "https://indo-digital.myr.id/plink/link-pembayaran-superlingo-90-hari",
   "180_days": "https://indo-digital.myr.id/plink/link-pembayaran-superlingo-180-hari",
   "365_days": "https://indo-digital.myr.id/plink/link-pembayaran-superlingo-365-hari",
+  family_30_days: "https://indo-digital.myr.id/plink/link-pembayaran-langganan-30-hari",
 };
 
 export const MAYAR_SUBSCRIPTION_PLANS: MayarSubscriptionPlan[] = [
@@ -66,6 +68,17 @@ export const MAYAR_SUBSCRIPTION_PLANS: MayarSubscriptionPlan[] = [
     priceLabel: "Rp 1.500.000",
     detail: "Akses tahunan · Penuh 365 hari",
     paymentUrl: MAYAR_PAYMENT_LINKS["365_days"],
+  },
+  {
+    id: "family_30_days",
+    label: "Family Pack — Rp 300.000 / bulan",
+    shortLabel: "30 Hari · 6 Akun",
+    durationDays: 30,
+    priceIdr: 300000,
+    priceLabel: "Rp 300.000",
+    detail:
+      "Paket Rombongan / Grup hingga 6 Akun (Hemat! Hanya Rp 50.000/orang) • Bebas invite anggota via email",
+    paymentUrl: MAYAR_PAYMENT_LINKS["family_30_days"],
   },
 ];
 
@@ -261,6 +274,14 @@ export function resolvePlanFromAmountAndHint(
     (amount > 0 && amount < 10000)
   ) {
     return "test_1_day";
+  }
+  if (
+    lower.includes("family") ||
+    lower.includes("rombongan") ||
+    lower.includes("grup") ||
+    (amount >= 295000 && amount < 340000)
+  ) {
+    return "family_30_days";
   }
   if (lower.includes("365") || amount >= 1500000) return "365_days";
   if (lower.includes("180") || amount >= 600000) return "180_days";

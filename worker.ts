@@ -45,6 +45,9 @@ import { onRequest as onAffiliateMyRecapRequest } from "./functions/api/affiliat
 import { onRequest as onAffiliatePayoutSettingsRequest } from "./functions/api/affiliate/payout-settings";
 import { onRequest as onAffiliateWithdrawalsRequest } from "./functions/api/affiliate/withdrawals";
 import { onRequest as onAffiliatePartnerInfoRequest } from "./functions/api/affiliate/partner-info";
+import { onRequest as onFamilyStatusRequest } from "./functions/api/family/status";
+import { onRequest as onFamilyInviteRequest } from "./functions/api/family/invite";
+import { onRequest as onFamilyRemoveRequest } from "./functions/api/family/remove";
 import { onRequest as onFirebaseAuthProxyRequest } from "./functions/__/auth/[[path]]";
 import { onRequest as onFirebaseInitProxyRequest } from "./functions/__/firebase/[[path]]";
 
@@ -370,6 +373,18 @@ export default {
 
       if (pathname === "/api/affiliate/partner-info") {
         return await onAffiliatePartnerInfoRequest({ request, env });
+      }
+
+      if (pathname === "/api/family/status") {
+        return await onFamilyStatusRequest({ request, env });
+      }
+
+      if (pathname === "/api/family/invite") {
+        return await onFamilyInviteRequest({ request, env });
+      }
+
+      if (pathname === "/api/family/remove") {
+        return await onFamilyRemoveRequest({ request, env });
       }
 
       if (pathname.startsWith("/__/auth/")) {

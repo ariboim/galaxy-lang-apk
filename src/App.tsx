@@ -614,6 +614,7 @@ export default function App() {
         const redirectIntent = consumePendingGoogleRedirectIntent();
         let wasReRegistered = false;
         let wasBlocked = false;
+        let wasFamilyRevoked = false;
 
         const syncUserStatusFromBackend = async (retryOnFailure = true) => {
           if (backendSyncInFlightRef.current) return;
@@ -680,7 +681,10 @@ export default function App() {
               );
               const needsUpdate =
                 !wasAlreadyActive ||
-                (currentPass?.expiresAt ?? 0) < resolvedExpiresAt;
+                (currentPass?.expiresAt ?? 0) < resolvedExpiresAt ||
+                currentPass?.familyRole !== backendUser.familyRole ||
+                currentPass?.planId !== backendUser.planId ||
+                currentPass?.planLabel !== backendUser.planLabel;
 
               if (needsUpdate) {
                 const activatedPass: GalaxyPass = {
@@ -692,8 +696,11 @@ export default function App() {
                   orderRef: `ADM-${backendUser.remainingDays || 30}D`,
                   paymentMethod: "Mayar / Admin",
                   customerEmail: backendUser.email,
+                  planId: backendUser.planId,
                   planLabel: backendUser.planLabel || "Superlingo PREMIUM",
                   durationDays: backendUser.remainingDays || 30,
+                  familyRole: backendUser.familyRole,
+                  familyMasterEmail: backendUser.familyMasterEmail,
                 };
                 activatePass(activatedPass);
                 if (!wasAlreadyActive) {
@@ -740,6 +747,41 @@ export default function App() {
                     console.error("Backend premium sync warning:", syncErr);
                   });
               }
+            } else if (synced.ok && backendUser && !backendUser.isPremiumActive) {
+              const currentPass = latestStateRef.current.galaxyPass;
+              const isRevokedFamilyPass = Boolean(
+                currentPass &&
+                  (currentPass.familyRole === "family_member" ||
+                    (currentPass.planLabel || "").toLowerCase().includes("family member"))
+              );
+              if (isRevokedFamilyPass) {
+                wasFamilyRevoked = true;
+                clearPass();
+                latestStateRef.current = {
+                  ...latestStateRef.current,
+                  galaxyPass: null,
+                };
+                setMayarActivationNotice(null);
+                setUserProfile((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        subscriptionTier: "Free",
+                        subscriptionPlanLabel: "Free Plan",
+                        subscriptionExpiresAt: 0,
+                        accountStatus: "expired",
+                        subscriptionStatus: "expired",
+                        paymentProvider: "none",
+                        paymentStatus: "expired",
+                      }
+                    : prev
+                );
+                void syncSubscriptionToFirestore({
+                  uid: user.uid,
+                  pass: null,
+                  activeLangCode: latestStateRef.current.activeLanguage.code,
+                }).catch(() => null);
+              }
             }
           } finally {
             backendSyncInFlightRef.current = false;
@@ -759,7 +801,8 @@ export default function App() {
           xp: wasReRegistered ? 120 : snap.xp,
           streak: wasReRegistered ? 4 : snap.streak,
           completedNodeIds: wasReRegistered ? [] : snap.completedForLanguage,
-          galaxyPass: wasReRegistered ? null : snap.galaxyPass,
+          galaxyPass:
+            wasReRegistered || wasFamilyRevoked ? null : latestStateRef.current.galaxyPass,
           totalPracticeMinutes: wasReRegistered ? 0 : snap.totalPracticeMinutes,
           lastScore: wasReRegistered ? 0 : snap.lastScore,
         });
@@ -768,6 +811,7 @@ export default function App() {
           setUserProfile(ensuredProfile);
           if (
             !wasReRegistered &&
+            !wasFamilyRevoked &&
             (ensuredProfile.subscriptionTier === "Premium" || ensuredProfile.paymentStatus === "paid")
           ) {
             void syncRegisteredUserToBackend(user, ensuredProfile.fullName || user.displayName || undefined);
@@ -1519,10 +1563,15 @@ export default function App() {
             result.expiresAt ||
             Date.now() + activatedPlan.durationDays * 24 * 60 * 60 * 1000;
           const currentPass = latestStateRef.current.galaxyPass;
+          const resolvedFamilyRole =
+            result.familyRole ||
+            (activatedPlan.id === "family_30_days" ? "family_master" : undefined);
           const shouldApplyPass =
             !currentPass ||
             !currentPass.active ||
             nextExpiresAt > currentPass.expiresAt ||
+            currentPass.familyRole !== resolvedFamilyRole ||
+            currentPass.planId !== activatedPlan.id ||
             options.manual;
 
           if (shouldApplyPass) {
@@ -1540,6 +1589,8 @@ export default function App() {
                 planLabel: result.plan || activatedPlan.label,
                 durationDays: result.durationDays || activatedPlan.durationDays,
                 priceIdr: result.priceIdr || activatedPlan.priceIdr,
+                familyRole: resolvedFamilyRole,
+                familyMasterEmail: result.familyMasterEmail,
               },
               {
                 mayarTransactionId: result.mayarTransactionId,
@@ -1653,7 +1704,10 @@ export default function App() {
             if (
               !currentPass ||
               !currentPass.active ||
-              currentPass.expiresAt < resolvedExpiresAt
+              currentPass.expiresAt < resolvedExpiresAt ||
+              currentPass.familyRole !== backendUser.familyRole ||
+              currentPass.planId !== backendUser.planId ||
+              currentPass.planLabel !== backendUser.planLabel
             ) {
               handleActivatePass({
                 active: true,
@@ -1664,9 +1718,49 @@ export default function App() {
                 orderRef: `ADM-${backendUser.remainingDays || 30}D`,
                 paymentMethod: "Mayar / Admin",
                 customerEmail: backendUser.email,
+                planId: backendUser.planId,
                 planLabel: backendUser.planLabel || "Superlingo PREMIUM",
                 durationDays: backendUser.remainingDays || 30,
+                familyRole: backendUser.familyRole,
+                familyMasterEmail: backendUser.familyMasterEmail,
               });
+            }
+          } else if (synced.ok && backendUser && !backendUser.isPremiumActive) {
+            const currentPass = latestStateRef.current.galaxyPass;
+            const isRevokedFamilyPass = Boolean(
+              (currentPass &&
+                (currentPass.familyRole === "family_member" ||
+                  (currentPass.planLabel || "").toLowerCase().includes("family member"))) ||
+                (userProfile?.subscriptionPlanLabel || "")
+                  .toLowerCase()
+                  .includes("family member")
+            );
+            if (isRevokedFamilyPass) {
+              clearPass();
+              latestStateRef.current = {
+                ...latestStateRef.current,
+                galaxyPass: null,
+              };
+              setMayarActivationNotice(null);
+              setUserProfile((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      subscriptionTier: "Free",
+                      subscriptionPlanLabel: "Free Plan",
+                      subscriptionExpiresAt: 0,
+                      accountStatus: "expired",
+                      subscriptionStatus: "expired",
+                      paymentProvider: "none",
+                      paymentStatus: "expired",
+                    }
+                  : prev
+              );
+              void syncSubscriptionToFirestore({
+                uid: authUser.uid,
+                pass: null,
+                activeLangCode: latestStateRef.current.activeLanguage.code,
+              }).catch(() => null);
             }
           }
         })
@@ -1689,12 +1783,14 @@ export default function App() {
     };
   }, [
     authUser,
+    clearPass,
     handleActivatePass,
     isAdminRoute,
     isPaymentConfirmationRoute,
     isPaymentSuccessRoute,
     resetForFreshTrial,
     userProfile?.fullName,
+    userProfile?.subscriptionPlanLabel,
   ]);
 
   // Auto-verify payment status on load, sign-in, reload, and tab focus

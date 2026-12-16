@@ -7,6 +7,7 @@ import {
   Lock,
   MessageCircle,
   ShieldCheck,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -310,6 +311,14 @@ export function CheckoutModal({
                 <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
                 <span>Penjelasan kesalahan &amp; koreksi instan dalam Bahasa Indonesia</span>
               </li>
+              {selectedPlan.id === "family_30_days" && (
+                <li className="flex items-center gap-2.5">
+                  <Users className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span className="font-semibold text-emerald-800">
+                    Berlaku hingga 6 akun (1 Master + 5 Anggota via email) — otomatis aktif Premium
+                  </span>
+                </li>
+              )}
             </ul>
 
             <div className="space-y-2">
@@ -328,6 +337,7 @@ export function CheckoutModal({
               <div className="grid grid-cols-1 gap-2">
                 {visiblePlans.map((plan) => {
                   const active = selectedPlanId === plan.id;
+                  const isFamily = plan.id === "family_30_days";
                   return (
                     <button
                       key={plan.id}
@@ -338,8 +348,12 @@ export function CheckoutModal({
                         active
                           ? isAdminTestMode
                             ? "border-amber-500 bg-amber-50/70"
-                            : "border-sky-500 bg-sky-50/70"
-                          : "border-slate-200 bg-white hover:border-slate-300"
+                            : isFamily
+                              ? "border-emerald-500 bg-emerald-50/70"
+                              : "border-sky-500 bg-sky-50/70"
+                          : isFamily
+                            ? "border-emerald-200 bg-emerald-50/25 hover:border-emerald-300"
+                            : "border-slate-200 bg-white hover:border-slate-300"
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
@@ -348,14 +362,25 @@ export function CheckoutModal({
                             active
                               ? isAdminTestMode
                                 ? "bg-amber-100 text-amber-700"
-                                : "bg-sky-100 text-sky-700"
-                              : "bg-slate-100 text-slate-700"
+                                : isFamily
+                                  ? "bg-emerald-100 text-emerald-700"
+                                  : "bg-sky-100 text-sky-700"
+                              : isFamily
+                                ? "bg-emerald-100/70 text-emerald-700"
+                                : "bg-slate-100 text-slate-700"
                           }`}
                         >
-                          <Calendar className="w-4 h-4" />
+                          {isFamily ? <Users className="w-4 h-4" /> : <Calendar className="w-4 h-4" />}
                         </div>
                         <div className="min-w-0">
-                          <p className="text-sm font-bold text-slate-900">{plan.label}</p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-sm font-bold text-slate-900">{plan.label}</p>
+                            {isFamily && (
+                              <span className="px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                                6 Akun · Rp 50rb/org
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs text-slate-500">{plan.detail}</p>
                         </div>
                       </div>
@@ -368,7 +393,9 @@ export function CheckoutModal({
                             active
                               ? isAdminTestMode
                                 ? "border-amber-500 bg-amber-500"
-                                : "border-sky-500 bg-sky-500"
+                                : isFamily
+                                  ? "border-emerald-500 bg-emerald-500"
+                                  : "border-sky-500 bg-sky-500"
                               : "border-slate-300"
                           }`}
                         >

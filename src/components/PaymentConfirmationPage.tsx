@@ -214,6 +214,10 @@ export function PaymentConfirmationPage({
             planLabel: res.plan || plan.label,
             durationDays: res.durationDays || plan.durationDays,
             priceIdr: res.priceIdr || plan.priceIdr,
+            familyRole:
+              res.familyRole ||
+              (plan.id === "family_30_days" ? "family_master" : undefined),
+            familyMasterEmail: res.familyMasterEmail,
           },
           {
             mayarTransactionId: res.mayarTransactionId,

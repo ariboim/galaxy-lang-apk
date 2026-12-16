@@ -376,7 +376,7 @@
         },
         "planId": {
           "type": "string",
-          "enum": ["30_days", "60_days", "90_days", "180_days", "365_days", "test_1_day"],
+          "enum": ["30_days", "60_days", "90_days", "180_days", "365_days", "family_30_days", "test_1_day"],
           "description": "Purchased Superlingo Premium plan identifier."
         },
         "planLabel": {

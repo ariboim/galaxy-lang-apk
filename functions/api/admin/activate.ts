@@ -63,11 +63,17 @@ export async function onRequest(context: AdminActivateContext): Promise<Response
   try {
     const rawText = await request.text();
     const body = rawText.trim()
-      ? (JSON.parse(rawText) as { email?: unknown; durationDays?: unknown; name?: unknown })
+      ? (JSON.parse(rawText) as {
+          email?: unknown;
+          durationDays?: unknown;
+          name?: unknown;
+          planId?: unknown;
+        })
       : {};
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     const durationDays = Number(body.durationDays);
     const name = typeof body.name === "string" ? body.name.trim() : undefined;
+    const planId = body.planId === "family_30_days" ? "family_30_days" : undefined;
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return jsonRes(400, { ok: false, error: "Format email pengguna tidak valid." }, request);
@@ -85,6 +91,7 @@ export async function onRequest(context: AdminActivateContext): Promise<Response
       email,
       durationDays,
       name,
+      planId,
     });
 
     let affiliateCommission: AdminActivationCommissionResult | null = null;
@@ -94,6 +101,7 @@ export async function onRequest(context: AdminActivateContext): Promise<Response
         buyerEmail: email,
         buyerName: activated.user.name || name,
         durationDays,
+        planId,
       });
     } catch (affErr) {
       console.warn("[AdminActivate] Non-blocking affiliate commission skipped:", affErr);
@@ -106,6 +114,8 @@ export async function onRequest(context: AdminActivateContext): Promise<Response
           year: "numeric",
         })
       : "-";
+
+    const isFamilyMaster = planId === "family_30_days";
 
     return jsonRes(
       200,
@@ -129,9 +139,13 @@ export async function onRequest(context: AdminActivateContext): Promise<Response
               commissionIdr: affiliateCommission.commissionIdr,
             }
           : null,
-        message: activated.extendedFromExisting
-          ? `Masa aktif ${email} diperpanjang +${durationDays} hari dari tanggal kedaluwarsa sebelumnya (aktif hingga ${expiryLabel}).`
-          : `Akun ${email} berhasil diaktifkan sebagai Premium Active selama ${durationDays} hari (hingga ${expiryLabel}).`,
+        message: isFamilyMaster
+          ? activated.extendedFromExisting
+            ? `Family Pack Master ${email} diperpanjang +${durationDays} hari (hingga ${expiryLabel}). Anggota aktif ikut diperpanjang.`
+            : `Akun ${email} berhasil diaktifkan sebagai Family Master (6 Slot Akun) selama ${durationDays} hari (hingga ${expiryLabel}).`
+          : activated.extendedFromExisting
+            ? `Masa aktif ${email} diperpanjang +${durationDays} hari dari tanggal kedaluwarsa sebelumnya (aktif hingga ${expiryLabel}).`
+            : `Akun ${email} berhasil diaktifkan sebagai Premium Active selama ${durationDays} hari (hingga ${expiryLabel}).`,
       },
       request
     );

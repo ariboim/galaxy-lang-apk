@@ -54,7 +54,12 @@ import type {
   AffiliateWithdrawalStatus,
   TeamTierId,
 } from "../../shared/affiliate";
-import type { AdminDurationDays, AdminManagedUser, ClubChannelType } from "../types";
+import type {
+  AdminDurationDays,
+  AdminManagedUser,
+  ClubChannelType,
+  SubscriptionPlanId,
+} from "../types";
 import { formatIdrCurrency } from "../utils/affiliateReferral";
 import { playClubMessageSound } from "../utils/notificationSound";
 import { AdminAffiliateRecapSection } from "./AdminAffiliateRecapSection";
@@ -69,12 +74,38 @@ interface AdminDashboardPageProps {
   onNavigateHome: () => void;
 }
 
-const DURATION_OPTIONS: { days: AdminDurationDays; label: string }[] = [
-  { days: 30, label: "30 Hari" },
-  { days: 60, label: "60 Hari" },
-  { days: 180, label: "180 Hari" },
-  { days: 365, label: "365 Hari" },
+type AdminActivationChoice = "30" | "60" | "180" | "365" | "family_30_days";
+
+const DURATION_OPTIONS: {
+  value: AdminActivationChoice;
+  days: AdminDurationDays;
+  planId?: SubscriptionPlanId;
+  label: string;
+}[] = [
+  { value: "30", days: 30, label: "30 Hari" },
+  { value: "60", days: 60, label: "60 Hari" },
+  { value: "180", days: 180, label: "180 Hari" },
+  { value: "365", days: 365, label: "365 Hari" },
+  {
+    value: "family_30_days",
+    days: 30,
+    planId: "family_30_days",
+    label: "Family Pack (30 Hari)",
+  },
 ];
+
+function parseActivationChoice(choice: AdminActivationChoice | undefined): {
+  days: AdminDurationDays;
+  planId?: SubscriptionPlanId;
+} {
+  if (choice === "family_30_days") {
+    return { days: 30, planId: "family_30_days" };
+  }
+  if (choice === "60") return { days: 60 };
+  if (choice === "180") return { days: 180 };
+  if (choice === "365") return { days: 365 };
+  return { days: 30 };
+}
 
 type StatusFilter = "all" | "free" | "premium" | "expired" | "blocked";
 
@@ -373,7 +404,9 @@ export function AdminDashboardPage({
   // Filtering & selection state
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [selectedDurations, setSelectedDurations] = useState<Record<string, AdminDurationDays>>({});
+  const [selectedDurations, setSelectedDurations] = useState<
+    Record<string, AdminActivationChoice>
+  >({});
   const [activatingEmail, setActivatingEmail] = useState<string | null>(null);
   const [blockTargetUser, setBlockTargetUser] = useState<AdminManagedUser | null>(null);
   const [deleteTargetUser, setDeleteTargetUser] = useState<AdminManagedUser | null>(null);
@@ -383,7 +416,7 @@ export function AdminDashboardPage({
 
   // Quick activation by email (from WhatsApp message)
   const [quickEmail, setQuickEmail] = useState("");
-  const [quickDuration, setQuickDuration] = useState<AdminDurationDays>(30);
+  const [quickDuration, setQuickDuration] = useState<AdminActivationChoice>("30");
   const [quickActivating, setQuickActivating] = useState(false);
 
   // Admin Push Notification test state (Admin-only)
@@ -1086,12 +1119,13 @@ export function AdminDashboardPage({
 
   const handleActivateUser = async (
     email: string,
-    durationDays: AdminDurationDays,
+    choice: AdminActivationChoice,
     name?: string,
     isQuick = false
   ) => {
     if (!adminToken) return;
     const cleanEmail = normalizeEmail(email);
+    const { days: durationDays, planId } = parseActivationChoice(choice);
     if (isQuick) {
       setQuickActivating(true);
     } else {
@@ -1102,6 +1136,7 @@ export function AdminDashboardPage({
       const res = await activateUserPremiumViaAdmin(adminToken, {
         email: cleanEmail,
         durationDays,
+        planId,
         name,
       });
 
@@ -2001,11 +2036,11 @@ export function AdminDashboardPage({
             <select
               aria-label="Pilih durasi aktivasi cepat"
               value={quickDuration}
-              onChange={(e) => setQuickDuration(Number(e.target.value) as AdminDurationDays)}
+              onChange={(e) => setQuickDuration(e.target.value as AdminActivationChoice)}
               className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-sm font-bold text-slate-800 focus:border-sky-500 focus:outline-none"
             >
               {DURATION_OPTIONS.map((opt) => (
-                <option key={opt.days} value={opt.days}>
+                <option key={opt.value} value={opt.value}>
                   {opt.label}
                 </option>
               ))}
@@ -2356,7 +2391,10 @@ export function AdminDashboardPage({
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
                     {filteredUsers.map((user) => {
-                      const chosenDays = selectedDurations[user.email] || 30;
+                      const chosenOption =
+                        selectedDurations[user.email] ||
+                        (user.planId === "family_30_days" ? "family_30_days" : "30");
+                      const chosenDays = parseActivationChoice(chosenOption).days;
                       const isBlocked = Boolean(user.isBlocked || user.status === "Diblokir");
                       const isActivating = activatingEmail === user.email;
                       const isBlocking = blockingEmail === user.email;
@@ -2387,10 +2425,22 @@ export function AdminDashboardPage({
                                 <span>Diblokir</span>
                               </span>
                             ) : user.status === "Premium Active" ? (
-                              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-700">
-                                <Crown className="w-4 h-4 shrink-0" />
-                                <span>Premium Active</span>
-                              </span>
+                              <div className="space-y-0.5">
+                                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-700">
+                                  <Crown className="w-4 h-4 shrink-0" />
+                                  <span>Premium Active</span>
+                                </span>
+                                {user.familyRole === "family_master" && (
+                                  <p className="text-[11px] font-bold text-emerald-700">
+                                    Family Master
+                                  </p>
+                                )}
+                                {user.familyRole === "family_member" && (
+                                  <p className="text-[11px] font-bold text-sky-700">
+                                    Family Member
+                                  </p>
+                                )}
+                              </div>
                             ) : user.status === "Expired" ? (
                               <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-rose-700">
                                 <AlertCircle className="w-4 h-4 shrink-0" />
@@ -2447,18 +2497,18 @@ export function AdminDashboardPage({
                                   <>
                                     <select
                                       aria-label={`Pilih durasi untuk ${user.email}`}
-                                      value={chosenDays}
+                                      value={chosenOption}
                                       disabled={rowBusy}
                                       onChange={(e) =>
                                         setSelectedDurations((prev) => ({
                                           ...prev,
-                                          [user.email]: Number(e.target.value) as AdminDurationDays,
+                                          [user.email]: e.target.value as AdminActivationChoice,
                                         }))
                                       }
                                       className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:border-sky-500 focus:outline-none"
                                     >
                                       {DURATION_OPTIONS.map((opt) => (
-                                        <option key={opt.days} value={opt.days}>
+                                        <option key={opt.value} value={opt.value}>
                                           {opt.label}
                                         </option>
                                       ))}
@@ -2468,7 +2518,7 @@ export function AdminDashboardPage({
                                       type="button"
                                       disabled={rowBusy}
                                       onClick={() =>
-                                        void handleActivateUser(user.email, chosenDays, user.name)
+                                        void handleActivateUser(user.email, chosenOption, user.name)
                                       }
                                       className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                                     >
@@ -2531,7 +2581,10 @@ export function AdminDashboardPage({
               {/* Mobile Card List */}
               <div className="md:hidden divide-y divide-slate-200">
                 {filteredUsers.map((user) => {
-                  const chosenDays = selectedDurations[user.email] || 30;
+                  const chosenOption =
+                    selectedDurations[user.email] ||
+                    (user.planId === "family_30_days" ? "family_30_days" : "30");
+                  const chosenDays = parseActivationChoice(chosenOption).days;
                   const isBlocked = Boolean(user.isBlocked || user.status === "Diblokir");
                   const isActivating = activatingEmail === user.email;
                   const isBlocking = blockingEmail === user.email;
@@ -2554,10 +2607,22 @@ export function AdminDashboardPage({
                             <span>Diblokir</span>
                           </span>
                         ) : user.status === "Premium Active" ? (
-                          <span className="inline-flex items-center gap-1 text-xs font-extrabold text-emerald-700 shrink-0">
-                            <Crown className="w-3.5 h-3.5" />
-                            <span>Premium Active</span>
-                          </span>
+                          <div className="text-right shrink-0 space-y-0.5">
+                            <span className="inline-flex items-center gap-1 text-xs font-extrabold text-emerald-700">
+                              <Crown className="w-3.5 h-3.5" />
+                              <span>Premium Active</span>
+                            </span>
+                            {user.familyRole === "family_master" && (
+                              <p className="text-[11px] font-bold text-emerald-700">
+                                Family Master
+                              </p>
+                            )}
+                            {user.familyRole === "family_member" && (
+                              <p className="text-[11px] font-bold text-sky-700">
+                                Family Member
+                              </p>
+                            )}
+                          </div>
                         ) : user.status === "Expired" ? (
                           <span className="inline-flex items-center gap-1 text-xs font-extrabold text-rose-700 shrink-0">
                             <AlertCircle className="w-3.5 h-3.5" />
@@ -2585,17 +2650,20 @@ export function AdminDashboardPage({
                       </div>
 
                       {!isBlocked && (
-                        <div className="grid grid-cols-4 gap-1.5">
+                        <div className="flex flex-wrap gap-1.5">
                           {DURATION_OPTIONS.map((opt) => (
                             <button
-                              key={opt.days}
+                              key={opt.value}
                               type="button"
                               disabled={cardBusy}
                               onClick={() =>
-                                setSelectedDurations((prev) => ({ ...prev, [user.email]: opt.days }))
+                                setSelectedDurations((prev) => ({
+                                  ...prev,
+                                  [user.email]: opt.value,
+                                }))
                               }
-                              className={`min-h-[38px] px-2 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60 ${
-                                chosenDays === opt.days
+                              className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                                chosenOption === opt.value
                                   ? "border-sky-600 bg-sky-50 text-sky-700"
                                   : "border-slate-200 bg-white text-slate-700"
                               }`}
@@ -2645,7 +2713,7 @@ export function AdminDashboardPage({
                               <button
                                 type="button"
                                 disabled={cardBusy}
-                                onClick={() => void handleActivateUser(user.email, chosenDays, user.name)}
+                                onClick={() => void handleActivateUser(user.email, chosenOption, user.name)}
                                 className="flex-1 min-h-[40px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
                               >
                                 {isActivating ? (

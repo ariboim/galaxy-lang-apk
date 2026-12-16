@@ -190,6 +190,25 @@ export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
     },
     expected: "PERMISSION_DENIED",
   },
+  {
+    id: 19,
+    name: "Family Pack affiliate commission amount tampering",
+    operation: "create",
+    path: "/affiliateReferrals/user_xyz",
+    auth: { uid: "user_xyz", email_verified: true },
+    payload: {
+      buyerUid: "user_xyz",
+      partnerUid: "partner_abc",
+      partnerCode: "deni",
+      planId: "family_30_days",
+      planPriceIdr: 300000,
+      commissionRate: 20,
+      commissionIdr: 120000,
+      status: "pending",
+    },
+    expected: "PERMISSION_DENIED",
+  },
 ];
+
 
 

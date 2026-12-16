@@ -15,6 +15,18 @@ import {
   type SupabaseActivationEnv,
 } from "./mayar.ts";
 
+import {
+  clearFamilyRevocationMarker,
+  deactivateFamilyMasterGroup,
+  FAMILY_PACK_LEDGER_MARKER_EMAIL,
+  getFamilyPackDashboardStatus,
+  inviteFamilyMember,
+  removeFamilyMember,
+  resolveEffectiveFamilyMembershipForEmail,
+  upsertFamilyMasterActivation,
+} from "./familyPack.ts";
+import type { FamilyPackStatusPayload, FamilyRole } from "../src/types.ts";
+
 export type AdminDurationDays = 30 | 60 | 180 | 365;
 
 export interface AdminManagedUser {
@@ -26,6 +38,9 @@ export interface AdminManagedUser {
   isPremiumActive: boolean;
   isBlocked: boolean;
   planLabel: string;
+  planId?: MayarPlanId;
+  familyRole?: FamilyRole;
+  familyMasterEmail?: string;
   activatedAt: string | null;
   expiresAt: string | null;
   expiresAtMs: number | null;
@@ -58,6 +73,7 @@ function isReservedInternalEmail(email: string): boolean {
   const clean = email.trim().toLowerCase();
   return (
     clean === ADMIN_CREDENTIAL_RECORD_EMAIL ||
+    clean === FAMILY_PACK_LEDGER_MARKER_EMAIL ||
     clean.startsWith(BLOCKED_TOMBSTONE_PREFIX) ||
     clean.startsWith(ACCOUNT_RESET_MARKER_PREFIX) ||
     clean.endsWith("@internal.local")
@@ -155,7 +171,11 @@ export function isValidAdminDuration(days: unknown): days is AdminDurationDays {
   return days === 30 || days === 60 || days === 180 || days === 365;
 }
 
-export function durationToPlanId(durationDays: AdminDurationDays): MayarPlanId {
+export function durationToPlanId(
+  durationDays: AdminDurationDays,
+  requestedPlanId?: string | null
+): MayarPlanId {
+  if (requestedPlanId === "family_30_days") return "family_30_days";
   if (durationDays === 30) return "30_days";
   if (durationDays === 60) return "60_days";
   if (durationDays === 180) return "180_days";
@@ -341,6 +361,30 @@ function normalizeSupabaseRow(
           ? "Superlingo Premium"
           : "Free / Trial";
 
+  const lowerPlanLabel = planLabel.toLowerCase();
+  const rawPlanId = typeof row.plan_id === "string" ? row.plan_id.trim() : "";
+  const resolvedPlanId: MayarPlanId | undefined =
+    rawPlanId === "family_30_days" ||
+    rawPlanId === "30_days" ||
+    rawPlanId === "60_days" ||
+    rawPlanId === "90_days" ||
+    rawPlanId === "180_days" ||
+    rawPlanId === "365_days" ||
+    rawPlanId === "test_1_day"
+      ? rawPlanId
+      : lowerPlanLabel.includes("family")
+        ? "family_30_days"
+        : undefined;
+
+  const familyRole: FamilyRole =
+    lowerPlanLabel.includes("family member")
+      ? "family_member"
+      : resolvedPlanId === "family_30_days" ||
+          lowerPlanLabel.includes("family master") ||
+          lowerPlanLabel.includes("family pack")
+        ? "family_master"
+        : "none";
+
   return {
     id:
       typeof row.id === "string" || typeof row.id === "number"
@@ -353,6 +397,8 @@ function normalizeSupabaseRow(
     isPremiumActive,
     isBlocked,
     planLabel,
+    ...(resolvedPlanId ? { planId: resolvedPlanId } : {}),
+    ...(familyRole !== "none" ? { familyRole } : {}),
     activatedAt: toIsoOrNull(activatedAtMs),
     expiresAt: toIsoOrNull(expiresAtMs),
     expiresAtMs,
@@ -1925,6 +1971,13 @@ export async function blockUserByAdmin(params: {
   const nowIso = new Date(nowMs).toISOString();
   fallbackBlockedEmails.add(cleanEmail);
   clearVerifiedPaymentForEmail(cleanEmail);
+  await deactivateFamilyMasterGroup({
+    env: params.env,
+    masterEmail: cleanEmail,
+    onMembersRevoked: async (emails) => {
+      await Promise.all(emails.map((em) => revokeFamilyMemberInUserStore(em, params.env)));
+    },
+  }).catch(() => null);
 
   const prevMem = fallbackAdminUsersMap.get(cleanEmail);
   const blockedMemUser: AdminManagedUser = {
@@ -2528,6 +2581,13 @@ export async function deleteUserByAdmin(params: {
   supabasePersistedEmails.delete(cleanEmail);
   clearVerifiedPaymentForEmail(cleanEmail);
   setAccountResetCutoffMs(cleanEmail, resetAtMs);
+  await deactivateFamilyMasterGroup({
+    env: params.env,
+    masterEmail: cleanEmail,
+    onMembersRevoked: async (emails) => {
+      await Promise.all(emails.map((em) => revokeFamilyMemberInUserStore(em, params.env)));
+    },
+  }).catch(() => null);
 
   const sb = getSupabaseConfig(params.env);
   if (!sb.configured) {
@@ -2851,6 +2911,7 @@ export async function syncRegisteredUserAccount(params: {
       isPremiumActive: false,
       isBlocked: false,
       planLabel: "Free / Trial",
+      familyRole: "none",
       activatedAt: null,
       expiresAt: null,
       expiresAtMs: null,
@@ -2858,6 +2919,39 @@ export async function syncRegisteredUserAccount(params: {
       createdAt: effectiveStampIso,
       updatedAt: effectiveStampIso,
     };
+
+    const pendingFamilyInvite = await resolveEffectiveFamilyMembershipForEmail({
+      env: params.env,
+      email: cleanEmail,
+      uid: params.uid,
+      name: cleanName,
+      nowMs,
+      isEmailBlocked: (em) => isUserBlockedInStore(em, params.env),
+    });
+
+    if (
+      pendingFamilyInvite.role === "family_member" &&
+      pendingFamilyInvite.isActive &&
+      pendingFamilyInvite.expiresAtMs
+    ) {
+      const invitedMemberUser = await activateFamilyMemberInUserStore({
+        env: params.env,
+        memberEmail: cleanEmail,
+        memberName: cleanName,
+        masterEmail: pendingFamilyInvite.masterEmail,
+        masterName: pendingFamilyInvite.masterName,
+        expiresAtMs: pendingFamilyInvite.expiresAtMs,
+        uid: params.uid,
+      });
+      return {
+        ok: true,
+        blocked: false,
+        action: resetCutoffMs > 0 ? "re_registered" : "created",
+        storageMode: sb.configured ? "supabase" : "memory",
+        user: invitedMemberUser,
+      };
+    }
+
     fallbackAdminUsersMap.set(cleanEmail, freshFreeUser);
 
     if (!sb.configured) {
@@ -3109,8 +3203,129 @@ export async function syncRegisteredUserAccount(params: {
       };
   fallbackAdminUsersMap.set(cleanEmail, defaultMemoryUser);
 
+  const finishWithFamilyResolution = async (
+    baseResult: {
+      ok: boolean;
+      blocked?: boolean;
+      deleted?: boolean;
+      canReRegister?: boolean;
+      error?: string;
+      action: "existing" | "created" | "re_registered" | "blocked" | "deleted" | "can_reregister";
+      storageMode: "supabase" | "memory";
+      user?: AdminManagedUser;
+    }
+  ) => {
+    try {
+      const candidateUser = baseResult.user;
+      if (!candidateUser) return baseResult;
+
+      const labelLower = (candidateUser.planLabel || "").toLowerCase();
+      const isExplicitFamilyMember =
+        candidateUser.familyRole === "family_member" ||
+        labelLower.includes("family member");
+      const isMarkedFamilyMaster =
+        candidateUser.isPremiumActive &&
+        !isExplicitFamilyMember &&
+        (candidateUser.familyRole === "family_master" ||
+          labelLower.includes("family master") ||
+          candidateUser.planId === "family_30_days" ||
+          labelLower.includes("family pack"));
+
+      if (isMarkedFamilyMaster && candidateUser.expiresAtMs && candidateUser.expiresAtMs > nowMs) {
+        await upsertFamilyMasterActivation({
+          env: params.env,
+          email: cleanEmail,
+          uid: params.uid || candidateUser.id,
+          name: candidateUser.name,
+          activatedAtMs:
+            parseTimestampMs(candidateUser.activatedAt) ?? nowMs,
+          expiresAtMs: candidateUser.expiresAtMs,
+          onMembersSynced: (emails, extMs) =>
+            syncFamilyMasterMembersInUserStore({
+              env: params.env,
+              memberEmails: emails,
+              masterEmail: cleanEmail,
+              masterName: candidateUser.name,
+              newExpiresAtMs: extMs,
+            }),
+        }).catch(() => null);
+        return {
+          ...baseResult,
+          user: {
+            ...candidateUser,
+            planId: "family_30_days" as MayarPlanId,
+            familyRole: "family_master" as FamilyRole,
+          },
+        };
+      }
+
+      const membership = await resolveEffectiveFamilyMembershipForEmail({
+        env: params.env,
+        email: cleanEmail,
+        uid: params.uid || candidateUser.id,
+        name: candidateUser.name,
+        nowMs,
+        isEmailBlocked: (em) => isUserBlockedInStore(em, params.env),
+      });
+
+      if (membership.role === "family_master" && membership.isActive && membership.expiresAtMs) {
+        const masterUser: AdminManagedUser = {
+          ...candidateUser,
+          status: "Premium Active",
+          rawStatus: "Premium Active",
+          isPremiumActive: true,
+          isBlocked: false,
+          planId: "family_30_days",
+          planLabel: "Family Pack (Family Master · 30 Hari)",
+          familyRole: "family_master",
+          expiresAt: toIsoOrNull(membership.expiresAtMs),
+          expiresAtMs: membership.expiresAtMs,
+          remainingDays: membership.remainingDays,
+        };
+        fallbackAdminUsersMap.set(cleanEmail, masterUser);
+        return { ...baseResult, user: masterUser };
+      }
+
+      if (membership.role === "family_member" && membership.isActive && membership.expiresAtMs) {
+        const hasLongerPersonalPlan =
+          candidateUser.isPremiumActive &&
+          candidateUser.familyRole !== "family_member" &&
+          !labelLower.includes("family member") &&
+          Boolean(candidateUser.expiresAtMs && candidateUser.expiresAtMs > membership.expiresAtMs);
+
+        if (!hasLongerPersonalPlan) {
+          const syncedMember = await activateFamilyMemberInUserStore({
+            env: params.env,
+            memberEmail: cleanEmail,
+            memberName: candidateUser.name,
+            masterEmail: membership.masterEmail,
+            masterName: membership.masterName,
+            expiresAtMs: membership.expiresAtMs,
+            uid: params.uid || candidateUser.id,
+          });
+          return { ...baseResult, user: syncedMember };
+        }
+        return baseResult;
+      }
+
+      const wasFamilyMemberPlan =
+        candidateUser.familyRole === "family_member" ||
+        labelLower.includes("family member") ||
+        (memoryPayment?.planId === "family_30_days" && membership.wasRevokedOrExpired);
+
+      if (wasFamilyMemberPlan && !membership.isActive) {
+        const reverted = await revokeFamilyMemberInUserStore(cleanEmail, params.env);
+        return { ...baseResult, user: reverted };
+      }
+
+      return baseResult;
+    } catch {
+      return baseResult;
+    }
+  };
+
   if (!sb.configured) {
-    return {
+    return finishWithFamilyResolution({
       ok: true,
       action: firestoreIsStalePreReset
         ? "re_registered"
@@ -3119,7 +3334,7 @@ export async function syncRegisteredUserAccount(params: {
           : "created",
       storageMode: "memory",
       user: defaultMemoryUser,
-    };
+    });
   }
 
   try {
@@ -3140,12 +3355,16 @@ export async function syncRegisteredUserAccount(params: {
       if (shouldPromoteMemoryPremium) {
         const promotedExpiresIso =
           defaultMemoryUser.expiresAt || new Date(nowMs + 30 * DAY_MS).toISOString();
+        const promotedPlanId =
+          defaultMemoryUser.planId ||
+          memoryPayment?.planId ||
+          (defaultMemoryUser.planLabel?.toLowerCase().includes("family") ? "family_30_days" : "30_days");
         const promoted = await writeSupabasePremiumWithFallback({
           sb,
           env: params.env,
           cleanEmail,
           resolvedName: resolvedMemoryName,
-          planId: "30_days",
+          planId: promotedPlanId,
           planLabel: defaultMemoryUser.planLabel || externalPremiumLabel,
           activatedAtIso: defaultMemoryUser.activatedAt || effectiveStampIso,
           expiresAtIso: promotedExpiresIso,
@@ -3171,23 +3390,27 @@ export async function syncRegisteredUserAccount(params: {
       }
 
       fallbackAdminUsersMap.set(cleanEmail, normalized);
-      return {
+      return finishWithFamilyResolution({
         ok: true,
         action: firestoreIsStalePreReset && !normalized.isPremiumActive ? "re_registered" : "existing",
         storageMode: "supabase",
         user: normalized,
-      };
+      });
     }
 
     if (defaultMemoryUser.isPremiumActive) {
       const promotedExpiresIso =
         defaultMemoryUser.expiresAt || new Date(nowMs + 30 * DAY_MS).toISOString();
+      const promotedPlanId =
+        defaultMemoryUser.planId ||
+        memoryPayment?.planId ||
+        (defaultMemoryUser.planLabel?.toLowerCase().includes("family") ? "family_30_days" : "30_days");
       const promoted = await writeSupabasePremiumWithFallback({
         sb,
         env: params.env,
         cleanEmail,
         resolvedName: cleanName,
-        planId: "30_days",
+        planId: promotedPlanId,
         planLabel: defaultMemoryUser.planLabel || externalPremiumLabel,
         activatedAtIso: effectiveStampIso,
         expiresAtIso: promotedExpiresIso,
@@ -3200,12 +3423,12 @@ export async function syncRegisteredUserAccount(params: {
       if (promoted.ok) {
         supabasePersistedEmails.add(cleanEmail);
       }
-      return {
+      return finishWithFamilyResolution({
         ok: true,
         action: "created",
         storageMode: promoted.ok ? "supabase" : "memory",
         user: finalUser,
-      };
+      });
     }
 
     const freeInsertVariants: Array<Record<string, unknown>> = [
@@ -3299,12 +3522,12 @@ export async function syncRegisteredUserAccount(params: {
               : defaultMemoryUser;
           fallbackAdminUsersMap.set(cleanEmail, normalized);
           supabasePersistedEmails.add(cleanEmail);
-          return {
+          return finishWithFamilyResolution({
             ok: true,
             action: "created",
             storageMode: "supabase",
             user: normalized,
-          };
+          });
         }
 
         const insErrText = await insertRes.clone().text().catch(() => "");
@@ -3328,24 +3551,24 @@ export async function syncRegisteredUserAccount(params: {
           id: authUid,
         };
         fallbackAdminUsersMap.set(cleanEmail, syncedAuthUser);
-        return {
+        return finishWithFamilyResolution({
           ok: true,
           action: "created",
           storageMode: "supabase",
           user: syncedAuthUser,
-        };
+        });
       }
     }
   } catch (err) {
     console.warn("[AdminSync] Supabase register sync warning:", err);
   }
 
-  return {
+  return finishWithFamilyResolution({
     ok: true,
     action: firestoreIsStalePreReset ? "re_registered" : existingMemory ? "existing" : "created",
     storageMode: "memory",
     user: defaultMemoryUser,
-  };
+  });
 }
 
 export async function listAdminManagedUsers(env: AdminEnv): Promise<{
@@ -3727,6 +3950,7 @@ export async function activateUserPremiumByAdmin(params: {
   env: AdminEnv;
   email: string;
   durationDays: AdminDurationDays;
+  planId?: MayarPlanId;
   name?: string;
 }): Promise<{
   ok: boolean;
@@ -3747,9 +3971,12 @@ export async function activateUserPremiumByAdmin(params: {
   }
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
-  const planId = durationToPlanId(params.durationDays);
+  const planId = durationToPlanId(params.durationDays, params.planId);
   const plan = getMayarPlan(planId);
-  const planLabel = `Superlingo Premium (${params.durationDays} Hari)`;
+  const isFamilyMasterPlan = planId === "family_30_days";
+  const planLabel = isFamilyMasterPlan
+    ? "Family Pack (Family Master · 30 Hari)"
+    : `Superlingo Premium (${params.durationDays} Hari)`;
 
   const sb = getSupabaseConfig(params.env);
   let existingUser: AdminManagedUser | null = fallbackAdminUsersMap.get(cleanEmail) || null;
@@ -3813,13 +4040,13 @@ export async function activateUserPremiumByAdmin(params: {
   const calc = calculateNextPremiumExpiry({
     isCurrentlyActive: Boolean(existingUser?.isPremiumActive),
     existingExpiresAtMs: existingUser?.expiresAtMs ?? null,
-    durationDays: params.durationDays,
+    durationDays: isFamilyMasterPlan ? 30 : params.durationDays,
     nowMs,
   });
 
   const newExpiresIso = new Date(calc.newExpiresAtMs).toISOString();
   const totalDurationDays = Math.max(
-    params.durationDays,
+    isFamilyMasterPlan ? 30 : params.durationDays,
     Math.ceil((calc.newExpiresAtMs - nowMs) / DAY_MS)
   );
   const resolvedName =
@@ -3837,6 +4064,8 @@ export async function activateUserPremiumByAdmin(params: {
     isPremiumActive: true,
     isBlocked: false,
     planLabel,
+    planId: plan.id,
+    familyRole: isFamilyMasterPlan ? "family_master" : "none",
     activatedAt: existingUser?.isPremiumActive && existingUser.activatedAt ? existingUser.activatedAt : nowIso,
     expiresAt: newExpiresIso,
     expiresAtMs: calc.newExpiresAtMs,
@@ -3854,6 +4083,20 @@ export async function activateUserPremiumByAdmin(params: {
     activatedAt: nowMs,
     expiresAt: calc.newExpiresAtMs,
   });
+
+  if (isFamilyMasterPlan) {
+    await handleFamilyMasterPurchaseOrActivation({
+      env: params.env,
+      email: cleanEmail,
+      uid: updatedMemoryUser.id,
+      name: resolvedName,
+      activatedAtMs: nowMs,
+      expiresAtMs: calc.newExpiresAtMs,
+      resetReplacementQuota: true,
+    });
+  } else {
+    await clearFamilyRevocationMarker({ env: params.env, email: cleanEmail });
+  }
 
   if (!sb.configured) {
     return {
@@ -3901,8 +4144,13 @@ export async function activateUserPremiumByAdmin(params: {
     }
 
     if (written.ok) {
-      const persistedUser = written.user
-        ? { ...written.user, isBlocked: false }
+      const persistedUser: AdminManagedUser = written.user
+        ? {
+            ...written.user,
+            isBlocked: false,
+            planId: plan.id,
+            familyRole: isFamilyMasterPlan ? "family_master" : "none",
+          }
         : updatedMemoryUser;
       fallbackAdminUsersMap.set(cleanEmail, persistedUser);
       return {
@@ -3965,3 +4213,407 @@ export async function activateUserPremiumByAdmin(params: {
     };
   }
 }
+
+export async function lookupRegisteredUserForFamily(
+  email: string,
+  env: AdminEnv
+): Promise<{ registered: boolean; blocked: boolean; name?: string }> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || isReservedInternalEmail(cleanEmail)) {
+    return { registered: false, blocked: false };
+  }
+  const blocked = await isUserBlockedInStore(cleanEmail, env).catch(() => false);
+  if (blocked) {
+    return { registered: true, blocked: true };
+  }
+
+  const mem = fallbackAdminUsersMap.get(cleanEmail);
+  const resetCutoffMs = await getAccountResetCutoffMs(cleanEmail, env).catch(() => 0);
+
+  const sb = getSupabaseConfig(env);
+  if (sb.configured) {
+    const headers: Record<string, string> = {
+      apikey: sb.serviceKey,
+      Authorization: `Bearer ${sb.serviceKey}`,
+      Accept: "application/json",
+    };
+    try {
+      const table = (await resolveAvailableSupabaseUsersTable(sb)) || sb.tableName;
+      const res = await fetchWithTimeout(
+        `${sb.baseUrl}/rest/v1/${table}?${sb.emailCol}=ilike.${encodeURIComponent(
+          escapePostgrestIlikeExact(cleanEmail)
+        )}&limit=1`,
+        { method: "GET", headers },
+        2800
+      );
+      if (res.ok) {
+        const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
+        if (Array.isArray(rows) && rows[0]) {
+          const normalized = normalizeSupabaseRow(rows[0], sb.emailCol, Date.now());
+          const createdMs = parseTimestampMs(rows[0].created_at ?? rows[0].inserted_at) ?? 0;
+          if (
+            normalized &&
+            !(resetCutoffMs > 0 && createdMs > 0 && createdMs <= resetCutoffMs && !normalized.isPremiumActive)
+          ) {
+            return {
+              registered: true,
+              blocked: normalized.isBlocked,
+              name: normalized.name,
+            };
+          }
+        }
+      }
+    } catch {
+      // fall through to auth / memory check
+    }
+
+    if (sb.keyRole !== "anon") {
+      const authUser = await readSupabaseAuthPremiumByEmail(env, cleanEmail);
+      if (authUser) {
+        return {
+          registered: true,
+          blocked: authUser.isBlocked,
+          name: authUser.name,
+        };
+      }
+    }
+  }
+
+  if (mem) {
+    const memCreatedMs = parseTimestampMs(mem.createdAt) ?? 0;
+    if (!(resetCutoffMs > 0 && memCreatedMs > 0 && memCreatedMs <= resetCutoffMs)) {
+      return {
+        registered: true,
+        blocked: mem.isBlocked,
+        name: mem.name,
+      };
+    }
+  }
+
+  return { registered: false, blocked: false };
+}
+
+export async function activateFamilyMemberInUserStore(params: {
+  env: AdminEnv;
+  memberEmail: string;
+  memberName?: string;
+  masterEmail: string;
+  masterName?: string;
+  expiresAtMs: number;
+  uid?: string;
+}): Promise<AdminManagedUser> {
+  const cleanEmail = params.memberEmail.trim().toLowerCase();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const expiresAtIso = new Date(params.expiresAtMs).toISOString();
+  const prev = fallbackAdminUsersMap.get(cleanEmail);
+  const resolvedName =
+    (params.memberName || "").trim().slice(0, 100) ||
+    prev?.name ||
+    cleanEmail.split("@")[0] ||
+    "Pengguna Superlingo";
+
+  const remainingDays = Math.max(1, Math.ceil((params.expiresAtMs - nowMs) / DAY_MS));
+  const planLabel = "Family Pack (Family Member)";
+  const memberUser: AdminManagedUser = {
+    id: params.uid || prev?.id || `usr-${cleanEmail}`,
+    email: cleanEmail,
+    name: resolvedName,
+    status: "Premium Active",
+    rawStatus: "Premium Active",
+    isPremiumActive: true,
+    isBlocked: false,
+    planLabel,
+    planId: "family_30_days",
+    familyRole: "family_member",
+    familyMasterEmail: params.masterEmail.trim().toLowerCase(),
+    activatedAt: prev?.activatedAt || nowIso,
+    expiresAt: expiresAtIso,
+    expiresAtMs: params.expiresAtMs,
+    remainingDays,
+    createdAt: prev?.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+
+  fallbackAdminUsersMap.set(cleanEmail, memberUser);
+
+  const sb = getSupabaseConfig(params.env);
+  if (sb.configured) {
+    try {
+      const written = await writeSupabasePremiumWithFallback({
+        sb,
+        env: params.env,
+        cleanEmail,
+        resolvedName,
+        planId: "family_30_days",
+        planLabel,
+        activatedAtIso: memberUser.activatedAt || nowIso,
+        expiresAtIso,
+        nowIso,
+        nowMs,
+        insertIfMissing: true,
+      });
+      if (written.ok && written.user) {
+        const persisted: AdminManagedUser = {
+          ...written.user,
+          isBlocked: false,
+          planId: "family_30_days",
+          familyRole: "family_member",
+          familyMasterEmail: params.masterEmail.trim().toLowerCase(),
+        };
+        fallbackAdminUsersMap.set(cleanEmail, persisted);
+        return persisted;
+      }
+      if (written.tableMissing && sb.keyRole !== "anon") {
+        await writeSupabaseAuthPremiumState({
+          sb,
+          cleanEmail,
+          resolvedName,
+          state: {
+            is_premium: true,
+            is_blocked: false,
+            status: "Premium Active",
+            plan_id: "family_30_days",
+            plan_label: planLabel,
+            activated_at: memberUser.activatedAt || nowIso,
+            expires_at: expiresAtIso,
+            updated_at: nowIso,
+          },
+        });
+      }
+    } catch {
+      // keep fallback memory user
+    }
+  }
+
+  return memberUser;
+}
+
+export async function revokeFamilyMemberInUserStore(
+  memberEmail: string,
+  env: AdminEnv
+): Promise<AdminManagedUser> {
+  const cleanEmail = memberEmail.trim().toLowerCase();
+  const nowIso = new Date().toISOString();
+  const prev = fallbackAdminUsersMap.get(cleanEmail);
+  clearVerifiedPaymentForEmail(cleanEmail);
+
+  const freeUser: AdminManagedUser = {
+    id: prev?.id || `usr-${cleanEmail}`,
+    email: cleanEmail,
+    name: prev?.name || cleanEmail.split("@")[0] || "Pengguna Superlingo",
+    status: "Free / Trial",
+    rawStatus: "Free / Trial",
+    isPremiumActive: false,
+    isBlocked: false,
+    planLabel: "Free / Trial",
+    familyRole: "none",
+    activatedAt: null,
+    expiresAt: null,
+    expiresAtMs: null,
+    remainingDays: 0,
+    createdAt: prev?.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+  fallbackAdminUsersMap.set(cleanEmail, freeUser);
+
+  const sb = getSupabaseConfig(env);
+  if (sb.configured) {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      apikey: sb.serviceKey,
+      Authorization: `Bearer ${sb.serviceKey}`,
+      Accept: "application/json",
+      Prefer: "return=representation",
+    };
+    try {
+      const table = (await resolveAvailableSupabaseUsersTable(sb)) || sb.tableName;
+      const patchUrl = `${sb.baseUrl}/rest/v1/${table}?${sb.emailCol}=ilike.${encodeURIComponent(
+        escapePostgrestIlikeExact(cleanEmail)
+      )}`;
+      const variants: Array<Record<string, unknown>> = [
+        {
+          is_premium: false,
+          status: "Free / Trial",
+          subscription_status: "free_trial",
+          account_status: "free_trial",
+          plan_id: null,
+          plan_name: "Free / Trial",
+          activated_at: null,
+          expires_at: null,
+          premium_until: null,
+          updated_at: nowIso,
+        },
+        {
+          is_premium: false,
+          status: "free",
+          plan_id: null,
+          expires_at: null,
+          updated_at: nowIso,
+        },
+        {
+          is_premium: false,
+          status: "free",
+          updated_at: nowIso,
+        },
+      ];
+      for (const variant of variants) {
+        const res = await resilientSupabaseWrite({
+          url: patchUrl,
+          method: "PATCH",
+          headers,
+          body: variant,
+        });
+        if (res.ok) break;
+      }
+
+      if (sb.keyRole !== "anon") {
+        const authUser = await readSupabaseAuthPremiumByEmail(env, cleanEmail);
+        if (authUser && (authUser.familyRole === "family_member" || authUser.planLabel.toLowerCase().includes("family member"))) {
+          await writeSupabaseAuthPremiumState({
+            sb,
+            cleanEmail,
+            resolvedName: authUser.name,
+            state: {
+              is_premium: false,
+              is_blocked: false,
+              status: "Free / Trial",
+              plan_id: "",
+              plan_label: "Free / Trial",
+              activated_at: null,
+              expires_at: null,
+              updated_at: nowIso,
+            },
+          });
+        }
+      }
+    } catch {
+      // ignore transient Supabase downgrade error
+    }
+  }
+
+  return freeUser;
+}
+
+export async function syncFamilyMasterMembersInUserStore(params: {
+  env: AdminEnv;
+  memberEmails: string[];
+  masterEmail: string;
+  masterName?: string;
+  newExpiresAtMs: number;
+}): Promise<void> {
+  try {
+    await Promise.all(
+      params.memberEmails.map((memberEmail) =>
+        activateFamilyMemberInUserStore({
+          env: params.env,
+          memberEmail,
+          masterEmail: params.masterEmail,
+          masterName: params.masterName,
+          expiresAtMs: params.newExpiresAtMs,
+        })
+      )
+    );
+  } catch {
+    // ignore background member sync error
+  }
+}
+
+export async function handleFamilyMasterPurchaseOrActivation(params: {
+  env: AdminEnv;
+  email: string;
+  uid?: string;
+  name?: string;
+  activatedAtMs?: number;
+  expiresAtMs: number;
+  resetReplacementQuota?: boolean;
+}): Promise<void> {
+  await upsertFamilyMasterActivation({
+    env: params.env,
+    email: params.email,
+    uid: params.uid,
+    name: params.name,
+    activatedAtMs: params.activatedAtMs,
+    expiresAtMs: params.expiresAtMs,
+    resetReplacementQuota: params.resetReplacementQuota,
+    onMembersSynced: (memberEmails, newExpiresAtMs) =>
+      syncFamilyMasterMembersInUserStore({
+        env: params.env,
+        memberEmails,
+        masterEmail: params.email,
+        masterName: params.name,
+        newExpiresAtMs,
+      }),
+  });
+}
+
+export async function getFamilyPackStatusForUser(params: {
+  env: AdminEnv;
+  email: string;
+  uid?: string;
+  name?: string;
+}): Promise<FamilyPackStatusPayload> {
+  return getFamilyPackDashboardStatus({
+    env: params.env,
+    email: params.email,
+    uid: params.uid,
+    name: params.name,
+    isEmailBlocked: (em) => isUserBlockedInStore(em, params.env),
+  });
+}
+
+export async function inviteFamilyPackMemberForUser(params: {
+  env: AdminEnv;
+  masterEmail: string;
+  masterUid?: string;
+  masterName?: string;
+  memberEmail: string;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  invitedStatus?: "active" | "pending";
+  status?: FamilyPackStatusPayload;
+}> {
+  return inviteFamilyMember({
+    env: params.env,
+    masterEmail: params.masterEmail,
+    masterUid: params.masterUid,
+    masterName: params.masterName,
+    memberEmail: params.memberEmail,
+    lookupMemberAccount: (em) => lookupRegisteredUserForFamily(em, params.env),
+    onActivateRegisteredMember: async (args) => {
+      await activateFamilyMemberInUserStore({
+        env: params.env,
+        memberEmail: args.memberEmail,
+        memberName: args.memberName,
+        masterEmail: args.masterEmail,
+        masterName: args.masterName,
+        expiresAtMs: args.expiresAtMs,
+      });
+    },
+  });
+}
+
+export async function removeFamilyPackMemberForUser(params: {
+  env: AdminEnv;
+  masterEmail: string;
+  masterUid?: string;
+  masterName?: string;
+  memberEmail: string;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  status?: FamilyPackStatusPayload;
+}> {
+  return removeFamilyMember({
+    env: params.env,
+    masterEmail: params.masterEmail,
+    masterUid: params.masterUid,
+    masterName: params.masterName,
+    memberEmail: params.memberEmail,
+    onMemberRevoked: async (memberEmail) => {
+      await revokeFamilyMemberInUserStore(memberEmail, params.env);
+    },
+  });
+}
+

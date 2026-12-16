@@ -35,9 +35,11 @@ import type {
   AdminDurationDays,
   AdminManagedUser,
   DifficultyLevel,
+  FamilyPackStatusPayload,
   GalaxyPass,
   LanguageItem,
   LanguageProgressDoc,
+  SubscriptionPlanId,
   SubscriptionTier,
   UserProfileDoc,
 } from "../types";
@@ -867,6 +869,8 @@ export interface MayarVerificationResponse {
   orderRef?: string;
   mayarTransactionId?: string;
   mayarCustomerId?: string;
+  familyRole?: "family_master" | "family_member";
+  familyMasterEmail?: string;
 }
 
 export type MayarVerificationErrorKind = "network" | "timeout" | "server";
@@ -1500,6 +1504,7 @@ export async function activateUserPremiumViaAdmin(
   params: {
     email: string;
     durationDays: AdminDurationDays;
+    planId?: SubscriptionPlanId;
     name?: string;
   }
 ): Promise<{
@@ -1522,6 +1527,7 @@ export async function activateUserPremiumViaAdmin(
     body: JSON.stringify({
       email: cleanEmail,
       durationDays: params.durationDays,
+      planId: params.planId || undefined,
       name: params.name?.trim() || undefined,
     }),
   });
@@ -1951,3 +1957,86 @@ export async function markAdminMonthlyPayrollPaid(
     storageMode: "supabase" | "memory";
   }>(res);
 }
+
+export interface FamilyPackApiResponse {
+  ok: boolean;
+  status?: FamilyPackStatusPayload;
+  message?: string;
+  error?: string;
+}
+
+async function callFamilyPackApi(
+  path: "/api/family/status" | "/api/family/invite" | "/api/family/remove",
+  method: "GET" | "POST",
+  body?: Record<string, unknown>
+): Promise<FamilyPackApiResponse> {
+  try {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      return { ok: false, error: "Silakan masuk akun terlebih dahulu." };
+    }
+    const idToken = await currentUser.getIdToken();
+    const url = buildApiUrl(
+      method === "GET" ? `${path}?_t=${Date.now()}` : path
+    );
+    const res = await fetchAdminWithTimeout(
+      url,
+      {
+        method,
+        cache: "no-store",
+        headers: {
+          Accept: "application/json",
+          ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+          Authorization: `Bearer ${idToken}`,
+        },
+        ...(method === "POST" && body ? { body: JSON.stringify(body) } : {}),
+      },
+      10000
+    );
+    const raw = await res.text();
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("<!") || trimmed.toLowerCase().startsWith("<html")) {
+      return {
+        ok: false,
+        error: `Respons server Family Pack tidak valid (HTTP ${res.status}).`,
+      };
+    }
+    const parsed = JSON.parse(trimmed) as FamilyPackApiResponse;
+    if (!res.ok || !parsed.ok) {
+      return {
+        ok: false,
+        error: parsed.error || `Gagal memproses permintaan Family Pack (HTTP ${res.status}).`,
+      };
+    }
+    return parsed;
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Terjadi gangguan koneksi saat mengakses Family Pack.",
+    };
+  }
+}
+
+export async function fetchFamilyPackStatus(): Promise<FamilyPackApiResponse> {
+  return callFamilyPackApi("/api/family/status", "GET");
+}
+
+export async function inviteFamilyMemberViaApi(
+  memberEmail: string
+): Promise<FamilyPackApiResponse> {
+  return callFamilyPackApi("/api/family/invite", "POST", {
+    memberEmail: memberEmail.trim().toLowerCase(),
+  });
+}
+
+export async function removeFamilyMemberViaApi(
+  memberEmail: string
+): Promise<FamilyPackApiResponse> {
+  return callFamilyPackApi("/api/family/remove", "POST", {
+    memberEmail: memberEmail.trim().toLowerCase(),
+  });
+}
+

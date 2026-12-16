@@ -15,6 +15,7 @@ import {
   getMayarPlan,
   inspectMayarWebhookEvent,
   recordMayarWebhookPayload,
+  resolvePlanFromAmountAndHint,
   resolveSupabaseApiKey,
   updateSupabaseUserStatusOnPurchase,
   verifyMayarPaymentFast,
@@ -25,16 +26,21 @@ import {
   blockUserByAdmin,
   changeAdminPassword,
   deleteUserByAdmin,
+  getFamilyPackStatusForUser,
+  handleFamilyMasterPurchaseOrActivation,
+  inviteFamilyPackMemberForUser,
   isUserBlockedInStore,
   isValidAdminDuration,
   issueAdminSessionToken,
   listAdminManagedUsers,
+  removeFamilyPackMemberForUser,
   syncRegisteredUserAccount,
   unblockUserByAdmin,
   verifyAdminCredentials,
   verifyAdminSessionToken,
   type AdminEnv,
 } from "./shared/admin.ts";
+import { clearFamilyRevocationMarker } from "./shared/familyPack.ts";
 import {
   approveAffiliateCommissionForAdminActivation,
   confirmTeamLeaderBonusByAdmin,
@@ -1939,20 +1945,59 @@ Include:
     const shouldActivatePurchase = isVerifiedTransaction && inspection.isPurchaseSuccess;
 
     if (shouldActivatePurchase) {
+      const supabaseEnv = {
+        SUPABASE_URL: process.env.SUPABASE_URL,
+        SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+        SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+        SUPABASE_USERS_TABLE: process.env.SUPABASE_USERS_TABLE,
+        SUPABASE_EMAIL_COLUMN: process.env.SUPABASE_EMAIL_COLUMN,
+        SUPABASE_ACTIVE_STATUS: process.env.SUPABASE_ACTIVE_STATUS,
+      };
       void updateSupabaseUserStatusOnPurchase({
-        env: {
-          SUPABASE_URL: process.env.SUPABASE_URL,
-          SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
-          SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
-          SUPABASE_USERS_TABLE: process.env.SUPABASE_USERS_TABLE,
-          SUPABASE_EMAIL_COLUMN: process.env.SUPABASE_EMAIL_COLUMN,
-          SUPABASE_ACTIVE_STATUS: process.env.SUPABASE_ACTIVE_STATUS,
-        },
+        env: supabaseEnv,
         inspection,
         recordedPayment: recorded,
       }).catch((err) => {
         console.error("[Mayar Webhook] Supabase activation error:", err);
       });
+
+      const resolvedPlanId =
+        recorded?.planId ||
+        resolvePlanFromAmountAndHint(inspection.amount, inspection.productHint);
+      const resolvedPlan = getMayarPlan(resolvedPlanId);
+      const paidCustomerEmail = (recorded?.customerEmail || inspection.customerEmail || "")
+        .trim()
+        .toLowerCase();
+      if (paidCustomerEmail) {
+        void (async () => {
+          try {
+            if (resolvedPlan.id === "family_30_days") {
+              const nowMs = Date.now();
+              const paidAtMs =
+                recorded?.paidAt && recorded.paidAt <= nowMs ? recorded.paidAt : nowMs;
+              const expiresAtMs =
+                recorded?.expiresAt && recorded.expiresAt > nowMs
+                  ? recorded.expiresAt
+                  : paidAtMs + resolvedPlan.durationDays * 24 * 60 * 60 * 1000;
+              await handleFamilyMasterPurchaseOrActivation({
+                env: supabaseEnv as AdminEnv,
+                email: paidCustomerEmail,
+                name: recorded?.customerName || inspection.customerName || undefined,
+                activatedAtMs: paidAtMs,
+                expiresAtMs,
+                resetReplacementQuota: true,
+              });
+            } else {
+              await clearFamilyRevocationMarker({
+                env: supabaseEnv,
+                email: paidCustomerEmail,
+              });
+            }
+          } catch (famErr) {
+            console.error("[Mayar Webhook] Family Pack activation error:", famErr);
+          }
+        })();
+      }
     }
 
     res.status(200).json({
@@ -2167,18 +2212,61 @@ Include:
           ? verifiedPayment.expiresAt
           : paidAt + resolvedDurationDays * 24 * 60 * 60 * 1000;
 
+      const paidCustomerEmail = (verifiedPayment.customerEmail || targetEmail || "").trim().toLowerCase();
+      let familyRole: "family_master" | "family_member" | undefined;
+      let familyMasterEmail: string | undefined;
+      let planLabel =
+        verifiedPayment.source === "admin_manual"
+          ? `Superlingo Premium (${resolvedDurationDays} Hari)`
+          : activatedPlan.label;
+
+      if (paidCustomerEmail) {
+        try {
+          if (activatedPlan.id === "family_30_days") {
+            let isExistingMember = false;
+            if (verifiedPayment.source === "supabase_db") {
+              const currentFamily = await getFamilyPackStatusForUser({
+                env: supabaseEnv as AdminEnv,
+                email: paidCustomerEmail,
+              });
+              if (currentFamily.role === "family_member") {
+                isExistingMember = true;
+                familyRole = "family_member";
+                familyMasterEmail = currentFamily.masterEmail;
+                planLabel = "Family Pack (Family Member)";
+              }
+            }
+            if (!isExistingMember) {
+              await handleFamilyMasterPurchaseOrActivation({
+                env: supabaseEnv as AdminEnv,
+                email: paidCustomerEmail,
+                name: verifiedPayment.customerName || undefined,
+                activatedAtMs: paidAt,
+                expiresAtMs: expiresAt,
+                resetReplacementQuota: true,
+              });
+              familyRole = "family_master";
+              planLabel = "Family Pack (Family Master · 30 Hari)";
+            }
+          } else {
+            await clearFamilyRevocationMarker({ env: supabaseEnv, email: paidCustomerEmail });
+          }
+        } catch (famErr) {
+          console.warn("[Mayar Verify Express] Family Pack sync skipped:", famErr);
+        }
+      }
+
       res.json({
         ok: true,
         status: "paid",
         verifiedVia: verifiedPayment.source,
         supabaseSynced,
-        customerEmail: verifiedPayment.customerEmail || targetEmail,
+        customerEmail: paidCustomerEmail,
         customerName: verifiedPayment.customerName || "",
         planId: activatedPlan.id,
-        plan:
-          verifiedPayment.source === "admin_manual"
-            ? `Superlingo Premium (${resolvedDurationDays} Hari)`
-            : activatedPlan.label,
+        plan: planLabel,
+        ...(familyRole ? { familyRole } : {}),
+        ...(familyMasterEmail ? { familyMasterEmail } : {}),
         durationDays: resolvedDurationDays,
         priceIdr: activatedPlan.priceIdr,
         languageCode: safeLangCode,
@@ -2442,6 +2530,7 @@ Include:
     const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
     const durationDays = Number(req.body?.durationDays);
     const name = typeof req.body?.name === "string" ? req.body.name.trim() : undefined;
+    const planId = req.body?.planId === "family_30_days" ? "family_30_days" : undefined;
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       res.status(400).json({ ok: false, error: "Format email pengguna tidak valid." });
@@ -2461,6 +2550,7 @@ Include:
         email,
         durationDays,
         name,
+        planId,
       });
 
       let affiliateCommission: AdminActivationCommissionResult | null = null;
@@ -2470,6 +2560,7 @@ Include:
           buyerEmail: email,
           buyerName: activated.user.name || name,
           durationDays,
+          planId,
         });
       } catch (affErr) {
         console.warn("[AdminActivate] Non-blocking affiliate commission skipped:", affErr);
@@ -2482,6 +2573,8 @@ Include:
             year: "numeric",
           })
         : "-";
+
+      const isFamilyMaster = planId === "family_30_days";
 
       res.json({
         ok: true,
@@ -2503,14 +2596,120 @@ Include:
               commissionIdr: affiliateCommission.commissionIdr,
             }
           : null,
-        message: activated.extendedFromExisting
-          ? `Masa aktif ${email} diperpanjang +${durationDays} hari dari tanggal kedaluwarsa sebelumnya (aktif hingga ${expiryLabel}).`
-          : `Akun ${email} berhasil diaktifkan sebagai Premium Active selama ${durationDays} hari (hingga ${expiryLabel}).`,
+        message: isFamilyMaster
+          ? activated.extendedFromExisting
+            ? `Family Pack Master ${email} diperpanjang +${durationDays} hari (hingga ${expiryLabel}). Anggota aktif ikut diperpanjang.`
+            : `Akun ${email} berhasil diaktifkan sebagai Family Master (6 Slot Akun) selama ${durationDays} hari (hingga ${expiryLabel}).`
+          : activated.extendedFromExisting
+            ? `Masa aktif ${email} diperpanjang +${durationDays} hari dari tanggal kedaluwarsa sebelumnya (aktif hingga ${expiryLabel}).`
+            : `Akun ${email} berhasil diaktifkan sebagai Premium Active selama ${durationDays} hari (hingga ${expiryLabel}).`,
       });
     } catch (err) {
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : "Gagal mengaktifkan paket premium.",
+      });
+    }
+  });
+
+  app.get("/api/family/status", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      if (!caller) {
+        res.status(401).json({ ok: false, error: "Unauthorized: Token tidak valid." });
+        return;
+      }
+      const status = await getFamilyPackStatusForUser({
+        env: getServerAdminEnv(),
+        email: caller.email,
+        uid: caller.uid,
+        name: caller.name,
+      });
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal memuat status Family Pack.",
+      });
+    }
+  });
+
+  app.post("/api/family/invite", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      if (!caller) {
+        res.status(401).json({ ok: false, error: "Unauthorized: Token tidak valid." });
+        return;
+      }
+      const memberEmail =
+        typeof req.body?.memberEmail === "string"
+          ? req.body.memberEmail.trim().toLowerCase()
+          : "";
+      const result = await inviteFamilyPackMemberForUser({
+        env: getServerAdminEnv(),
+        masterEmail: caller.email,
+        masterUid: caller.uid,
+        masterName: caller.name,
+        memberEmail,
+      });
+      if (!result.ok) {
+        res.status(400).json({
+          ok: false,
+          error: result.error || "Gagal mengundang anggota Family Pack.",
+          status: result.status,
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        invitedStatus: result.invitedStatus,
+        status: result.status,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal mengundang anggota Family Pack.",
+      });
+    }
+  });
+
+  app.post("/api/family/remove", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await resolveExpressClubCaller(req);
+      if (!caller) {
+        res.status(401).json({ ok: false, error: "Unauthorized: Token tidak valid." });
+        return;
+      }
+      const memberEmail =
+        typeof req.body?.memberEmail === "string"
+          ? req.body.memberEmail.trim().toLowerCase()
+          : "";
+      const result = await removeFamilyPackMemberForUser({
+        env: getServerAdminEnv(),
+        masterEmail: caller.email,
+        masterUid: caller.uid,
+        masterName: caller.name,
+        memberEmail,
+      });
+      if (!result.ok) {
+        res.status(400).json({
+          ok: false,
+          error: result.error || "Gagal mengeluarkan anggota Family Pack.",
+          status: result.status,
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        status: result.status,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Gagal mengeluarkan anggota Family Pack.",
       });
     }
   });

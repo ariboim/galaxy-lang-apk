@@ -306,12 +306,12 @@ service cloud.firestore {
       && isValidId(data.partnerUid)
       && data.partnerUid != data.buyerUid
       && isValidPartnerCode(data.partnerCode)
-      && data.planId in ['30_days', '60_days', '90_days', '180_days', '365_days', 'test_1_day']
+      && data.planId in ['30_days', '60_days', '90_days', '180_days', '365_days', 'family_30_days', 'test_1_day']
       && data.planLabel is string
       && data.planLabel.size() >= 2
       && data.planLabel.size() <= 80
       && data.planPriceIdr is number
-      && data.planPriceIdr in [1000, 150000, 280000, 350000, 600000, 1500000]
+      && data.planPriceIdr in [1000, 150000, 280000, 300000, 350000, 600000, 1500000]
       && data.commissionRate is number
       && data.commissionRate == 20
       && data.commissionIdr is number

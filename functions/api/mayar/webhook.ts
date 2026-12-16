@@ -1,11 +1,18 @@
 import {
   constantTimeEqual,
+  getMayarPlan,
   inspectMayarWebhookEvent,
   recordMayarWebhookPayload,
+  resolvePlanFromAmountAndHint,
   resolveSupabaseApiKey,
   updateSupabaseUserStatusOnPurchase,
   type SupabaseActivationEnv,
 } from "../../../shared/mayar";
+import {
+  handleFamilyMasterPurchaseOrActivation,
+  type AdminEnv,
+} from "../../../shared/admin";
+import { clearFamilyRevocationMarker } from "../../../shared/familyPack";
 
 interface WebhookEnv extends SupabaseActivationEnv {
   MAYAR_WEBHOOK_TOKEN?: string;
@@ -164,13 +171,49 @@ export async function onRequest(context: WebhookContext): Promise<Response> {
   const shouldActivatePurchase = isVerifiedTransaction && inspection.isPurchaseSuccess;
 
   if (shouldActivatePurchase) {
-    const automationTasks = updateSupabaseUserStatusOnPurchase({
-      env,
-      inspection,
-      recordedPayment: recorded,
-    }).catch((err) => {
-      console.error("[Mayar Webhook] Supabase activation error:", err);
-    });
+    const resolvedPlanId =
+      recorded?.planId ||
+      resolvePlanFromAmountAndHint(inspection.amount, inspection.productHint);
+    const resolvedPlan = getMayarPlan(resolvedPlanId);
+    const paidCustomerEmail = (recorded?.customerEmail || inspection.customerEmail || "")
+      .trim()
+      .toLowerCase();
+
+    const automationTasks = Promise.allSettled([
+      updateSupabaseUserStatusOnPurchase({
+        env,
+        inspection,
+        recordedPayment: recorded,
+      }).catch((err) => {
+        console.error("[Mayar Webhook] Supabase activation error:", err);
+      }),
+      (async () => {
+        if (!paidCustomerEmail) return;
+        try {
+          if (resolvedPlan.id === "family_30_days") {
+            const nowMs = Date.now();
+            const paidAtMs =
+              recorded?.paidAt && recorded.paidAt <= nowMs ? recorded.paidAt : nowMs;
+            const expiresAtMs =
+              recorded?.expiresAt && recorded.expiresAt > nowMs
+                ? recorded.expiresAt
+                : paidAtMs + resolvedPlan.durationDays * 24 * 60 * 60 * 1000;
+            await handleFamilyMasterPurchaseOrActivation({
+              env: env as AdminEnv,
+              email: paidCustomerEmail,
+              name: recorded?.customerName || inspection.customerName || undefined,
+              activatedAtMs: paidAtMs,
+              expiresAtMs,
+              resetReplacementQuota: true,
+            });
+          } else {
+            await clearFamilyRevocationMarker({ env, email: paidCustomerEmail });
+          }
+        } catch (famErr) {
+          console.error("[Mayar Webhook] Family Pack activation error:", famErr);
+        }
+      })(),
+    ]);
 
     if (typeof context.waitUntil === "function") {
       context.waitUntil(automationTasks);

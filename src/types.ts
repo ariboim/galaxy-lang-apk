@@ -153,7 +153,37 @@ export type SubscriptionPlanId =
   | "60_days"
   | "90_days"
   | "180_days"
-  | "365_days";
+  | "365_days"
+  | "family_30_days";
+
+export type FamilyRole = "none" | "family_master" | "family_member";
+export type FamilyMemberSlotStatus = "active" | "pending";
+
+export interface FamilyMemberSlot {
+  email: string;
+  name?: string;
+  status: FamilyMemberSlotStatus;
+  invitedAtMs: number;
+  activatedAtMs?: number | null;
+}
+
+export interface FamilyPackStatusPayload {
+  role: FamilyRole;
+  isActive: boolean;
+  masterEmail: string;
+  masterName: string;
+  activatedAtMs: number | null;
+  expiresAtMs: number | null;
+  remainingDays: number;
+  maxSlots: number;
+  usedSlots: number;
+  maxMemberSlots: number;
+  replacementsUsed: number;
+  maxReplacementsPerCycle: number;
+  replacementsRemaining: number;
+  members: FamilyMemberSlot[];
+  storageMode?: "supabase" | "memory";
+}
 
 export interface GalaxyPass {
   active: boolean;
@@ -168,6 +198,8 @@ export interface GalaxyPass {
   planLabel?: string;
   durationDays?: number;
   priceIdr?: number;
+  familyRole?: FamilyRole;
+  familyMasterEmail?: string;
 }
 
 export interface LeaderboardEntry {
@@ -270,6 +302,9 @@ export interface AdminManagedUser {
   isPremiumActive: boolean;
   isBlocked: boolean;
   planLabel: string;
+  planId?: SubscriptionPlanId;
+  familyRole?: FamilyRole;
+  familyMasterEmail?: string;
   activatedAt: string | null;
   expiresAt: string | null;
   expiresAtMs: number | null;

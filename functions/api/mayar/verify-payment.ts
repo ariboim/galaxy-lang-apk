@@ -1,9 +1,12 @@
 import firebaseConfig from "../../../firebase-applet-config.json";
 import { buildCorsHeaders, verifyFirebaseIdTokenEdge } from "../../../shared/edgeAuthEmail";
 import {
+  getFamilyPackStatusForUser,
+  handleFamilyMasterPurchaseOrActivation,
   isUserBlockedInStore,
   type AdminEnv,
 } from "../../../shared/admin";
+import { clearFamilyRevocationMarker } from "../../../shared/familyPack";
 import {
   activateVerifiedPaymentInSupabase,
   getMayarPlan,
@@ -302,6 +305,50 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
         ? verifiedPayment.expiresAt
         : paidAt + resolvedDurationDays * 24 * 60 * 60 * 1000;
 
+    const paidCustomerEmail = (verifiedPayment.customerEmail || targetEmail || "").trim().toLowerCase();
+    let familyRole: "family_master" | "family_member" | undefined;
+    let familyMasterEmail: string | undefined;
+    let planLabel =
+      verifiedPayment.source === "admin_manual"
+        ? `Superlingo Premium (${resolvedDurationDays} Hari)`
+        : activatedPlan.label;
+
+    if (paidCustomerEmail) {
+      try {
+        if (activatedPlan.id === "family_30_days") {
+          let isExistingMember = false;
+          if (verifiedPayment.source === "supabase_db") {
+            const currentFamily = await getFamilyPackStatusForUser({
+              env: env as AdminEnv,
+              email: paidCustomerEmail,
+            });
+            if (currentFamily.role === "family_member") {
+              isExistingMember = true;
+              familyRole = "family_member";
+              familyMasterEmail = currentFamily.masterEmail;
+              planLabel = "Family Pack (Family Member)";
+            }
+          }
+          if (!isExistingMember) {
+            await handleFamilyMasterPurchaseOrActivation({
+              env: env as AdminEnv,
+              email: paidCustomerEmail,
+              name: verifiedPayment.customerName || undefined,
+              activatedAtMs: paidAt,
+              expiresAtMs: expiresAt,
+              resetReplacementQuota: true,
+            });
+            familyRole = "family_master";
+            planLabel = "Family Pack (Family Master · 30 Hari)";
+          }
+        } else {
+          await clearFamilyRevocationMarker({ env, email: paidCustomerEmail });
+        }
+      } catch (famErr) {
+        console.warn("[Mayar Verify Edge] Family Pack sync skipped:", famErr);
+      }
+    }
+
     return jsonResponse(
       200,
       {
@@ -309,13 +356,12 @@ export async function onRequest(context: VerifyContext): Promise<Response> {
         status: "paid",
         verifiedVia: verifiedPayment.source,
         supabaseSynced,
-        customerEmail: verifiedPayment.customerEmail || targetEmail,
+        customerEmail: paidCustomerEmail,
         customerName: verifiedPayment.customerName || "",
         planId: activatedPlan.id,
-        plan:
-          verifiedPayment.source === "admin_manual"
-            ? `Superlingo Premium (${resolvedDurationDays} Hari)`
-            : activatedPlan.label,
+        plan: planLabel,
+        ...(familyRole ? { familyRole } : {}),
+        ...(familyMasterEmail ? { familyMasterEmail } : {}),
         durationDays: resolvedDurationDays,
         priceIdr: activatedPlan.priceIdr,
         languageCode,

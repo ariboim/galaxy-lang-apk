@@ -48,7 +48,7 @@ import {
 } from "../utils/affiliateReferral";
 
 const ALLOWED_PLAN_PRICES = new Set<number>([
-  1000, 150000, 280000, 350000, 600000, 1500000,
+  1000, 150000, 280000, 300000, 350000, 600000, 1500000,
 ]);
 
 function resolveAffiliatePlanPricing(params: {
@@ -67,6 +67,7 @@ function resolveAffiliatePlanPricing(params: {
     params.planId === "90_days" ||
     params.planId === "180_days" ||
     params.planId === "365_days" ||
+    params.planId === "family_30_days" ||
     params.planId === "test_1_day"
   ) {
     resolvedPlanId = params.planId;

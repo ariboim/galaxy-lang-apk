@@ -420,6 +420,7 @@ function resolvePlanFromDurationOrId(params: {
     params.planId === "90_days" ||
     params.planId === "180_days" ||
     params.planId === "365_days" ||
+    params.planId === "family_30_days" ||
     params.planId === "test_1_day"
   ) {
     planId = params.planId;

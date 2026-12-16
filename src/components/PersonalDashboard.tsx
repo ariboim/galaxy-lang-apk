@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { LANGUAGES } from "../data/languages";
 import type {
+  FamilyPackStatusPayload,
   GalaxyPass,
   LanguageItem,
   LanguageProgressDoc,
@@ -55,6 +56,7 @@ import {
   isPushSupportedInBrowser,
   syncExistingPushSubscriptionSilently,
 } from "../services/notificationService";
+import { FamilyPackDashboardSection } from "./FamilyPackDashboardSection";
 
 interface PersonalDashboardProps {
   profile: UserProfileDoc | null;
@@ -159,6 +161,7 @@ export function PersonalDashboard({
   const [notifSubscribed, setNotifSubscribed] = useState(false);
   const [notifBusy, setNotifBusy] = useState(false);
   const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
+  const [familyStatus, setFamilyStatus] = useState<FamilyPackStatusPayload | null>(null);
 
   const profileUid = profile?.uid || "";
   const profilePhoto = profile?.photoDataUrl || "";
@@ -512,10 +515,26 @@ export function PersonalDashboard({
                   Paket {tierMeta.label}
                 </span>
                 {effectiveTier !== "Free" ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-600 text-white">
-                    <Crown className="w-3 h-3 text-amber-300 fill-amber-300 shrink-0" />
-                    <span>PREMIUM</span>
-                  </span>
+                  <>
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-600 text-white">
+                      <Crown className="w-3 h-3 text-amber-300 fill-amber-300 shrink-0" />
+                      <span>PREMIUM</span>
+                    </span>
+                    {(familyStatus?.role === "family_master" ||
+                      activePass?.familyRole === "family_master") && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-emerald-100 text-emerald-800">
+                        <Users className="w-3 h-3 shrink-0" />
+                        <span>Family Master</span>
+                      </span>
+                    )}
+                    {(familyStatus?.role === "family_member" ||
+                      activePass?.familyRole === "family_member") && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-sky-100 text-sky-800">
+                        <Users className="w-3 h-3 shrink-0" />
+                        <span>Family Member</span>
+                      </span>
+                    )}
+                  </>
                 ) : (
                   isFreeTrialAvailable && (
                     <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-800">
@@ -553,6 +572,15 @@ export function PersonalDashboard({
           </div>
         </div>
       </section>
+
+      {/* Family Pack Dashboard (shown only for active Family Master or Family Member) */}
+      <FamilyPackDashboardSection
+        isAuthenticated={Boolean(profile?.uid)}
+        userEmail={profile?.email}
+        activePass={activePass}
+        hasActivePass={effectiveTier !== "Free"}
+        onStatusResolved={setFamilyStatus}
+      />
 
       {/* Trial User Upgrade Promo Banner */}
       {effectiveTier === "Free" && (
