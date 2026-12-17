@@ -65,6 +65,8 @@ import { getJourneyUnitsForLevel, LANGUAGES } from "./data/languages";
 import { useGalaxyState } from "./hooks/useGalaxyState";
 import { auth } from "./lib/firebase";
 import {
+  BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
+  checkFirestoreUserBlockedOrDeleted,
   completeGoogleRedirectSignIn,
   consumePendingGoogleRedirectIntent,
   ensureUserProfileDocument,
@@ -346,6 +348,11 @@ export default function App() {
   );
 
   const [authUser, setAuthUser] = useState<User | null>(null);
+  const [verifiedAuthUid, setVerifiedAuthUid] = useState<string | null>(null);
+  const [blockedAccountNotice, setBlockedAccountNotice] = useState<{
+    message: string;
+    email?: string;
+  } | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfileDoc | null>(null);
   const [languageProgressList, setLanguageProgressList] = useState<LanguageProgressDoc[]>([]);
   const [dashboardLoading, setDashboardLoading] = useState(false);
@@ -616,30 +623,74 @@ export default function App() {
         let wasBlocked = false;
         let wasFamilyRevoked = false;
 
-        const syncUserStatusFromBackend = async (retryOnFailure = true) => {
+        let syncSucceeded = false;
+
+        const syncUserStatusFromBackend = async () => {
           if (backendSyncInFlightRef.current) return;
           backendSyncInFlightRef.current = true;
           lastBackendSyncAtRef.current = Date.now();
           try {
-            const synced = await syncRegisteredUserToBackend(
-              user,
-              user.displayName || undefined,
-              { intent: redirectIntent || "session" }
-            );
-            if (synced.blocked) {
+            let [synced, fsStatus] = await Promise.all([
+              syncRegisteredUserToBackend(
+                user,
+                user.displayName || undefined,
+                { intent: redirectIntent || "session" }
+              ),
+              checkFirestoreUserBlockedOrDeleted(user.uid),
+            ]);
+            if (
+              !synced.ok &&
+              !synced.blocked &&
+              !synced.deleted &&
+              !fsStatus.blocked &&
+              !fsStatus.deleted &&
+              synced.httpStatus !== 401 &&
+              synced.httpStatus !== 403
+            ) {
+              await new Promise((r) => setTimeout(r, 800));
+              [synced, fsStatus] = await Promise.all([
+                syncRegisteredUserToBackend(
+                  user,
+                  user.displayName || undefined,
+                  { intent: redirectIntent || "session" }
+                ),
+                checkFirestoreUserBlockedOrDeleted(user.uid),
+              ]);
+            }
+            if (synced.blocked || synced.deleted || fsStatus.blocked || fsStatus.deleted) {
               wasBlocked = true;
-              resetForFreshTrial();
-              clearPendingMayarCheckout();
-              setMayarActivationNotice(null);
+              setVerifiedAuthUid(null);
+              setAuthUser(null);
               setUserProfile(null);
               setLanguageProgressList([]);
-              setAuthRedirectError(
-                synced.error || "Akun Anda telah diblokir oleh Administrator."
-              );
+              setAffiliateProfile(null);
+              setAffiliateBannerOpen(false);
+              setAffiliateViewOpen(false);
+              setClubViewOpen(false);
+              setVideoLessonsViewOpen(false);
+              setBlockedAccountNotice({
+                message: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
+                email: user.email || undefined,
+              });
+              setAuthRedirectError(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE);
               setActiveTab("dashboard");
               await logoutUserAccount().catch(() => null);
               return;
             }
+            if (!synced.ok) {
+              if (synced.httpStatus === 401 || synced.httpStatus === 403) {
+                wasBlocked = true;
+                setVerifiedAuthUid(null);
+                setAuthUser(null);
+                setUserProfile(null);
+                setLanguageProgressList([]);
+                await logoutUserAccount().catch(() => null);
+              }
+              return;
+            }
+            syncSucceeded = true;
+            setVerifiedAuthUid(user.uid);
+            setBlockedAccountNotice(null);
             if (synced.action === "re_registered") {
               wasReRegistered = true;
               resetForFreshTrial();
@@ -659,12 +710,6 @@ export default function App() {
                 user,
                 fullName: user.displayName || undefined,
               }).catch(() => null);
-            }
-            if (!synced.ok && retryOnFailure) {
-              window.setTimeout(() => {
-                void syncUserStatusFromBackend(false);
-              }, 1500);
-              return;
             }
             const backendUser = synced.user;
             if (
@@ -788,11 +833,32 @@ export default function App() {
           }
         };
 
-        await syncUserStatusFromBackend(true);
-        if (wasBlocked || !auth.currentUser || auth.currentUser.uid !== user.uid) {
+        await syncUserStatusFromBackend();
+        if (wasBlocked || !syncSucceeded || !auth.currentUser || auth.currentUser.uid !== user.uid) {
           setDashboardLoading(false);
           return null;
         }
+
+        const capturedRef = readCapturedReferral();
+        if (capturedRef) {
+          void syncReferralAttributionToBackend({
+            partnerCode: capturedRef,
+            buyerName: user.displayName,
+          });
+        }
+        void fetchOwnAffiliateProfile(user.uid)
+          .then((aff) => {
+            if (auth.currentUser?.uid === user.uid) setAffiliateProfile(aff);
+            if (aff) {
+              void syncPartnerToBackend({
+                partnerCode: aff.partnerCode,
+                displayName: aff.displayName,
+              });
+            }
+          })
+          .catch(() => {
+            setAffiliateProfile(null);
+          });
 
         const { profile: ensuredProfile } = await ensureUserProfileDocument({
           user,
@@ -963,26 +1029,7 @@ export default function App() {
 
       setAuthUser(user);
       if (user) {
-        const capturedRef = readCapturedReferral();
-        if (capturedRef) {
-          void syncReferralAttributionToBackend({
-            partnerCode: capturedRef,
-            buyerName: user.displayName,
-          });
-        }
-        void fetchOwnAffiliateProfile(user.uid)
-          .then((aff) => {
-            if (active) setAffiliateProfile(aff);
-            if (aff) {
-              void syncPartnerToBackend({
-                partnerCode: aff.partnerCode,
-                displayName: aff.displayName,
-              });
-            }
-          })
-          .catch(() => {
-            if (active) setAffiliateProfile(null);
-          });
+        setVerifiedAuthUid((prev) => (prev === user.uid ? prev : null));
         const currentPassEmail = latestStateRef.current.galaxyPass?.customerEmail
           ?.trim()
           .toLowerCase();
@@ -1001,6 +1048,7 @@ export default function App() {
           }
         });
       } else {
+        setVerifiedAuthUid(null);
         hydratedCloudUidRef.current = null;
         setUserProfile(null);
         setLanguageProgressList([]);
@@ -1057,7 +1105,8 @@ export default function App() {
     await logoutUserAccount();
   }, [clearPass]);
 
-  const isVerifiedAuthenticated = Boolean(authUser);
+  const isVerifiedAuthenticated = Boolean(authUser && verifiedAuthUid === authUser.uid);
+  const isVerifyingAccountAccess = Boolean(authUser && verifiedAuthUid !== authUser.uid);
   const isRegistered = isVerifiedAuthenticated;
   const effectiveTrialUsed = isRegistered
     ? typeof userProfile?.trialUsed === "boolean"
@@ -1662,21 +1711,30 @@ export default function App() {
       }
       backendSyncInFlightRef.current = true;
       lastBackendSyncAtRef.current = nowMs;
-      void syncRegisteredUserToBackend(
-        authUser,
-        userProfile?.fullName || authUser.displayName || undefined,
-        { intent: "session" }
-      )
-        .then((synced) => {
-          if (synced.blocked) {
-            resetForFreshTrial();
-            clearPendingMayarCheckout();
-            setMayarActivationNotice(null);
+      void Promise.all([
+        syncRegisteredUserToBackend(
+          authUser,
+          userProfile?.fullName || authUser.displayName || undefined,
+          { intent: "session" }
+        ),
+        checkFirestoreUserBlockedOrDeleted(authUser.uid),
+      ])
+        .then(([synced, fsStatus]) => {
+          if (synced.blocked || synced.deleted || fsStatus.blocked || fsStatus.deleted) {
+            setVerifiedAuthUid(null);
+            setAuthUser(null);
             setUserProfile(null);
             setLanguageProgressList([]);
-            setAuthRedirectError(
-              synced.error || "Akun Anda telah diblokir oleh Administrator."
-            );
+            setAffiliateProfile(null);
+            setAffiliateBannerOpen(false);
+            setAffiliateViewOpen(false);
+            setClubViewOpen(false);
+            setVideoLessonsViewOpen(false);
+            setBlockedAccountNotice({
+              message: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
+              email: authUser.email || undefined,
+            });
+            setAuthRedirectError(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE);
             setActiveTab("dashboard");
             void logoutUserAccount().catch(() => null);
             return;
@@ -1972,7 +2030,7 @@ export default function App() {
           ? "video"
           : clubViewOpen && hasActivePass && isVerifiedAuthenticated
             ? "club"
-            : affiliateViewOpen && Boolean(authUser)
+            : affiliateViewOpen && isVerifiedAuthenticated
               ? "affiliate"
               : kidsClubNoticeOpen && level === "kids"
                 ? "kids_club_notice"
@@ -3160,7 +3218,14 @@ export default function App() {
                       </section>
                     )}
 
-                    {isVerifiedAuthenticated ? (
+                    {isVerifyingAccountAccess ? (
+                      <section className="rounded-3xl border border-slate-200 bg-white p-8 flex flex-col items-center justify-center gap-3 text-center">
+                        <div className="w-8 h-8 rounded-full border-4 border-sky-200 border-t-sky-500 animate-spin" />
+                        <p className="text-sm font-bold text-slate-700">
+                          Memverifikasi status akun Anda...
+                        </p>
+                      </section>
+                    ) : isVerifiedAuthenticated ? (
                   clubViewOpen && hasActivePass ? (
                     <SuperlingoClubView
                       activeLanguage={activeLanguage}
@@ -3307,6 +3372,12 @@ export default function App() {
                       <AuthSection
                         externalError={authRedirectError}
                         onClearExternalError={() => setAuthRedirectError(null)}
+                        blockedNotice={blockedAccountNotice}
+                        onDismissBlockedNotice={() => setBlockedAccountNotice(null)}
+                        onBlockedAccount={(message, blockedEmail) => {
+                          setBlockedAccountNotice({ message, email: blockedEmail });
+                          setAuthRedirectError(message);
+                        }}
                         checkingRedirect={checkingRedirectAuth}
                         onAuthSuccess={() => setActiveTab("dashboard")}
                         onReRegistered={resetForFreshTrial}
@@ -3318,6 +3389,12 @@ export default function App() {
                     <AuthSection
                       externalError={authRedirectError}
                       onClearExternalError={() => setAuthRedirectError(null)}
+                      blockedNotice={blockedAccountNotice}
+                      onDismissBlockedNotice={() => setBlockedAccountNotice(null)}
+                      onBlockedAccount={(message, blockedEmail) => {
+                        setBlockedAccountNotice({ message, email: blockedEmail });
+                        setAuthRedirectError(message);
+                      }}
                       checkingRedirect={checkingRedirectAuth}
                       onAuthSuccess={() => setActiveTab("dashboard")}
                       onReRegistered={resetForFreshTrial}

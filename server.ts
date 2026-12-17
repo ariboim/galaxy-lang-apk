@@ -23,6 +23,7 @@ import {
 } from "./shared/mayar.ts";
 import {
   activateUserPremiumByAdmin,
+  BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
   blockUserByAdmin,
   changeAdminPassword,
   deleteUserByAdmin,
@@ -2364,7 +2365,7 @@ Include:
           action: synced.action || "blocked",
           error:
             synced.error ||
-            "Akun Anda telah diblokir oleh Administrator.",
+            BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
         });
         return;
       }

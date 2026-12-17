@@ -1,5 +1,9 @@
 import firebaseConfig from "../../../firebase-applet-config.json";
-import { syncRegisteredUserAccount, type AdminEnv } from "../../../shared/admin";
+import {
+  BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
+  syncRegisteredUserAccount,
+  type AdminEnv,
+} from "../../../shared/admin";
 import { buildCorsHeaders, verifyFirebaseIdTokenEdge } from "../../../shared/edgeAuthEmail";
 
 interface RegisterSyncContext {
@@ -88,7 +92,7 @@ export async function onRequest(context: RegisterSyncContext): Promise<Response>
           action: synced.action || "blocked",
           error:
             synced.error ||
-            "Akun Anda telah diblokir oleh Administrator.",
+            BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
         },
         request
       );

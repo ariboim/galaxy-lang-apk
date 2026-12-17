@@ -7,11 +7,16 @@ import {
   Lock,
   LogIn,
   Mail,
+  MessageCircle,
+  ShieldAlert,
   User as UserIcon,
   UserPlus,
+  X,
 } from "lucide-react";
 import {
+  BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
   extractFirebaseErrorDetails,
+  isBlockedOrDeletedError,
   loginWithEmailPassword,
   loginWithGoogleAccount,
   loginWithGoogleRedirect,
@@ -21,9 +26,19 @@ import {
   requestPasswordResetEmail,
 } from "../services/userAccountService";
 
+const ADMIN_WHATSAPP_NUMBER = "6289673686625";
+
+interface BlockedAccountAlertInfo {
+  message: string;
+  email?: string;
+}
+
 interface AuthSectionProps {
   externalError?: string | null;
   onClearExternalError?: () => void;
+  blockedNotice?: BlockedAccountAlertInfo | null;
+  onDismissBlockedNotice?: () => void;
+  onBlockedAccount?: (message: string, email?: string) => void;
   checkingRedirect?: boolean;
   onAuthSuccess?: () => void;
   onReRegistered?: () => void;
@@ -37,6 +52,9 @@ const SHOW_GOOGLE_AUTH_OPTION = false;
 export function AuthSection({
   externalError = null,
   onClearExternalError,
+  blockedNotice = null,
+  onDismissBlockedNotice,
+  onBlockedAccount,
   checkingRedirect = false,
   onAuthSuccess,
   onReRegistered,
@@ -56,17 +74,49 @@ export function AuthSection({
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [localBlockedModal, setLocalBlockedModal] =
+    useState<BlockedAccountAlertInfo | null>(null);
 
   const isInIframe = typeof window !== "undefined" && window.self !== window.top;
   const displayedError = errorMessage || externalError;
+  const activeBlockedModal: BlockedAccountAlertInfo | null =
+    blockedNotice ||
+    localBlockedModal ||
+    (displayedError && isBlockedOrDeletedError(new Error(displayedError))
+      ? {
+          message: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
+          email: email.trim() || undefined,
+        }
+      : null);
+
+  const adminWhatsAppUrl = (() => {
+    const accountEmailText = activeBlockedModal?.email
+      ? ` (${activeBlockedModal.email})`
+      : "";
+    const text = `Halo Admin Superlingo, akun saya${accountEmailText} saat ini muncul pesan terblokir / terhapus saat mencoba masuk. Mohon bantuannya untuk pengecekan akun. Terima kasih.`;
+    return `https://wa.me/${ADMIN_WHATSAPP_NUMBER}?text=${encodeURIComponent(text)}`;
+  })();
+
+  const handleCloseBlockedModal = () => {
+    setLocalBlockedModal(null);
+    onDismissBlockedNotice?.();
+    if (errorMessage && isBlockedOrDeletedError(new Error(errorMessage))) {
+      setErrorMessage(null);
+    }
+    if (externalError && isBlockedOrDeletedError(new Error(externalError))) {
+      onClearExternalError?.();
+    }
+  };
 
   const handleModeSwitch = (nextMode: AuthMode) => {
     setMode(nextMode);
     setErrorMessage(null);
     setInfoMessage(null);
+    setLocalBlockedModal(null);
     setShowForgotPasswordBox(false);
     setShowGoogleRedirectAction(false);
     onClearExternalError?.();
+    onDismissBlockedNotice?.();
   };
 
   const sendPasswordResetRequest = async (rawEmail: string) => {
@@ -158,7 +208,17 @@ export function AuthSection({
       }
       onAuthSuccess?.();
     } catch (err) {
-      setErrorMessage(mapFirebaseAuthError(err));
+      if (isBlockedOrDeletedError(err)) {
+        const cleanEmail = trimmedEmail || undefined;
+        setLocalBlockedModal({
+          message: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
+          email: cleanEmail,
+        });
+        setErrorMessage(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE);
+        onBlockedAccount?.(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE, cleanEmail);
+      } else {
+        setErrorMessage(mapFirebaseAuthError(err));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -184,11 +244,17 @@ export function AuthSection({
     } catch (err) {
       const { code, message } = extractFirebaseErrorDetails(err);
       console.error("[AuthSection] Google login failed:", { code, message, error: err });
-      const mapped = mapFirebaseAuthError(err);
-      setErrorMessage(mapped);
-      const isBlockedMsg =
-        mapped.toLowerCase().includes("diblokir") || mapped.toLowerCase().includes("dihapus");
-      if (!isBlockedMsg) {
+      if (isBlockedOrDeletedError(err)) {
+        const cleanEmail = email.trim() || undefined;
+        setLocalBlockedModal({
+          message: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
+          email: cleanEmail,
+        });
+        setErrorMessage(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE);
+        onBlockedAccount?.(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE, cleanEmail);
+      } else {
+        const mapped = mapFirebaseAuthError(err);
+        setErrorMessage(mapped);
         setShowGoogleRedirectAction(true);
       }
     } finally {
@@ -212,13 +278,90 @@ export function AuthSection({
         error: err,
       });
       setInfoMessage(null);
-      setErrorMessage(mapFirebaseAuthError(err));
+      if (isBlockedOrDeletedError(err)) {
+        const cleanEmail = email.trim() || undefined;
+        setLocalBlockedModal({
+          message: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
+          email: cleanEmail,
+        });
+        setErrorMessage(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE);
+        onBlockedAccount?.(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE, cleanEmail);
+      } else {
+        setErrorMessage(mapFirebaseAuthError(err));
+      }
       setGoogleSubmitting(false);
     }
   };
 
   return (
     <section className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-8 space-y-6">
+      {activeBlockedModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="superlingo-blocked-account-title"
+        >
+          <div className="w-full max-w-md rounded-3xl border border-rose-200 bg-white p-6 sm:p-7 space-y-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div>
+                  <p className="text-xs font-extrabold text-rose-600 uppercase tracking-wide">
+                    Peringatan Akses Akun
+                  </p>
+                  <h2
+                    id="superlingo-blocked-account-title"
+                    className="text-lg font-extrabold text-slate-900"
+                  >
+                    Akses Masuk Ditolak
+                  </h2>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseBlockedModal}
+                aria-label="Tutup peringatan akun terblokir"
+                className="min-w-[36px] min-h-[36px] rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-rose-200 bg-rose-50/80 p-4 space-y-2">
+              <p className="text-sm font-bold text-rose-900 leading-relaxed">
+                {activeBlockedModal.message}
+              </p>
+              {activeBlockedModal.email && (
+                <p className="text-xs font-medium text-rose-700 break-all">
+                  Akun: {activeBlockedModal.email}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <a
+                href={adminWhatsAppUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 min-h-[44px] px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>Hubungi Admin via WhatsApp</span>
+              </a>
+              <button
+                type="button"
+                onClick={handleCloseBlockedModal}
+                className="min-h-[44px] px-4 py-2.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className="space-y-1.5">
         <p className="text-xs font-bold text-sky-700">Akun &amp; Dashboard Personal</p>
         <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight text-balance">

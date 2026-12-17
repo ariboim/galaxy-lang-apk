@@ -63,10 +63,13 @@ const DEFAULT_ADMIN_PASSWORD_HASH =
 const ADMIN_CREDENTIAL_RECORD_EMAIL = "__superlingo_admin_auth__@internal.local";
 const BLOCKED_TOMBSTONE_PREFIX = "__superlingo_blocked__:";
 const DAY_MS = 24 * 60 * 60 * 1000;
+export const BLOCKED_OR_DELETED_ACCOUNT_MESSAGE =
+  "Maaf, akun Anda saat ini terblokir / terhapus. Silakan hubungi Admin.";
 
 const fallbackAdminUsersMap = new Map<string, AdminManagedUser>();
 const fallbackAdminPasswordHashes = new Map<string, string>();
 const fallbackBlockedEmails = new Set<string>();
+const fallbackMemoryOnlyBlockedEmails = new Set<string>();
 const supabasePersistedEmails = new Set<string>();
 
 function isReservedInternalEmail(email: string): boolean {
@@ -258,7 +261,12 @@ function normalizeSupabaseRow(
       : "Free / Trial");
 
   const lowerValues = statusCandidates.map((s) => s.toLowerCase());
-  if (lowerValues.some((s) => s === "deleted")) {
+  const isDeletedRow =
+    row.is_deleted === true ||
+    row.isDeleted === true ||
+    row.deleted === true ||
+    lowerValues.some((s) => s === "deleted" || s === "dihapus");
+  if (isDeletedRow) {
     fallbackAdminUsersMap.delete(email);
     return null;
   }
@@ -1037,6 +1045,7 @@ interface SupabaseAuthUserRecord {
 interface SupabaseAuthPremiumMeta {
   is_premium?: boolean;
   is_blocked?: boolean;
+  is_deleted?: boolean;
   status?: string;
   plan_id?: string;
   plan_label?: string;
@@ -1081,7 +1090,24 @@ function parseAuthUserToManagedUser(
   const authUpdatedMs = parseTimestampMs(authUser.updated_at) || createdMs;
   const premiumMeta = extractAuthPremiumMeta(meta);
   const metaUpdatedMs = parseTimestampMs(premiumMeta?.updated_at) || authUpdatedMs;
-  const isBlocked = isBlockedFromTombstone || premiumMeta?.is_blocked === true;
+  const metaStatusLower =
+    typeof premiumMeta?.status === "string" ? premiumMeta.status.trim().toLowerCase() : "";
+  const isDeleted =
+    premiumMeta?.is_deleted === true ||
+    meta.is_deleted === true ||
+    metaStatusLower === "deleted" ||
+    metaStatusLower === "dihapus";
+  if (isDeleted) {
+    return null;
+  }
+  const isBlocked =
+    isBlockedFromTombstone ||
+    premiumMeta?.is_blocked === true ||
+    meta.is_blocked === true ||
+    metaStatusLower === "blocked" ||
+    metaStatusLower === "diblokir" ||
+    metaStatusLower === "banned" ||
+    metaStatusLower === "suspended";
 
   if (isBlocked) {
     return {
@@ -1780,11 +1806,33 @@ async function writeSupabasePremiumWithFallback(params: {
 
 export type UserSyncIntent = "login" | "register" | "session" | "check";
 
+function isRowMarkedDeleted(row: Record<string, unknown>): boolean {
+  if (row.is_deleted === true || row.isDeleted === true || row.deleted === true) {
+    return true;
+  }
+  const candidates = [
+    row.status,
+    row.subscription_status,
+    row.subscriptionStatus,
+    row.account_status,
+    row.accountStatus,
+  ]
+    .filter((v): v is string => typeof v === "string")
+    .map((v) => v.trim().toLowerCase());
+  return candidates.some((s) => s === "deleted" || s === "dihapus");
+}
+
 function isRowMarkedBlocked(row: Record<string, unknown>): boolean {
   if (row.is_blocked === true || row.isBlocked === true || row.blocked === true) {
     return true;
   }
-  const candidates = [row.status, row.subscription_status, row.account_status]
+  const candidates = [
+    row.status,
+    row.subscription_status,
+    row.subscriptionStatus,
+    row.account_status,
+    row.accountStatus,
+  ]
     .filter((v): v is string => typeof v === "string")
     .map((v) => v.trim().toLowerCase());
   return candidates.some(
@@ -1792,16 +1840,23 @@ function isRowMarkedBlocked(row: Record<string, unknown>): boolean {
   );
 }
 
-export async function isUserBlockedInStore(
+export async function getUserAccessRestrictionInStore(
   email: string,
   env: AdminEnv
-): Promise<boolean> {
+): Promise<{ restricted: boolean; blocked: boolean; deleted: boolean }> {
   const cleanEmail = email.trim().toLowerCase();
-  if (!cleanEmail || isReservedInternalEmail(cleanEmail)) return false;
+  if (!cleanEmail || isReservedInternalEmail(cleanEmail)) {
+    return { restricted: false, blocked: false, deleted: false };
+  }
+
+  if (fallbackMemoryOnlyBlockedEmails.has(cleanEmail)) {
+    return { restricted: true, blocked: true, deleted: false };
+  }
 
   const sb = getSupabaseConfig(env);
   if (!sb.configured) {
-    return fallbackBlockedEmails.has(cleanEmail);
+    const blocked = fallbackBlockedEmails.has(cleanEmail);
+    return { restricted: blocked, blocked, deleted: false };
   }
 
   const tombstoneEmail = toBlockedTombstoneEmail(cleanEmail);
@@ -1811,56 +1866,105 @@ export async function isUserBlockedInStore(
     Accept: "application/json",
   };
 
+  let dbCheckedCleanly = false;
+  let dbFoundActiveUnblockedRow = false;
+  let authBlocked = false;
+  let authDeleted = false;
+
   try {
-    const tombstoneUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=eq.${encodeURIComponent(
+    const activeTable = (await resolveAvailableSupabaseUsersTable(sb)) || sb.tableName;
+    const tombstoneUrl = `${sb.baseUrl}/rest/v1/${activeTable}?${sb.emailCol}=eq.${encodeURIComponent(
       tombstoneEmail
     )}&select=${sb.emailCol}&limit=1`;
-    const tombRes = await fetchWithTimeout(tombstoneUrl, { method: "GET", headers });
-    if (tombRes.ok) {
+    const userUrl = `${sb.baseUrl}/rest/v1/${activeTable}?${sb.emailCol}=ilike.${encodeURIComponent(
+      escapePostgrestIlikeExact(cleanEmail)
+    )}&limit=20`;
+
+    const [tombRes, userRes, rawAuthUser] = await Promise.all([
+      fetchWithTimeout(tombstoneUrl, { method: "GET", headers }).catch(() => null),
+      fetchWithTimeout(userUrl, { method: "GET", headers }).catch(() => null),
+      sb.keyRole !== "anon"
+        ? readSupabaseAuthUserByEmail(sb, cleanEmail).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    if (rawAuthUser) {
+      const authMeta = rawAuthUser.user_metadata || {};
+      const premiumMeta = extractAuthPremiumMeta(authMeta);
+      const authStatusLower =
+        typeof premiumMeta?.status === "string" ? premiumMeta.status.trim().toLowerCase() : "";
+      authDeleted = Boolean(
+        premiumMeta?.is_deleted === true ||
+          authMeta.is_deleted === true ||
+          authStatusLower === "deleted" ||
+          authStatusLower === "dihapus"
+      );
+      authBlocked = Boolean(
+        premiumMeta?.is_blocked === true ||
+          authMeta.is_blocked === true ||
+          authStatusLower === "blocked" ||
+          authStatusLower === "diblokir" ||
+          authStatusLower === "banned" ||
+          authStatusLower === "suspended"
+      );
+      if (authBlocked || authDeleted) {
+        if (authBlocked) fallbackBlockedEmails.add(cleanEmail);
+        return { restricted: true, blocked: authBlocked, deleted: authDeleted };
+      }
+    }
+
+    if (tombRes && tombRes.ok) {
       const tombRows = (await tombRes.json().catch(() => [])) as Array<Record<string, unknown>>;
       if (Array.isArray(tombRows) && tombRows.length > 0) {
         fallbackBlockedEmails.add(cleanEmail);
-        return true;
+        return { restricted: true, blocked: true, deleted: false };
       }
-
-      const userUrl = `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=ilike.${encodeURIComponent(
-        escapePostgrestIlikeExact(cleanEmail)
-      )}&limit=1`;
-      const userRes = await fetchWithTimeout(userUrl, { method: "GET", headers });
-      if (userRes.ok) {
-        const userRows = (await userRes.json().catch(() => [])) as Array<Record<string, unknown>>;
-        if (Array.isArray(userRows) && userRows[0] && isRowMarkedBlocked(userRows[0])) {
-          fallbackBlockedEmails.add(cleanEmail);
-          return true;
-        }
-        fallbackBlockedEmails.delete(cleanEmail);
-        return false;
-      }
-
-      fallbackBlockedEmails.delete(cleanEmail);
-      return false;
+      dbCheckedCleanly = true;
     }
-    const tombErrText = await tombRes.text().catch(() => "");
-    if (isMissingTableResponse(tombRes.status, tombErrText)) {
-      const authMetaUser = await readSupabaseAuthPremiumByEmail(env, cleanEmail);
-      if (authMetaUser) {
-        if (authMetaUser.isBlocked) {
+
+    if (userRes && userRes.ok) {
+      const userRows = (await userRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+      if (Array.isArray(userRows) && userRows.length > 0) {
+        if (userRows.some((r) => isRowMarkedBlocked(r))) {
           fallbackBlockedEmails.add(cleanEmail);
-          return true;
+          return { restricted: true, blocked: true, deleted: false };
         }
-        fallbackBlockedEmails.delete(cleanEmail);
-        return false;
+        if (userRows.some((r) => isRowMarkedDeleted(r))) {
+          return { restricted: true, blocked: false, deleted: true };
+        }
+        dbFoundActiveUnblockedRow = true;
       }
+    }
+
+    if (
+      dbCheckedCleanly &&
+      dbFoundActiveUnblockedRow &&
+      !authBlocked &&
+      !authDeleted &&
+      !fallbackMemoryOnlyBlockedEmails.has(cleanEmail)
+    ) {
+      fallbackBlockedEmails.delete(cleanEmail);
+      return { restricted: false, blocked: false, deleted: false };
     }
   } catch {
     // fallback to memory set on transient network error
   }
 
-  return fallbackBlockedEmails.has(cleanEmail);
+  const memBlocked = fallbackBlockedEmails.has(cleanEmail);
+  return { restricted: memBlocked, blocked: memBlocked, deleted: false };
+}
+
+export async function isUserBlockedInStore(
+  email: string,
+  env: AdminEnv
+): Promise<boolean> {
+  const status = await getUserAccessRestrictionInStore(email, env);
+  return status.restricted;
 }
 
 async function clearBlockedTombstoneInStore(cleanEmail: string, env: AdminEnv): Promise<void> {
   fallbackBlockedEmails.delete(cleanEmail);
+  fallbackMemoryOnlyBlockedEmails.delete(cleanEmail);
   const sb = getSupabaseConfig(env);
   if (!sb.configured) return;
 
@@ -1871,10 +1975,16 @@ async function clearBlockedTombstoneInStore(cleanEmail: string, env: AdminEnv): 
     Accept: "application/json",
   };
 
-  await fetchWithTimeout(
-    `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=eq.${encodeURIComponent(tombstoneEmail)}`,
-    { method: "DELETE", headers }
-  ).catch(() => null);
+  const activeTable = (await resolveAvailableSupabaseUsersTable(sb)) || sb.tableName;
+  const targets = Array.from(new Set([activeTable, sb.tableName]));
+  await Promise.all(
+    targets.map((tbl) =>
+      fetchWithTimeout(
+        `${sb.baseUrl}/rest/v1/${tbl}?${sb.emailCol}=eq.${encodeURIComponent(tombstoneEmail)}`,
+        { method: "DELETE", headers }
+      ).catch(() => null)
+    )
+  );
 }
 
 async function upsertSupabaseBlockedTombstone(
@@ -1927,6 +2037,12 @@ async function upsertSupabaseBlockedTombstone(
       },
       body: variant,
       requiredKeys: [sb.emailCol],
+      fkContext: {
+        baseUrl: sb.baseUrl,
+        serviceKey: sb.serviceKey,
+        email: tombstoneEmail,
+        name: cleanEmail,
+      },
     });
 
     if (!upsertRes.ok && upsertRes.status === 400) {
@@ -1938,6 +2054,12 @@ async function upsertSupabaseBlockedTombstone(
           headers,
           body: variant,
           requiredKeys: [sb.emailCol],
+          fkContext: {
+            baseUrl: sb.baseUrl,
+            serviceKey: sb.serviceKey,
+            email: tombstoneEmail,
+            name: cleanEmail,
+          },
         });
       }
     }
@@ -1970,14 +2092,6 @@ export async function blockUserByAdmin(params: {
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   fallbackBlockedEmails.add(cleanEmail);
-  clearVerifiedPaymentForEmail(cleanEmail);
-  await deactivateFamilyMasterGroup({
-    env: params.env,
-    masterEmail: cleanEmail,
-    onMembersRevoked: async (emails) => {
-      await Promise.all(emails.map((em) => revokeFamilyMemberInUserStore(em, params.env)));
-    },
-  }).catch(() => null);
 
   const prevMem = fallbackAdminUsersMap.get(cleanEmail);
   const blockedMemUser: AdminManagedUser = {
@@ -1989,6 +2103,9 @@ export async function blockUserByAdmin(params: {
     isPremiumActive: false,
     isBlocked: true,
     planLabel: "Diblokir",
+    ...(prevMem?.planId ? { planId: prevMem.planId } : {}),
+    ...(prevMem?.familyRole ? { familyRole: prevMem.familyRole } : {}),
+    ...(prevMem?.familyMasterEmail ? { familyMasterEmail: prevMem.familyMasterEmail } : {}),
     activatedAt: prevMem?.activatedAt || null,
     expiresAt: prevMem?.expiresAt || null,
     expiresAtMs: prevMem?.expiresAtMs ?? null,
@@ -2000,6 +2117,7 @@ export async function blockUserByAdmin(params: {
 
   const sb = getSupabaseConfig(params.env);
   if (!sb.configured) {
+    fallbackMemoryOnlyBlockedEmails.add(cleanEmail);
     return {
       ok: true,
       email: cleanEmail,
@@ -2107,6 +2225,12 @@ export async function blockUserByAdmin(params: {
           headers,
           body: variant,
           requiredKeys: [sb.emailCol],
+          fkContext: {
+            baseUrl: sb.baseUrl,
+            serviceKey: sb.serviceKey,
+            email: cleanEmail,
+            name: blockedMemUser.name,
+          },
         });
         if (insRes.ok) {
           const rows = (await insRes.json().catch(() => [])) as Array<Record<string, unknown>>;
@@ -2134,24 +2258,31 @@ export async function blockUserByAdmin(params: {
           nowIso
         ).catch(() => false);
 
-    const authBlockedSaved = restTableMissing
-      ? (
-          await writeSupabaseAuthPremiumState({
-            sb,
-            cleanEmail,
-            resolvedName: blockedMemUser.name,
-            state: {
-              is_premium: false,
-              is_blocked: true,
-              status: "blocked",
-              plan_label: "Diblokir",
-              activated_at: prevMem?.activatedAt || null,
-              expires_at: prevMem?.expiresAt || null,
-              updated_at: nowIso,
-            },
-          })
-        ).ok
-      : false;
+    // Always mirror block flag in Supabase Auth user_metadata when service_role is available,
+    // while preserving existing premium/expiry metadata so Unblock can restore it cleanly.
+    let authBlockedSaved = false;
+    if (sb.keyRole !== "anon") {
+      const existingAuthUser = await readSupabaseAuthUserByEmail(sb, cleanEmail).catch(() => null);
+      const existingAuthMeta = extractAuthPremiumMeta(existingAuthUser?.user_metadata);
+      authBlockedSaved = (
+        await writeSupabaseAuthPremiumState({
+          sb,
+          cleanEmail,
+          resolvedName: returnedUser?.name || blockedMemUser.name,
+          state: {
+            ...(existingAuthMeta || {}),
+            is_premium: existingAuthMeta?.is_premium ?? prevMem?.isPremiumActive ?? false,
+            is_blocked: true,
+            status: "blocked",
+            plan_id: existingAuthMeta?.plan_id ?? prevMem?.planId,
+            plan_label: existingAuthMeta?.plan_label ?? prevMem?.planLabel ?? "Diblokir",
+            activated_at: existingAuthMeta?.activated_at ?? prevMem?.activatedAt ?? null,
+            expires_at: existingAuthMeta?.expires_at ?? prevMem?.expiresAt ?? null,
+            updated_at: nowIso,
+          },
+        })
+      ).ok;
+    }
 
     const finalUser: AdminManagedUser = {
       ...(returnedUser || blockedMemUser),
@@ -2164,6 +2295,7 @@ export async function blockUserByAdmin(params: {
     fallbackAdminUsersMap.set(cleanEmail, finalUser);
 
     if (rowUpdated || tombstoneSaved || authBlockedSaved) {
+      fallbackMemoryOnlyBlockedEmails.delete(cleanEmail);
       return {
         ok: true,
         email: cleanEmail,
@@ -2172,6 +2304,7 @@ export async function blockUserByAdmin(params: {
       };
     }
 
+    fallbackMemoryOnlyBlockedEmails.add(cleanEmail);
     return {
       ok: true,
       email: cleanEmail,
@@ -2182,6 +2315,7 @@ export async function blockUserByAdmin(params: {
         : "Status blokir aktif di sesi server, namun Supabase gagal memperbarui data blokir.",
     };
   } catch (err) {
+    fallbackMemoryOnlyBlockedEmails.add(cleanEmail);
     return {
       ok: true,
       email: cleanEmail,
@@ -2360,14 +2494,18 @@ export async function unblockUserByAdmin(params: {
       }
     }
 
-    if (restTableMissing) {
+    if (sb.keyRole !== "anon") {
+      const existingAuthUser = await readSupabaseAuthUserByEmail(sb, cleanEmail).catch(() => null);
+      const existingAuthMeta = extractAuthPremiumMeta(existingAuthUser?.user_metadata);
       await writeSupabaseAuthPremiumState({
         sb,
         cleanEmail,
         resolvedName: authExisting?.name || prevMem?.name,
         state: {
+          ...(existingAuthMeta || {}),
           is_premium: shouldRestorePremium,
           is_blocked: false,
+          is_deleted: false,
           status: restoredStatus,
           plan_label: shouldRestorePremium
             ? authExisting?.planLabel || prevMem?.planLabel || "Superlingo Premium"
@@ -2376,7 +2514,7 @@ export async function unblockUserByAdmin(params: {
           expires_at: toIsoOrNull(expiresAtMs),
           updated_at: nowIso,
         },
-      });
+      }).catch(() => null);
     }
 
     const fallbackRestored: AdminManagedUser = restoredUser
@@ -2577,6 +2715,7 @@ export async function deleteUserByAdmin(params: {
 
   // Clear all in-memory user/block/payment caches and record reset cutoff timestamp
   fallbackBlockedEmails.delete(cleanEmail);
+  fallbackMemoryOnlyBlockedEmails.delete(cleanEmail);
   fallbackAdminUsersMap.delete(cleanEmail);
   supabasePersistedEmails.delete(cleanEmail);
   clearVerifiedPaymentForEmail(cleanEmail);
@@ -2785,12 +2924,11 @@ export async function syncRegisteredUserAccount(params: {
   }
   const intent: UserSyncIntent = params.intent || "session";
   const sb = getSupabaseConfig(params.env);
-  const currentlyBlocked = await isUserBlockedInStore(cleanEmail, params.env);
+  const accessRestriction = await getUserAccessRestrictionInStore(cleanEmail, params.env);
 
-  if (currentlyBlocked) {
-    clearVerifiedPaymentForEmail(cleanEmail);
+  if (accessRestriction.restricted) {
     const prevMem = fallbackAdminUsersMap.get(cleanEmail);
-    if (prevMem) {
+    if (prevMem && accessRestriction.blocked) {
       fallbackAdminUsersMap.set(cleanEmail, {
         ...prevMem,
         isBlocked: true,
@@ -2801,9 +2939,10 @@ export async function syncRegisteredUserAccount(params: {
     return {
       ok: false,
       blocked: true,
-      action: "blocked",
+      deleted: accessRestriction.deleted,
+      action: accessRestriction.deleted ? "deleted" : "blocked",
       storageMode: sb.configured ? "supabase" : "memory",
-      error: "Akun Anda telah diblokir oleh Administrator",
+      error: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
     };
   }
 
@@ -2837,6 +2976,27 @@ export async function syncRegisteredUserAccount(params: {
         const rows = (await lookupRes.json().catch(() => [])) as Array<Record<string, unknown>>;
         if (Array.isArray(rows) && rows.length > 0) {
           existingSupabaseRow = rows[0];
+          if (isRowMarkedBlocked(rows[0])) {
+            fallbackBlockedEmails.add(cleanEmail);
+            return {
+              ok: false,
+              blocked: true,
+              deleted: false,
+              action: "blocked",
+              storageMode: "supabase",
+              error: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
+            };
+          }
+          if (isRowMarkedDeleted(rows[0])) {
+            return {
+              ok: false,
+              blocked: true,
+              deleted: true,
+              action: "deleted",
+              storageMode: "supabase",
+              error: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
+            };
+          }
           existingSupabaseNormalized = normalizeSupabaseRow(rows[0], sb.emailCol, nowMs);
         }
       } else {
@@ -2851,6 +3011,18 @@ export async function syncRegisteredUserAccount(params: {
     if (!existingSupabaseNormalized && sb.keyRole !== "anon") {
       existingSupabaseNormalized = await readSupabaseAuthPremiumByEmail(params.env, cleanEmail);
     }
+  }
+
+  if (existingSupabaseNormalized?.isBlocked) {
+    fallbackBlockedEmails.add(cleanEmail);
+    return {
+      ok: false,
+      blocked: true,
+      deleted: false,
+      action: "blocked",
+      storageMode: sb.configured ? "supabase" : "memory",
+      error: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
+    };
   }
 
   const existingMemory = fallbackAdminUsersMap.get(cleanEmail);
@@ -2881,16 +3053,13 @@ export async function syncRegisteredUserAccount(params: {
   }
 
   if (isDeletedAwaitingReregister && (intent === "login" || intent === "session")) {
-    clearVerifiedPaymentForEmail(cleanEmail);
-    fallbackAdminUsersMap.delete(cleanEmail);
     return {
       ok: false,
       blocked: true,
       deleted: true,
       action: "deleted",
       storageMode: sb.configured ? "supabase" : "memory",
-      error:
-        "Akun Anda telah dihapus oleh Administrator. Silakan daftar ulang melalui tab Daftar Akun untuk status Free Trial baru.",
+      error: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
     };
   }
 
@@ -3650,8 +3819,9 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
 
   const tombstoneSet = new Set<string>(fallbackBlockedEmails);
   try {
+    const tombstoneTable = (await resolveAvailableSupabaseUsersTable(sb)) || sb.tableName;
     const tombRes = await fetchWithTimeout(
-      `${sb.baseUrl}/rest/v1/${sb.tableName}?${sb.emailCol}=like.${encodeURIComponent(
+      `${sb.baseUrl}/rest/v1/${tombstoneTable}?${sb.emailCol}=like.${encodeURIComponent(
         `${BLOCKED_TOMBSTONE_PREFIX}*`
       )}&select=${sb.emailCol}&limit=500`,
       { method: "GET", headers }
@@ -3669,7 +3839,7 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
           }
         }
         for (const cachedEmail of Array.from(fallbackBlockedEmails)) {
-          if (!dbTombstones.has(cachedEmail)) {
+          if (!dbTombstones.has(cachedEmail) && !fallbackMemoryOnlyBlockedEmails.has(cachedEmail)) {
             fallbackBlockedEmails.delete(cachedEmail);
             tombstoneSet.delete(cachedEmail);
           }

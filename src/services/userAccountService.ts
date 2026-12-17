@@ -76,9 +76,31 @@ export function extractFirebaseErrorDetails(error: unknown): {
   return { code, message };
 }
 
+export const BLOCKED_OR_DELETED_ACCOUNT_MESSAGE =
+  "Maaf, akun Anda saat ini terblokir / terhapus. Silakan hubungi Admin.";
+
+export function isBlockedOrDeletedError(error: unknown): boolean {
+  const { code, message } = extractFirebaseErrorDetails(error);
+  if (code === "auth/account-blocked" || code === "auth/user-disabled") {
+    return true;
+  }
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("terblokir") ||
+    lower.includes("diblokir") ||
+    lower.includes("terhapus") ||
+    lower.includes("dihapus") ||
+    lower.includes("akun anda telah diblokir") ||
+    lower.includes("akun anda telah dihapus")
+  );
+}
+
 export function mapFirebaseAuthError(error: unknown): string {
   const { code, message: msg } = extractFirebaseErrorDetails(error);
 
+  if (isBlockedOrDeletedError(error)) {
+    return BLOCKED_OR_DELETED_ACCOUNT_MESSAGE;
+  }
   if (code === "auth/email-already-in-use") {
     return "Email ini sudah terdaftar. Silakan masuk menggunakan tab Login.";
   }
@@ -211,9 +233,55 @@ export function consumePendingGoogleRedirectIntent(): "login" | "register" | nul
 }
 
 function createBlockedAccountError(customMessage?: string): Error {
-  return new Error(
-    customMessage || "Akun Anda telah diblokir oleh Administrator."
-  );
+  const err = new Error(
+    customMessage && isBlockedOrDeletedError(new Error(customMessage))
+      ? BLOCKED_OR_DELETED_ACCOUNT_MESSAGE
+      : customMessage || BLOCKED_OR_DELETED_ACCOUNT_MESSAGE
+  ) as Error & { code?: string };
+  err.name = "BlockedAccountError";
+  err.code = "auth/account-blocked";
+  return err;
+}
+
+function isFirestoreProfileBlockedOrDeleted(
+  data: Record<string, unknown> | undefined | null
+): { blocked: boolean; deleted: boolean } {
+  if (!data || typeof data !== "object") {
+    return { blocked: false, deleted: false };
+  }
+  const statusCandidates = [
+    data.accountStatus,
+    data.subscriptionStatus,
+    data.status,
+  ]
+    .filter((v): v is string => typeof v === "string")
+    .map((v) => v.trim().toLowerCase());
+
+  const deleted =
+    data.isDeleted === true ||
+    data.deleted === true ||
+    statusCandidates.some((s) => s === "deleted" || s === "dihapus");
+  const blocked =
+    data.isBlocked === true ||
+    data.blocked === true ||
+    statusCandidates.some(
+      (s) => s === "blocked" || s === "diblokir" || s === "banned" || s === "suspended"
+    );
+
+  return { blocked, deleted };
+}
+
+export async function checkFirestoreUserBlockedOrDeleted(
+  uid: string
+): Promise<{ blocked: boolean; deleted: boolean }> {
+  if (!uid) return { blocked: false, deleted: false };
+  try {
+    const snap = await getDoc(doc(db, "users", uid));
+    if (!snap.exists()) return { blocked: false, deleted: false };
+    return isFirestoreProfileBlockedOrDeleted(snap.data() as Record<string, unknown>);
+  } catch {
+    return { blocked: false, deleted: false };
+  }
 }
 
 export async function resetUserProfileForFreshTrialInFirestore(params: {
@@ -317,10 +385,17 @@ export async function registerWithEmailPassword(params: {
       const syncRes = await syncRegisteredUserToBackend(credential.user, cleanName, {
         intent: "register",
       });
-      if (syncRes.blocked) {
+      if (syncRes.blocked || syncRes.deleted) {
         await credential.user.delete().catch(() => null);
         await signOut(auth).catch(() => null);
-        throw createBlockedAccountError(syncRes.error);
+        throw createBlockedAccountError(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE);
+      }
+      if (!syncRes.ok) {
+        await credential.user.delete().catch(() => null);
+        await signOut(auth).catch(() => null);
+        throw new Error(
+          syncRes.error || "Gagal memverifikasi status akun ke server. Silakan coba lagi."
+        );
       }
       if (syncRes.action === "re_registered") {
         await resetUserProfileForFreshTrialInFirestore({
@@ -356,12 +431,21 @@ export async function registerWithEmailPassword(params: {
         throw signInErr;
       }
 
-      const checkRes = await syncRegisteredUserToBackend(existingCred.user, cleanName, {
-        intent: "check",
-      });
-      if (checkRes.blocked) {
+      const [checkRes, fsStatus] = await Promise.all([
+        syncRegisteredUserToBackend(existingCred.user, cleanName, {
+          intent: "check",
+        }),
+        checkFirestoreUserBlockedOrDeleted(existingCred.user.uid),
+      ]);
+      if (checkRes.blocked || checkRes.deleted || fsStatus.blocked || fsStatus.deleted) {
         await signOut(auth).catch(() => null);
-        throw createBlockedAccountError(checkRes.error);
+        throw createBlockedAccountError(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE);
+      }
+      if (!checkRes.ok) {
+        await signOut(auth).catch(() => null);
+        throw new Error(
+          checkRes.error || "Gagal memverifikasi status akun ke server. Silakan coba lagi."
+        );
       }
       if (!checkRes.canReRegister) {
         await signOut(auth).catch(() => null);
@@ -376,9 +460,9 @@ export async function registerWithEmailPassword(params: {
       const reSyncRes = await syncRegisteredUserToBackend(existingCred.user, cleanName, {
         intent: "register",
       });
-      if (reSyncRes.blocked) {
+      if (reSyncRes.blocked || reSyncRes.deleted) {
         await signOut(auth).catch(() => null);
-        throw createBlockedAccountError(reSyncRes.error);
+        throw createBlockedAccountError(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE);
       }
       await resetUserProfileForFreshTrialInFirestore({
         user: existingCred.user,
@@ -403,14 +487,23 @@ export async function loginWithEmailPassword(params: {
       params.email.trim().toLowerCase(),
       params.password
     );
-    const syncRes = await syncRegisteredUserToBackend(
-      credential.user,
-      credential.user.displayName || undefined,
-      { intent: "login" }
-    );
-    if (syncRes.blocked) {
+    const [syncRes, fsStatus] = await Promise.all([
+      syncRegisteredUserToBackend(
+        credential.user,
+        credential.user.displayName || undefined,
+        { intent: "login" }
+      ),
+      checkFirestoreUserBlockedOrDeleted(credential.user.uid),
+    ]);
+    if (syncRes.blocked || syncRes.deleted || fsStatus.blocked || fsStatus.deleted) {
       await signOut(auth).catch(() => null);
-      throw createBlockedAccountError(syncRes.error);
+      throw createBlockedAccountError(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE);
+    }
+    if (!syncRes.ok) {
+      await signOut(auth).catch(() => null);
+      throw new Error(
+        syncRes.error || "Gagal memverifikasi status akun ke server. Silakan coba lagi."
+      );
     }
     return credential.user;
   });
@@ -428,14 +521,23 @@ export async function loginWithGoogleAccount(
     const provider = createGoogleAuthProvider();
     try {
       const credential = await signInWithPopup(auth, provider);
-      const syncRes = await syncRegisteredUserToBackend(
-        credential.user,
-        credential.user.displayName || undefined,
-        { intent }
-      );
-      if (syncRes.blocked) {
+      const [syncRes, fsStatus] = await Promise.all([
+        syncRegisteredUserToBackend(
+          credential.user,
+          credential.user.displayName || undefined,
+          { intent }
+        ),
+        checkFirestoreUserBlockedOrDeleted(credential.user.uid),
+      ]);
+      if (syncRes.blocked || syncRes.deleted || fsStatus.blocked || fsStatus.deleted) {
         await signOut(auth).catch(() => null);
-        throw createBlockedAccountError(syncRes.error);
+        throw createBlockedAccountError(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE);
+      }
+      if (!syncRes.ok) {
+        await signOut(auth).catch(() => null);
+        throw new Error(
+          syncRes.error || "Gagal memverifikasi status akun ke server. Silakan coba lagi."
+        );
       }
       const reRegistered = syncRes.action === "re_registered";
       if (reRegistered) {
@@ -567,6 +669,12 @@ export async function ensureUserProfileDocument(params: {
 
   if (existingSnap.exists()) {
     const existingProfile = existingSnap.data() as UserProfileDoc;
+    const fsRestricted = isFirestoreProfileBlockedOrDeleted(
+      existingProfile as unknown as Record<string, unknown>
+    );
+    if (fsRestricted.blocked || fsRestricted.deleted) {
+      return { profile: null };
+    }
     const hasPaidLocalPass = Boolean(
       galaxyPass && galaxyPass.active && galaxyPass.expiresAt > Date.now()
     );
@@ -1357,12 +1465,13 @@ export async function syncRegisteredUserToBackend(
   blocked?: boolean;
   deleted?: boolean;
   canReRegister?: boolean;
+  httpStatus?: number;
   error?: string;
   action?: string;
   user?: AdminManagedUser;
 }> {
   if (!user.email) return { ok: false, error: "Email pengguna tidak tersedia." };
-  try {
+  const attemptSync = async () => {
     const idToken = await user.getIdToken();
     const res = await fetch(buildApiUrl("/api/users/register-sync"), {
       method: "POST",
@@ -1379,7 +1488,11 @@ export async function syncRegisteredUserToBackend(
     });
     const raw = await res.text();
     if (!raw.trim()) {
-      return { ok: false, error: `Respons kosong dari server (HTTP ${res.status}).` };
+      return {
+        ok: false,
+        httpStatus: res.status,
+        error: `Respons kosong dari server (HTTP ${res.status}).`,
+      };
     }
     const data = JSON.parse(raw) as {
       ok?: boolean;
@@ -1390,13 +1503,14 @@ export async function syncRegisteredUserToBackend(
       action?: string;
       user?: AdminManagedUser;
     };
-    if (res.status === 403 || data.blocked) {
+    if (res.status === 403 || data.blocked || data.deleted) {
       return {
         ok: false,
         blocked: true,
         deleted: Boolean(data.deleted),
-        action: data.action || "blocked",
-        error: data.error,
+        httpStatus: res.status,
+        action: data.action || (data.deleted ? "deleted" : "blocked"),
+        error: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
       };
     }
     if (!res.ok) {
@@ -1404,26 +1518,44 @@ export async function syncRegisteredUserToBackend(
         ok: false,
         blocked: false,
         deleted: false,
+        httpStatus: res.status,
         error: data.error || `Gagal menyinkronkan akun (HTTP ${res.status}).`,
       };
     }
     if (data.ok) {
-      notifyAdminSyncChannel("user-synced", user.email);
+      notifyAdminSyncChannel("user-synced", user.email || undefined);
     }
     return {
       ok: Boolean(data.ok),
       blocked: false,
       deleted: false,
+      httpStatus: res.status,
       canReRegister: Boolean(data.canReRegister),
       action: data.action,
       user: data.user,
       error: data.error,
     };
+  };
+
+  try {
+    const first = await attemptSync();
+    if (!first.ok && !first.blocked && (!first.httpStatus || first.httpStatus >= 500)) {
+      await new Promise((r) => setTimeout(r, 350));
+      return await attemptSync();
+    }
+    return first;
   } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : "Gagal menyinkronkan data pengguna.",
-    };
+    try {
+      await new Promise((r) => setTimeout(r, 350));
+      return await attemptSync();
+    } catch (retryErr) {
+      return {
+        ok: false,
+        error:
+          (retryErr instanceof Error ? retryErr.message : "") ||
+          (err instanceof Error ? err.message : "Gagal menyinkronkan data pengguna."),
+      };
+    }
   }
 }
 
