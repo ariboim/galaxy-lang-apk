@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  AlertCircle,
   Calendar,
   CheckCircle2,
   Clock,
@@ -7,6 +8,7 @@ import {
   Lock,
   MessageCircle,
   ShieldCheck,
+  Sparkles,
   Users,
   X,
 } from "lucide-react";
@@ -17,6 +19,11 @@ import {
   MAYAR_SUBSCRIPTION_PLANS,
   MAYAR_TEST_PLAN,
 } from "../../shared/mayar";
+import {
+  buildRegular3mMayarCheckoutUrl,
+  buildRegular3mWhatsAppUrl,
+  REGULAR_3M_BENEFITS,
+} from "./Regular3MonthsPromo";
 import { recordAffiliateClosing } from "../services/affiliateService";
 import { markMayarCheckoutPending } from "../services/userAccountService";
 import type { GalaxyPass, LanguageItem, SubscriptionPlanId } from "../types";
@@ -136,6 +143,8 @@ export function CheckoutModal({
   const [selectedPlanId, setSelectedPlanId] = useState<SubscriptionPlanId>(() =>
     isAdminTestMode ? MAYAR_TEST_PLAN.id : "30_days"
   );
+  const [isRegular3mSelected, setIsRegular3mSelected] = useState(false);
+  const [showRegular3mLinkPending, setShowRegular3mLinkPending] = useState(false);
   const [pendingCheckout, setPendingCheckout] = useState<PendingMayarCheckout | null>(() =>
     readPendingMayarCheckout()
   );
@@ -145,6 +154,8 @@ export function CheckoutModal({
     if (isOpen) {
       const testModeNow = isAdminPaymentTestModeActive();
       const stored = readPendingMayarCheckout();
+      setIsRegular3mSelected(false);
+      setShowRegular3mLinkPending(false);
       if (stored && (testModeNow || stored.planId !== "test_1_day")) {
         setPendingCheckout(stored);
         setSelectedPlanId(stored.planId);
@@ -164,6 +175,14 @@ export function CheckoutModal({
   if (!isOpen) return null;
 
   const selectedPlan = getMayarPlan(selectedPlanId);
+  const regular3mMayarUrl = buildRegular3mMayarCheckoutUrl({
+    email: userEmail,
+    name: userName,
+  });
+  const regular3mWhatsAppUrl = buildRegular3mWhatsAppUrl({
+    email: userEmail,
+    name: userName,
+  });
   const mayarCheckoutUrl = buildMayarCheckoutUrl(selectedPlan.id, {
     email: userEmail,
     name: userName,
@@ -294,11 +313,13 @@ export function CheckoutModal({
           <div className="py-5 space-y-5">
             <div className="p-4 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-between gap-4">
               <div>
-                <p className="text-xs font-semibold text-sky-700">{selectedPlan.label}</p>
+                <p className="text-xs font-semibold text-sky-700">
+                  {isRegular3mSelected ? "Regular 3 Bulan · Hemat / Promo" : selectedPlan.label}
+                </p>
                 <p className="text-2xl font-extrabold text-slate-900 mt-1 tabular-nums">
-                  {selectedPlan.priceLabel}{" "}
+                  {isRegular3mSelected ? "Rp100.000" : selectedPlan.priceLabel}{" "}
                   <span className="text-sm font-semibold text-slate-500">
-                    / {selectedPlan.shortLabel}
+                    {isRegular3mSelected ? "(~Rp34.000/bulan)" : `/ ${selectedPlan.shortLabel}`}
                   </span>
                 </p>
               </div>
@@ -311,31 +332,51 @@ export function CheckoutModal({
             <div className="flex items-center justify-between text-xs text-slate-600 px-1">
               <span className="flex items-center gap-1.5">
                 <Clock className="w-4 h-4 text-sky-600" />
-                Durasi akses: +{selectedPlan.durationDays} hari sejak aktivasi
+                Durasi akses: +{isRegular3mSelected ? 90 : selectedPlan.durationDays} hari sejak aktivasi
               </span>
-              <span className="font-semibold text-slate-900">Berakhir {previewExpiry}</span>
+              <span className="font-semibold text-slate-900">
+                Berakhir{" "}
+                {isRegular3mSelected
+                  ? new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toLocaleDateString("id-ID", {
+                      day: "numeric",
+                      month: "long",
+                      year: "numeric",
+                    })
+                  : previewExpiry}
+              </span>
             </div>
 
             <ul className="space-y-2 text-sm text-slate-700">
-              <li className="flex items-center gap-2.5">
-                <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
-                <span>Semua materi {language.name}, latihan bicara &amp; reward chest</span>
-              </li>
-              <li className="flex items-center gap-2.5">
-                <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
-                <span>AI Tutor 24/7 dengan Tap to Speak layaknya penutur asli</span>
-              </li>
-              <li className="flex items-center gap-2.5">
-                <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
-                <span>Penjelasan kesalahan &amp; koreksi instan dalam Bahasa Indonesia</span>
-              </li>
-              {selectedPlan.id === "family_30_days" && (
-                <li className="flex items-center gap-2.5">
-                  <Users className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span className="font-semibold text-emerald-800">
-                    Berlaku hingga 6 akun (1 Master + 5 Anggota via email) — otomatis aktif Premium
-                  </span>
-                </li>
+              {isRegular3mSelected ? (
+                REGULAR_3M_BENEFITS.map((benefit) => (
+                  <li key={benefit} className="flex items-center gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span className="font-semibold text-slate-800">{benefit}</span>
+                  </li>
+                ))
+              ) : (
+                <>
+                  <li className="flex items-center gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
+                    <span>Semua materi {language.name}, latihan bicara &amp; reward chest</span>
+                  </li>
+                  <li className="flex items-center gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
+                    <span>AI Tutor 24/7 dengan Tap to Speak layaknya penutur asli</span>
+                  </li>
+                  <li className="flex items-center gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
+                    <span>Penjelasan kesalahan &amp; koreksi instan dalam Bahasa Indonesia</span>
+                  </li>
+                  {selectedPlan.id === "family_30_days" && (
+                    <li className="flex items-center gap-2.5">
+                      <Users className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="font-semibold text-emerald-800">
+                        Berlaku hingga 6 akun (1 Master + 5 Anggota via email) — otomatis aktif Premium
+                      </span>
+                    </li>
+                  )}
+                </>
               )}
             </ul>
 
@@ -353,15 +394,71 @@ export function CheckoutModal({
                 )}
               </div>
               <div className="grid grid-cols-1 gap-2">
+                {!isAdminTestMode && (
+                  <button
+                    type="button"
+                    disabled={Boolean(pendingCheckout)}
+                    onClick={() => {
+                      setIsRegular3mSelected(true);
+                      setShowRegular3mLinkPending(false);
+                    }}
+                    className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border-2 text-left transition-all cursor-pointer disabled:opacity-60 ${
+                      isRegular3mSelected
+                        ? "border-amber-500 bg-amber-50/80"
+                        : "border-amber-200 bg-amber-50/30 hover:border-amber-300"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                          isRegular3mSelected
+                            ? "bg-amber-100 text-amber-700"
+                            : "bg-amber-100/70 text-amber-700"
+                        }`}
+                      >
+                        <Sparkles className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="text-sm font-bold text-slate-900">Regular 3 Bulan</p>
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-extrabold">
+                            Hemat / Promo
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500">~Rp34.000/bulan</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <span className="text-sm font-extrabold text-slate-900 tabular-nums">
+                        Rp100.000
+                      </span>
+                      <span
+                        className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
+                          isRegular3mSelected
+                            ? "border-amber-500 bg-amber-500"
+                            : "border-slate-300"
+                        }`}
+                      >
+                        {isRegular3mSelected && (
+                          <span className="w-2 h-2 rounded-full bg-white" />
+                        )}
+                      </span>
+                    </div>
+                  </button>
+                )}
                 {visiblePlans.map((plan) => {
-                  const active = selectedPlanId === plan.id;
+                  const active = !isRegular3mSelected && selectedPlanId === plan.id;
                   const isFamily = plan.id === "family_30_days";
                   return (
                     <button
                       key={plan.id}
                       type="button"
                       disabled={Boolean(pendingCheckout)}
-                      onClick={() => setSelectedPlanId(plan.id)}
+                      onClick={() => {
+                        setIsRegular3mSelected(false);
+                        setShowRegular3mLinkPending(false);
+                        setSelectedPlanId(plan.id);
+                      }}
                       className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border-2 text-left transition-all cursor-pointer disabled:opacity-60 ${
                         active
                           ? isAdminTestMode
@@ -426,7 +523,50 @@ export function CheckoutModal({
               </div>
             </div>
 
-            {!isAuthenticated ? (
+            {isRegular3mSelected ? (
+              <div className="space-y-2.5">
+                {regular3mMayarUrl ? (
+                  <a
+                    href={regular3mMayarUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full h-12 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white font-bold text-sm border-b-4 border-sky-700 active:translate-y-0.5 transition-all flex items-center justify-center gap-2"
+                  >
+                    <span>Bayar Rp100.000 via Mayar (Regular 3 Bulan)</span>
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                  </a>
+                ) : (
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowRegular3mLinkPending(true)}
+                      className="w-full h-12 rounded-2xl bg-sky-500 hover:bg-sky-600 text-white font-bold text-sm border-b-4 border-sky-700 active:translate-y-0.5 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <span>Bayar Rp100.000 via Mayar (Regular 3 Bulan)</span>
+                      <ExternalLink className="w-4 h-4 shrink-0" />
+                    </button>
+                    {showRegular3mLinkPending && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 flex items-start gap-2 text-xs text-amber-900 leading-relaxed">
+                        <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <span>
+                          Link pembayaran Mayar untuk paket Regular 3 Bulan sedang disiapkan. Silakan gunakan tombol konfirmasi WhatsApp Admin di bawah untuk pembayaran &amp; aktivasi manual.
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <a
+                  href={regular3mWhatsAppUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full h-11 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors"
+                >
+                  <MessageCircle className="w-4 h-4 shrink-0" />
+                  <span>Konfirmasi Transfer ke Admin</span>
+                </a>
+              </div>
+            ) : !isAuthenticated ? (
               <div className="space-y-2.5">
                 <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
                   Masuk atau daftar akun terlebih dahulu sebelum melakukan pembayaran via Mayar agar aktivasi Premium dapat dihubungkan ke email akun Anda.

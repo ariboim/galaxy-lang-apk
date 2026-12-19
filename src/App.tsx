@@ -60,6 +60,12 @@ import {
   markUpgradeBannerClosedInSession,
   type UpgradeBannerReason,
 } from "./components/UpgradePromoModal";
+import {
+  Regular3MonthsBenefitModal,
+  Regular3MonthsPromoBanner,
+  hasRegular3mPromoBeenSeen,
+  markRegular3mPromoSeen,
+} from "./components/Regular3MonthsPromo";
 import { getMayarPlan } from "../shared/mayar";
 import { getJourneyUnitsForLevel, LANGUAGES } from "./data/languages";
 import { useGalaxyState } from "./hooks/useGalaxyState";
@@ -375,6 +381,8 @@ export default function App() {
     isOpen: false,
     reason: "new_visitor",
   });
+  const [regular3mBannerOpen, setRegular3mBannerOpen] = useState(false);
+  const [regular3mBenefitOpen, setRegular3mBenefitOpen] = useState(false);
 
   useEffect(() => {
     if (
@@ -385,6 +393,10 @@ export default function App() {
       isPaymentConfirmationRoute ||
       checkoutOpen
     ) {
+      return;
+    }
+    if (!hasRegular3mPromoBeenSeen()) {
+      setRegular3mBannerOpen(true);
       return;
     }
     if (consumeNewVisitorTrigger()) {
@@ -398,6 +410,17 @@ export default function App() {
     isPaymentConfirmationRoute,
     isPaymentSuccessRoute,
   ]);
+
+  const handleCloseRegular3mBanner = useCallback(() => {
+    markRegular3mPromoSeen();
+    setRegular3mBannerOpen(false);
+  }, []);
+
+  const handleTakeRegular3mPromo = useCallback(() => {
+    markRegular3mPromoSeen();
+    setRegular3mBannerOpen(false);
+    setRegular3mBenefitOpen(true);
+  }, []);
 
   const handleClosePromoBanner = useCallback(() => {
     markUpgradeBannerClosedInSession(promoBannerState.reason);
@@ -3623,9 +3646,33 @@ export default function App() {
           onAwardXp={handleFunGameXpAwarded}
         />
 
+        <Regular3MonthsPromoBanner
+          isOpen={
+            regular3mBannerOpen &&
+            !hasActivePass &&
+            !checkoutOpen &&
+            !regular3mBenefitOpen &&
+            !isAdminRoute &&
+            !isAdminNotifTestRoute &&
+            !isPaymentSuccessRoute &&
+            !isPaymentConfirmationRoute
+          }
+          onClose={handleCloseRegular3mBanner}
+          onTakePromo={handleTakeRegular3mPromo}
+        />
+
+        <Regular3MonthsBenefitModal
+          isOpen={regular3mBenefitOpen}
+          onClose={() => setRegular3mBenefitOpen(false)}
+          userEmail={authUser?.email || ""}
+          userName={userProfile?.fullName || authUser?.displayName || ""}
+        />
+
         <UpgradePromoModal
           isOpen={
             promoBannerState.isOpen &&
+            !regular3mBannerOpen &&
+            !regular3mBenefitOpen &&
             !hasActivePass &&
             !checkoutOpen &&
             !isAdminRoute &&
