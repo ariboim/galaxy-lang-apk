@@ -3,7 +3,6 @@ import {
   AlertCircle,
   CheckCircle2,
   ExternalLink,
-  MessageCircle,
   Sparkles,
   X,
 } from "lucide-react";
@@ -308,10 +307,6 @@ export function Regular3MonthsBenefitModal({
     email: userEmail,
     name: userName,
   });
-  const whatsappUrl = buildRegular3mWhatsAppUrl({
-    email: userEmail,
-    name: userName,
-  });
 
   return (
     <div
@@ -369,6 +364,10 @@ export function Regular3MonthsBenefitModal({
             Benefit yang Didapatkan
           </p>
           <ul className="space-y-2.5">
+            <li className="flex items-center gap-3 p-3 rounded-xl border border-amber-200 bg-amber-50/90 text-sm font-extrabold text-amber-900">
+              <Sparkles className="w-5 h-5 text-amber-600 shrink-0" />
+              <span>Promo diskon Dari harga normal 150 ribu/ bulan</span>
+            </li>
             {REGULAR_3M_BENEFITS.map((benefit) => (
               <li
                 key={benefit}
@@ -406,26 +405,12 @@ export function Regular3MonthsBenefitModal({
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 flex items-start gap-2 text-xs text-amber-900 leading-relaxed">
                   <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <span>
-                    Link pembayaran Mayar untuk paket Regular 3 Bulan sedang disiapkan. Silakan klik tombol WhatsApp Admin di bawah untuk pembayaran &amp; aktivasi manual.
+                    Link pembayaran Mayar untuk paket Regular 3 Bulan sedang disiapkan.
                   </span>
                 </div>
               )}
             </div>
           )}
-
-          <a
-            href={whatsappUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full h-12 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white font-extrabold text-sm border-b-4 border-emerald-800 active:translate-y-0.5 transition-all flex items-center justify-center gap-2"
-          >
-            <MessageCircle className="w-4 h-4 shrink-0" />
-            <span>Konfirmasi Transfer ke Admin</span>
-          </a>
-
-          <p className="text-[11px] text-slate-500 text-center leading-relaxed">
-            Setelah transfer selesai, klik tombol konfirmasi di atas untuk aktivasi akun oleh Admin (09.00–21.00 WIB).
-          </p>
         </div>
       </div>
     </div>
