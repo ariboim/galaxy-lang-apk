@@ -109,7 +109,14 @@ function getReferralSortTimestamp(item: AffiliateReferralDoc): number {
 
 export function summarizeAffiliateReferrals(
   referrals: AffiliateReferralDoc[] | null | undefined,
-  withdrawals: AffiliateWithdrawalDoc[] | null | undefined = []
+  withdrawals: AffiliateWithdrawalDoc[] | null | undefined = [],
+  options?: {
+    lifetimeEffectiveCommissionIdr?: number;
+    omsetAllTeamIdr?: number;
+    personalPp?: number;
+    duplicatedPp?: number;
+    totalPp?: number;
+  }
 ): AffiliateCommissionSummary {
   const emptySummary: AffiliateCommissionSummary = {
     totalClosings: 0,
@@ -118,6 +125,11 @@ export function summarizeAffiliateReferrals(
     totalApprovedCommissionIdr: 0,
     totalPendingCommissionIdr: 0,
     totalVolumeIdr: 0,
+    omsetAllTeamIdr: 0,
+    effectiveCommissionIdr: 0,
+    personalPp: 0,
+    duplicatedPp: 0,
+    totalPp: 0,
     totalWithdrawnOrPendingIdr: 0,
     availableCommissionIdr: 0,
   };
@@ -131,6 +143,7 @@ export function summarizeAffiliateReferrals(
     let totalApprovedCommissionIdr = 0;
     let totalPendingCommissionIdr = 0;
     let totalVolumeIdr = 0;
+    let personalPp = 0;
 
     for (const item of safeReferrals) {
       if (!item || typeof item !== "object") continue;
@@ -138,11 +151,16 @@ export function summarizeAffiliateReferrals(
       const price = Number.isFinite(rawPrice) ? Math.max(0, Math.round(rawPrice)) : 0;
       const rawComm = Number(item.commissionIdr);
       const fallbackComm = Math.round((price * AFFILIATE_COMMISSION_RATE) / 100);
-      const commission = Number.isFinite(rawComm) && rawComm > 0 ? Math.round(rawComm) : fallbackComm;
+      const commission = Number.isFinite(rawComm) && rawComm >= 0 ? Math.round(rawComm) : fallbackComm;
+      const ppVal =
+        typeof item.ppValue === "number" && Number.isFinite(item.ppValue) && item.ppValue > 0
+          ? item.ppValue
+          : 1;
       if (item.status === "approved") {
         approvedClosings += 1;
         totalApprovedCommissionIdr += commission;
         totalVolumeIdr += price;
+        personalPp += ppVal;
       } else if (item.status === "pending") {
         pendingClosings += 1;
         totalPendingCommissionIdr += commission;
@@ -158,18 +176,45 @@ export function summarizeAffiliateReferrals(
       }
     }
 
+    const effectiveLifetimeComm =
+      typeof options?.lifetimeEffectiveCommissionIdr === "number" &&
+      Number.isFinite(options.lifetimeEffectiveCommissionIdr)
+        ? Math.max(0, Math.round(options.lifetimeEffectiveCommissionIdr))
+        : totalApprovedCommissionIdr;
+
     const availableCommissionIdr = Math.max(
       0,
-      totalApprovedCommissionIdr - totalWithdrawnOrPendingIdr
+      effectiveLifetimeComm - totalWithdrawnOrPendingIdr
     );
+
+    const roundedPersonalPp =
+      typeof options?.personalPp === "number"
+        ? Math.round(options.personalPp * 100) / 100
+        : Math.round(personalPp * 100) / 100;
+    const roundedDupPp =
+      typeof options?.duplicatedPp === "number"
+        ? Math.round(options.duplicatedPp * 100) / 100
+        : 0;
+    const roundedTotalPp =
+      typeof options?.totalPp === "number"
+        ? Math.round(options.totalPp * 100) / 100
+        : Math.round((roundedPersonalPp + roundedDupPp) * 100) / 100;
 
     return {
       totalClosings: approvedClosings + pendingClosings,
       approvedClosings,
       pendingClosings,
-      totalApprovedCommissionIdr,
+      totalApprovedCommissionIdr: effectiveLifetimeComm,
       totalPendingCommissionIdr,
       totalVolumeIdr,
+      omsetAllTeamIdr:
+        typeof options?.omsetAllTeamIdr === "number"
+          ? Math.max(0, Math.round(options.omsetAllTeamIdr))
+          : totalVolumeIdr,
+      effectiveCommissionIdr: effectiveLifetimeComm,
+      personalPp: roundedPersonalPp,
+      duplicatedPp: roundedDupPp,
+      totalPp: roundedTotalPp,
       totalWithdrawnOrPendingIdr,
       availableCommissionIdr,
     };
@@ -215,6 +260,11 @@ export async function syncPartnerToBackend(params: {
 }): Promise<{
   partnerSequence?: number | null;
   partnerMemberNumber?: string | null;
+  partnerLayer?: 1 | 2 | 3 | null;
+  referredByCode?: string | null;
+  rootLeaderId?: string | null;
+  rootLeaderCode?: string | null;
+  rootLeaderName?: string | null;
   createdAtMs?: number | null;
 } | null> {
   try {
@@ -245,6 +295,11 @@ export async function syncPartnerToBackend(params: {
       partner?: {
         partnerSequence?: number;
         partnerMemberNumber?: string;
+        partnerLayer?: 1 | 2 | 3;
+        referredByCode?: string;
+        rootLeaderId?: string;
+        rootLeaderCode?: string;
+        rootLeaderName?: string;
         createdAtMs?: number;
       };
     } | null;
@@ -252,6 +307,11 @@ export async function syncPartnerToBackend(params: {
     return {
       partnerSequence: json.partner.partnerSequence ?? null,
       partnerMemberNumber: json.partner.partnerMemberNumber ?? null,
+      partnerLayer: json.partner.partnerLayer ?? null,
+      referredByCode: json.partner.referredByCode ?? null,
+      rootLeaderId: json.partner.rootLeaderId ?? null,
+      rootLeaderCode: json.partner.rootLeaderCode ?? null,
+      rootLeaderName: json.partner.rootLeaderName ?? null,
       createdAtMs: json.partner.createdAtMs ?? null,
     };
   } catch {
@@ -388,9 +448,16 @@ interface BackendPartnerRecapResponse {
   partnerName: string | null;
   partnerSequence: number | null;
   partnerMemberNumber: string | null;
+  partnerLayer: 1 | 2 | 3 | null;
+  layerLabel: string | null;
+  referredByCode: string | null;
+  rootLeaderId: string | null;
+  rootLeaderCode: string | null;
+  rootLeaderName: string | null;
   partnerRegisteredAtMs: number | null;
   activePeriod?: MonthlyPerformancePeriodInfo;
   closings: OwnPartnerClosingPublicItem[];
+  lifetimeEffectiveCommissionIdr?: number;
   payoutSetting: AffiliatePayoutSettingRecord | null;
   withdrawals: AffiliateWithdrawalRecord[];
   teamLeader?: TeamLeaderSummaryPayload;
@@ -403,6 +470,12 @@ export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRec
     partnerName: null,
     partnerSequence: null,
     partnerMemberNumber: null,
+    partnerLayer: null,
+    layerLabel: null,
+    referredByCode: null,
+    rootLeaderId: null,
+    rootLeaderCode: null,
+    rootLeaderName: null,
     partnerRegisteredAtMs: null,
     closings: [],
     payoutSetting: null,
@@ -431,9 +504,16 @@ export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRec
           partnerName?: string | null;
           partnerSequence?: number | null;
           partnerMemberNumber?: string | null;
+          partnerLayer?: 1 | 2 | 3 | null;
+          layerLabel?: string | null;
+          referredByCode?: string | null;
+          rootLeaderId?: string | null;
+          rootLeaderCode?: string | null;
+          rootLeaderName?: string | null;
           partnerRegisteredAtMs?: number | null;
           activePeriod?: MonthlyPerformancePeriodInfo;
           closings?: OwnPartnerClosingPublicItem[];
+          lifetimeEffectiveCommissionIdr?: number;
           payoutSetting?: AffiliatePayoutSettingRecord | null;
           withdrawals?: AffiliateWithdrawalRecord[];
           teamLeader?: TeamLeaderSummaryPayload;
@@ -456,11 +536,39 @@ export async function fetchOwnBackendAffiliateRecap(): Promise<BackendPartnerRec
         typeof data.partnerMemberNumber === "string" && data.partnerMemberNumber.trim()
           ? data.partnerMemberNumber.trim()
           : null,
+      partnerLayer:
+        data.partnerLayer === 1 || data.partnerLayer === 2 || data.partnerLayer === 3
+          ? data.partnerLayer
+          : null,
+      layerLabel:
+        typeof data.layerLabel === "string" && data.layerLabel.trim()
+          ? data.layerLabel.trim()
+          : null,
+      referredByCode:
+        typeof data.referredByCode === "string" && data.referredByCode.trim()
+          ? data.referredByCode.trim()
+          : null,
+      rootLeaderId:
+        typeof data.rootLeaderId === "string" && data.rootLeaderId.trim()
+          ? data.rootLeaderId.trim()
+          : null,
+      rootLeaderCode:
+        typeof data.rootLeaderCode === "string" && data.rootLeaderCode.trim()
+          ? data.rootLeaderCode.trim()
+          : null,
+      rootLeaderName:
+        typeof data.rootLeaderName === "string" && data.rootLeaderName.trim()
+          ? data.rootLeaderName.trim()
+          : null,
       partnerRegisteredAtMs:
         typeof data.partnerRegisteredAtMs === "number" ? data.partnerRegisteredAtMs : null,
       activePeriod:
         data.activePeriod && typeof data.activePeriod === "object" ? data.activePeriod : undefined,
       closings: Array.isArray(data.closings) ? data.closings : [],
+      lifetimeEffectiveCommissionIdr:
+        typeof data.lifetimeEffectiveCommissionIdr === "number"
+          ? data.lifetimeEffectiveCommissionIdr
+          : undefined,
       payoutSetting:
         data.payoutSetting && typeof data.payoutSetting === "object" ? data.payoutSetting : null,
       withdrawals: Array.isArray(data.withdrawals) ? data.withdrawals : [],
@@ -705,6 +813,11 @@ export async function fetchOwnAffiliateDashboard(
   let syncedPartnerMeta: {
     partnerSequence?: number | null;
     partnerMemberNumber?: string | null;
+    partnerLayer?: 1 | 2 | 3 | null;
+    referredByCode?: string | null;
+    rootLeaderId?: string | null;
+    rootLeaderCode?: string | null;
+    rootLeaderName?: string | null;
     createdAtMs?: number | null;
   } | null = null;
   if (profile && typeof profile.partnerCode === "string" && profile.partnerCode.trim()) {
@@ -807,11 +920,21 @@ export async function fetchOwnAffiliateDashboard(
         buyerLabel: existing?.buyerLabel || srv.buyerLabel || "Member Superlingo",
         partnerUid: existing?.partnerUid || srv.partnerUid || uid,
         partnerCode: existing?.partnerCode || srv.partnerCode || profile?.partnerCode || "",
+        partnerLayer: srv.partnerLayer,
         planId: srv.planId || "30_days",
         planLabel: srv.planLabel || "Paket Premium",
         planPriceIdr: Number.isFinite(Number(srv.planPriceIdr)) ? Number(srv.planPriceIdr) : 0,
-        commissionRate: AFFILIATE_COMMISSION_RATE,
+        commissionRate:
+          typeof srv.commissionRate === "number"
+            ? srv.commissionRate
+            : AFFILIATE_COMMISSION_RATE,
         commissionIdr: Number.isFinite(Number(srv.commissionIdr)) ? Number(srv.commissionIdr) : 0,
+        ppValue: typeof srv.ppValue === "number" ? srv.ppValue : 1,
+        ...(srv.promoCode ? { promoCode: srv.promoCode } : {}),
+        isPromoBlast2027: Boolean(srv.isPromoBlast2027),
+        commissionEligible: srv.commissionEligible !== false,
+        uplineCommissionEligible: srv.uplineCommissionEligible !== false,
+        ppDuplicateToUpline: Boolean(srv.ppDuplicateToUpline),
         orderRef: orderRefStr || existing?.orderRef || "ADM-ACTIVATE",
         status: "approved",
         approvedAtMs: srv.approvedAtMs || existing?.approvedAtMs || Date.now(),
@@ -821,6 +944,17 @@ export async function fetchOwnAffiliateDashboard(
 
       if (!existing || existing.status !== "approved") {
         mergedByKey.set(matchedKey, srvAsReferral);
+      } else {
+        mergedByKey.set(matchedKey, {
+          ...existing,
+          partnerLayer: srv.partnerLayer ?? existing.partnerLayer,
+          ppValue: srv.ppValue ?? existing.ppValue,
+          promoCode: srv.promoCode ?? existing.promoCode,
+          isPromoBlast2027: srv.isPromoBlast2027 ?? existing.isPromoBlast2027,
+          commissionEligible: srv.commissionEligible ?? existing.commissionEligible,
+          uplineCommissionEligible: srv.uplineCommissionEligible ?? existing.uplineCommissionEligible,
+          ppDuplicateToUpline: srv.ppDuplicateToUpline ?? existing.ppDuplicateToUpline,
+        });
       }
     }
   } catch (err) {
@@ -913,6 +1047,18 @@ export async function fetchOwnAffiliateDashboard(
     backend.partnerSequence ?? syncedPartnerMeta?.partnerSequence ?? null;
   const resolvedMemberNumber =
     backend.partnerMemberNumber ?? syncedPartnerMeta?.partnerMemberNumber ?? null;
+  const resolvedLayer =
+    backend.partnerLayer ?? syncedPartnerMeta?.partnerLayer ?? backend.teamLeader?.partnerLayer ?? null;
+  const resolvedLayerLabel =
+    backend.layerLabel ?? backend.teamLeader?.layerLabel ?? null;
+  const resolvedReferredByCode =
+    backend.referredByCode ?? syncedPartnerMeta?.referredByCode ?? backend.teamLeader?.referredByCode ?? null;
+  const resolvedRootLeaderId =
+    backend.rootLeaderId ?? syncedPartnerMeta?.rootLeaderId ?? backend.teamLeader?.rootLeaderId ?? null;
+  const resolvedRootLeaderCode =
+    backend.rootLeaderCode ?? syncedPartnerMeta?.rootLeaderCode ?? backend.teamLeader?.rootLeaderCode ?? null;
+  const resolvedRootLeaderName =
+    backend.rootLeaderName ?? syncedPartnerMeta?.rootLeaderName ?? backend.teamLeader?.rootLeaderName ?? null;
   const resolvedRegisteredAtMs =
     backend.partnerRegisteredAtMs ?? syncedPartnerMeta?.createdAtMs ?? null;
 
@@ -929,7 +1075,16 @@ export async function fetchOwnAffiliateDashboard(
           "",
         partnerSequence: resolvedSequence,
         partnerMemberNumber: resolvedMemberNumber,
+        partnerLayer: resolvedLayer,
+        layerLabel: resolvedLayerLabel,
+        referredByCode: resolvedReferredByCode,
+        rootLeaderId: resolvedRootLeaderId,
+        rootLeaderCode: resolvedRootLeaderCode,
+        rootLeaderName: resolvedRootLeaderName,
         partnerRegisteredAtMs: resolvedRegisteredAtMs,
+        commissionRate:
+          backend.teamLeader?.commissionRate ??
+          (resolvedLayer === 1 ? 60 : resolvedLayer === 2 ? 20 : resolvedLayer === 3 ? 0 : profile.commissionRate),
       }
     : null;
 
@@ -937,12 +1092,24 @@ export async function fetchOwnAffiliateDashboard(
     profile: enrichedProfile,
     partnerSequence: resolvedSequence,
     partnerMemberNumber: resolvedMemberNumber,
+    partnerLayer: resolvedLayer,
+    layerLabel: resolvedLayerLabel,
+    referredByCode: resolvedReferredByCode,
+    rootLeaderId: resolvedRootLeaderId,
+    rootLeaderCode: resolvedRootLeaderCode,
+    rootLeaderName: resolvedRootLeaderName,
     partnerRegisteredAtMs: resolvedRegisteredAtMs,
     activePeriod: backend.activePeriod,
     referrals,
     payoutSetting: resolvedPayoutSetting,
     withdrawals,
-    summary: summarizeAffiliateReferrals(referrals, withdrawals),
+    summary: summarizeAffiliateReferrals(referrals, withdrawals, {
+      lifetimeEffectiveCommissionIdr: backend.lifetimeEffectiveCommissionIdr,
+      omsetAllTeamIdr: backend.teamLeader?.omsetAllTeamIdr,
+      personalPp: backend.teamLeader?.personalPp,
+      duplicatedPp: backend.teamLeader?.duplicatedPp,
+      totalPp: backend.teamLeader?.totalPp,
+    }),
     teamLeader: backend.teamLeader,
     monthlyHistory: Array.isArray(backend.monthlyHistory) ? backend.monthlyHistory : [],
   };
@@ -1035,6 +1202,11 @@ export async function activatePartnerAccount(params: {
         ...profilePayload,
         partnerSequence: synced.partnerSequence ?? null,
         partnerMemberNumber: synced.partnerMemberNumber ?? null,
+        partnerLayer: synced.partnerLayer ?? null,
+        referredByCode: synced.referredByCode ?? null,
+        rootLeaderId: synced.rootLeaderId ?? null,
+        rootLeaderCode: synced.rootLeaderCode ?? null,
+        rootLeaderName: synced.rootLeaderName ?? null,
         partnerRegisteredAtMs: synced.createdAtMs ?? null,
       };
     }

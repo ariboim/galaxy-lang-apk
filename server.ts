@@ -61,6 +61,7 @@ import {
   type AffiliateWithdrawalStatus,
   type TeamTierId,
 } from "./shared/affiliate.ts";
+import { normalizeWithdrawalStatusInput } from "./shared/teamLeader.ts";
 import {
   generateGroqTutorGreeting,
   generateGroqTutorIdeas,
@@ -2532,6 +2533,10 @@ Include:
     const durationDays = Number(req.body?.durationDays);
     const name = typeof req.body?.name === "string" ? req.body.name.trim() : undefined;
     const planId = req.body?.planId === "family_30_days" ? "family_30_days" : undefined;
+    const promoCode =
+      typeof req.body?.promoCode === "string" && req.body.promoCode.trim()
+        ? req.body.promoCode.trim()
+        : undefined;
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       res.status(400).json({ ok: false, error: "Format email pengguna tidak valid." });
@@ -2562,6 +2567,7 @@ Include:
           buyerName: activated.user.name || name,
           durationDays,
           planId,
+          promoCode,
         });
       } catch (affErr) {
         console.warn("[AdminActivate] Non-blocking affiliate commission skipped:", affErr);
@@ -2590,11 +2596,17 @@ Include:
               duplicatePrevented: affiliateCommission.duplicatePrevented,
               partnerCode: affiliateCommission.partnerCode,
               partnerName: affiliateCommission.partnerName,
+              partnerMemberNumber: affiliateCommission.partnerMemberNumber,
+              partnerLayer: affiliateCommission.partnerLayer,
               planId: affiliateCommission.planId,
               planLabel: affiliateCommission.planLabel,
               planPriceIdr: affiliateCommission.planPriceIdr,
               commissionRate: affiliateCommission.commissionRate,
               commissionIdr: affiliateCommission.commissionIdr,
+              ppValue: affiliateCommission.ppValue,
+              isPromoBlast2027: affiliateCommission.isPromoBlast2027,
+              ppDuplicateToUpline: affiliateCommission.ppDuplicateToUpline,
+              uplineCommissionEligible: affiliateCommission.uplineCommissionEligible,
             }
           : null,
         message: isFamilyMaster
@@ -2869,11 +2881,18 @@ Include:
         partnerCode: result.partnerCode,
         partnerSequence: result.partnerSequence,
         partnerMemberNumber: result.partnerMemberNumber,
+        partnerLayer: result.partnerLayer,
+        layerLabel: result.layerLabel,
+        referredByCode: result.referredByCode,
+        rootLeaderId: result.rootLeaderId,
+        rootLeaderCode: result.rootLeaderCode,
+        rootLeaderName: result.rootLeaderName,
         partnerName: result.partnerName,
         partnerRegisteredAtMs: result.partnerRegisteredAtMs,
         activePeriod: result.activePeriod,
         closings: result.closings,
         activePeriodClosings: result.activePeriodClosings,
+        lifetimeEffectiveCommissionIdr: result.lifetimeEffectiveCommissionIdr,
         payoutSetting: result.payoutSetting,
         withdrawals: result.withdrawals,
         teamLeader: result.teamLeader,
@@ -3025,13 +3044,7 @@ Include:
     }
 
     try {
-      const rawStatus = req.body?.status;
-      const status: AffiliateWithdrawalStatus =
-        rawStatus === "processing" ||
-        rawStatus === "completed" ||
-        rawStatus === "rejected"
-          ? rawStatus
-          : "pending_admin";
+      const status: AffiliateWithdrawalStatus = normalizeWithdrawalStatusInput(req.body?.status);
       const result = await updateAffiliateWithdrawalStatusByAdmin({
         env,
         withdrawalId:

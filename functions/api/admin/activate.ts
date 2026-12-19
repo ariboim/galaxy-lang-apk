@@ -68,12 +68,17 @@ export async function onRequest(context: AdminActivateContext): Promise<Response
           durationDays?: unknown;
           name?: unknown;
           planId?: unknown;
+          promoCode?: unknown;
         })
       : {};
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     const durationDays = Number(body.durationDays);
     const name = typeof body.name === "string" ? body.name.trim() : undefined;
     const planId = body.planId === "family_30_days" ? "family_30_days" : undefined;
+    const promoCode =
+      typeof body.promoCode === "string" && body.promoCode.trim()
+        ? body.promoCode.trim()
+        : undefined;
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return jsonRes(400, { ok: false, error: "Format email pengguna tidak valid." }, request);
@@ -102,6 +107,7 @@ export async function onRequest(context: AdminActivateContext): Promise<Response
         buyerName: activated.user.name || name,
         durationDays,
         planId,
+        promoCode,
       });
     } catch (affErr) {
       console.warn("[AdminActivate] Non-blocking affiliate commission skipped:", affErr);
@@ -132,11 +138,17 @@ export async function onRequest(context: AdminActivateContext): Promise<Response
               duplicatePrevented: affiliateCommission.duplicatePrevented,
               partnerCode: affiliateCommission.partnerCode,
               partnerName: affiliateCommission.partnerName,
+              partnerMemberNumber: affiliateCommission.partnerMemberNumber,
+              partnerLayer: affiliateCommission.partnerLayer,
               planId: affiliateCommission.planId,
               planLabel: affiliateCommission.planLabel,
               planPriceIdr: affiliateCommission.planPriceIdr,
               commissionRate: affiliateCommission.commissionRate,
               commissionIdr: affiliateCommission.commissionIdr,
+              ppValue: affiliateCommission.ppValue,
+              isPromoBlast2027: affiliateCommission.isPromoBlast2027,
+              ppDuplicateToUpline: affiliateCommission.ppDuplicateToUpline,
+              uplineCommissionEligible: affiliateCommission.uplineCommissionEligible,
             }
           : null,
         message: isFamilyMaster

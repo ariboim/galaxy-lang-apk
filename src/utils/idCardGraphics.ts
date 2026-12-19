@@ -734,7 +734,7 @@ export async function renderIdCardPngDataUrl(
     ctx.fillText("NIK / NO. MITRA:", bodyLeft, nikY);
 
     const nikLineStart = bodyLeft + 324;
-    const nikValue = data.memberNumber || "001/ITDI/Superlingo-crew/XII/2026";
+    const nikValue = data.memberNumber || "SPR001";
     const nikFontSize = fitSingleLineFontSize(
       ctx,
       nikValue,
@@ -981,7 +981,7 @@ export async function renderIdCardPngDataUrl(
     ctx.fillText("NIK / NO. MITRA:", rx, rNikY);
 
     const rNikLineStart = rx + 252;
-    const nikValue = data.memberNumber || "001/ITDI/Superlingo-crew/XII/2026";
+    const nikValue = data.memberNumber || "SPR001";
     const rNikSize = fitSingleLineFontSize(
       ctx,
       nikValue,

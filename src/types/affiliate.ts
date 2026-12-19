@@ -7,12 +7,14 @@ import type {
   TeamLeaderSummaryPayload,
   TeamTierId,
 } from "../../shared/affiliate";
+import type { PartnerLayer } from "../../shared/teamLeader";
 
 export type AffiliateReferralStatus = "pending" | "approved" | "rejected";
 export type {
   AffiliatePayoutType,
   AffiliateWithdrawalStatus,
   MonthlyPerformancePeriodInfo,
+  PartnerLayer,
   PartnerMonthlyHistoryItem,
   TeamLeaderSummaryPayload,
   TeamTierId,
@@ -31,8 +33,14 @@ export interface AffiliateProfileDoc {
   displayName: string;
   partnerSequence?: number | null;
   partnerMemberNumber?: string | null;
+  partnerLayer?: PartnerLayer | null;
+  layerLabel?: string | null;
+  referredByCode?: string | null;
+  rootLeaderId?: string | null;
+  rootLeaderCode?: string | null;
+  rootLeaderName?: string | null;
   partnerRegisteredAtMs?: number | null;
-  commissionRate: 20;
+  commissionRate: number;
   active: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -43,11 +51,18 @@ export interface AffiliateReferralDoc {
   buyerLabel: string;
   partnerUid: string;
   partnerCode: string;
+  partnerLayer?: PartnerLayer;
   planId: MayarPlanId;
   planLabel: string;
   planPriceIdr: number;
-  commissionRate: 20;
+  commissionRate: number;
   commissionIdr: number;
+  ppValue?: number;
+  promoCode?: string;
+  isPromoBlast2027?: boolean;
+  commissionEligible?: boolean;
+  uplineCommissionEligible?: boolean;
+  ppDuplicateToUpline?: boolean;
   orderRef: string;
   status: AffiliateReferralStatus;
   approvedAtMs: number;
@@ -69,6 +84,8 @@ export interface AffiliateWithdrawalDoc {
   id: string;
   partnerUid: string;
   partnerCode: string;
+  partnerMemberNumber?: string;
+  partnerLayer?: PartnerLayer;
   payoutType: AffiliatePayoutType;
   providerName: string;
   accountNumber: string;
@@ -91,6 +108,11 @@ export interface AffiliateCommissionSummary {
   totalApprovedCommissionIdr: number;
   totalPendingCommissionIdr: number;
   totalVolumeIdr: number;
+  omsetAllTeamIdr?: number;
+  effectiveCommissionIdr?: number;
+  personalPp?: number;
+  duplicatedPp?: number;
+  totalPp?: number;
   totalWithdrawnOrPendingIdr: number;
   availableCommissionIdr: number;
 }
@@ -99,6 +121,12 @@ export interface AffiliateDashboardData {
   profile: AffiliateProfileDoc | null;
   partnerSequence?: number | null;
   partnerMemberNumber?: string | null;
+  partnerLayer?: PartnerLayer | null;
+  layerLabel?: string | null;
+  referredByCode?: string | null;
+  rootLeaderId?: string | null;
+  rootLeaderCode?: string | null;
+  rootLeaderName?: string | null;
   partnerRegisteredAtMs?: number | null;
   activePeriod?: MonthlyPerformancePeriodInfo;
   referrals: AffiliateReferralDoc[];

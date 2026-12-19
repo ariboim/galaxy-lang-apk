@@ -13,7 +13,6 @@ import {
   Trash2,
   User,
 } from "lucide-react";
-import { formatPartnerMemberNumber } from "../../shared/affiliate";
 import { fetchOwnProfilePhotoFromBackend } from "../services/userAccountService";
 import {
   buildCode39Bars,
@@ -32,6 +31,9 @@ interface AffiliateIdCardMakerProps {
   email?: string | null;
   partnerSequence?: number | null;
   partnerMemberNumber?: string | null;
+  partnerLayer?: 1 | 2 | 3 | null;
+  referredByCode?: string | null;
+  rootLeaderCode?: string | null;
   partnerRegisteredAtMs?: number | null;
   profilePhotoDataUrl?: string | null;
 }
@@ -641,6 +643,9 @@ export function AffiliateIdCardMaker({
   email,
   partnerSequence,
   partnerMemberNumber,
+  partnerLayer,
+  referredByCode,
+  rootLeaderCode,
   partnerRegisteredAtMs,
   profilePhotoDataUrl,
 }: AffiliateIdCardMakerProps) {
@@ -726,7 +731,14 @@ export function AffiliateIdCardMaker({
     };
   }, []);
 
+  const isLayer3Mitra = partnerLayer === 3;
+
   const resolvedMemberNumber = useMemo(() => {
+    if (isLayer3Mitra) {
+      return referredByCode
+        ? `Mitra · Ref: ${referredByCode.toUpperCase()}`
+        : `Mitra · ${(partnerCode || "SUPERLINGO").toUpperCase()}`;
+    }
     if (partnerMemberNumber && partnerMemberNumber.trim()) {
       return partnerMemberNumber.trim();
     }
@@ -734,10 +746,23 @@ export function AffiliateIdCardMaker({
       typeof partnerSequence === "number" && partnerSequence >= 1
         ? partnerSequence
         : 1;
-    return formatPartnerMemberNumber(fallbackSeq, partnerRegisteredAtMs);
-  }, [partnerMemberNumber, partnerRegisteredAtMs, partnerSequence]);
+    if (partnerLayer === 2) {
+      return `SPR001-${String(fallbackSeq).padStart(2, "0")}`;
+    }
+    return `SPR${String(fallbackSeq).padStart(3, "0")}`;
+  }, [isLayer3Mitra, partnerCode, partnerLayer, partnerMemberNumber, partnerSequence, referredByCode]);
 
   const resolvedSeqNumber = useMemo(() => {
+    const sprChildMatch = /^SPR(\d{3,})-(\d{2,})$/i.exec(resolvedMemberNumber);
+    if (sprChildMatch) {
+      const parsed = Number.parseInt(sprChildMatch[2], 10);
+      if (Number.isFinite(parsed) && parsed >= 1) return parsed;
+    }
+    const sprLeaderMatch = /^SPR(\d{3,})$/i.exec(resolvedMemberNumber);
+    if (sprLeaderMatch) {
+      const parsed = Number.parseInt(sprLeaderMatch[1], 10);
+      if (Number.isFinite(parsed) && parsed >= 1) return parsed;
+    }
     if (typeof partnerSequence === "number" && partnerSequence >= 1) {
       return partnerSequence;
     }
@@ -749,14 +774,30 @@ export function AffiliateIdCardMaker({
     return 1;
   }, [partnerSequence, resolvedMemberNumber]);
 
+  const idBadgeLabel = useMemo(() => {
+    if (isLayer3Mitra) {
+      return "Mitra (Tanpa Layer Komisi Baru)";
+    }
+    if (/^SPR\d{3,}-\d{2,}$/i.test(resolvedMemberNumber)) {
+      return `Mitra Layer 2 · ${resolvedMemberNumber}`;
+    }
+    if (/^SPR\d{3,}$/i.test(resolvedMemberNumber)) {
+      return `Team Leader · ${resolvedMemberNumber}`;
+    }
+    return `Urutan Mitra #${String(resolvedSeqNumber).padStart(3, "0")}`;
+  }, [isLayer3Mitra, resolvedMemberNumber, resolvedSeqNumber]);
+
   const barcodeValue = useMemo(() => {
+    if (/^SPR\d{3,}(-\d{2,})?$/i.test(resolvedMemberNumber)) {
+      return resolvedMemberNumber.toUpperCase();
+    }
     const seqStr = String(resolvedSeqNumber).padStart(3, "0");
     const safeCode = (partnerCode || "MITRA")
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, "")
       .slice(0, 8);
     return `SLG-${seqStr}-${safeCode || "CREW"}`;
-  }, [partnerCode, resolvedSeqNumber]);
+  }, [partnerCode, resolvedMemberNumber, resolvedSeqNumber]);
 
   const verificationUrl = useMemo(() => {
     const cleanCode = partnerCode || "mitra";
@@ -932,7 +973,7 @@ export function AffiliateIdCardMaker({
 
         <div className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 shrink-0 self-start">
           <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span className="tabular-nums">Urutan Mitra #{String(resolvedSeqNumber).padStart(3, "0")}</span>
+          <span className="tabular-nums">{idBadgeLabel}</span>
         </div>
       </div>
 
@@ -999,7 +1040,9 @@ export function AffiliateIdCardMaker({
               className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-100 font-mono text-xs sm:text-sm font-bold text-slate-800 tabular-nums cursor-default"
             />
             <p className="text-[11px] text-slate-500">
-              Terbit otomatis berurutan tanpa duplikat untuk setiap mitra resmi Superlingo.
+              {isLayer3Mitra
+                ? `Status Mitra di bawah sponsor ${referredByCode ? `?href:${referredByCode}` : "langsung"}${rootLeaderCode ? ` (audit leader: ${rootLeaderCode})` : ""} tanpa membuat layer komisi baru.`
+                : "Format otomatis SPR001 (Team Leader) / SPR001-01 (Mitra Layer 2) tanpa duplikat."}
             </p>
           </div>
 

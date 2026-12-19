@@ -114,6 +114,27 @@ function normalizeTeamLeaderSummary(
         teamLeader.myLeader && typeof teamLeader.myLeader === "object"
           ? teamLeader.myLeader
           : null,
+      partnerLayer:
+        teamLeader.partnerLayer === 1 || teamLeader.partnerLayer === 2 || teamLeader.partnerLayer === 3
+          ? teamLeader.partnerLayer
+          : undefined,
+      partnerMemberNumber: teamLeader.partnerMemberNumber ?? null,
+      layerLabel: teamLeader.layerLabel,
+      referredByCode: teamLeader.referredByCode ?? null,
+      rootLeaderId: teamLeader.rootLeaderId ?? null,
+      rootLeaderCode: teamLeader.rootLeaderCode ?? null,
+      rootLeaderName: teamLeader.rootLeaderName ?? null,
+      commissionRate:
+        typeof teamLeader.commissionRate === "number" ? teamLeader.commissionRate : undefined,
+      commissionEligible: teamLeader.commissionEligible,
+      personalVolumeIdr: toSafeNum(teamLeader.personalVolumeIdr),
+      personalCommissionIdr: toSafeNum(teamLeader.personalCommissionIdr),
+      omsetAllTeamIdr: toSafeNum(teamLeader.omsetAllTeamIdr),
+      teamLeaderCommissionIdr: toSafeNum(teamLeader.teamLeaderCommissionIdr),
+      effectiveCommissionIdr: toSafeNum(teamLeader.effectiveCommissionIdr),
+      personalPp: toSafeNum(teamLeader.personalPp),
+      duplicatedPp: toSafeNum(teamLeader.duplicatedPp),
+      totalPp: toSafeNum(teamLeader.totalPp),
       directMembers,
       teamClosingsCount: toSafeNum(teamLeader.teamClosingsCount),
       teamVolumeIdr: toSafeNum(teamLeader.teamVolumeIdr),
@@ -208,44 +229,48 @@ export function AffiliateTeamLeaderSection({
         </div>
       )}
 
-      {/* 4 Team Leader KPI Cards */}
+      {/* 4 Team Leader KPI Cards (Separated: Komisi Rp, Omset All Team, Total PP, Target) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
-            <Users className="w-4 h-4 text-sky-600 shrink-0" />
-            <span>Anggota Tim Langsung</span>
-          </div>
-          <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
-            {resolved.directMembers.length}
-          </p>
-          <p className="text-xs text-slate-500">
-            Mitra aktif dengan link sendiri
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
-            <Layers className="w-4 h-4 text-sky-600 shrink-0" />
-            <span>Closing Tim (Duplikasi)</span>
-          </div>
-          <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
-            {resolved.teamClosingsCount}
-          </p>
-          <p className="text-xs text-slate-500">
-            Terpisah dari closing pribadi
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-1.5">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
             <TrendingUp className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Omzet Tim (Duplikasi)</span>
+            <span>Komisi (Rp)</span>
           </div>
           <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
-            {formatIdrCurrency(resolved.teamVolumeIdr)}
+            {formatIdrCurrency(resolved.effectiveCommissionIdr ?? 0)}
           </p>
-          <p className="text-xs text-slate-500">
-            Akumulasi paket anggota tim
+          <p className="text-xs text-emerald-700">
+            {resolved.partnerLayer === 1
+              ? "60% × Omset All Team"
+              : resolved.partnerLayer === 2
+                ? "20% × Omset Langsung"
+                : "Tanpa layer komisi baru"}
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-sky-200 bg-sky-50/50 p-4 space-y-1.5">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-sky-800">
+            <Layers className="w-4 h-4 text-sky-600 shrink-0" />
+            <span>Omset All Team</span>
+          </div>
+          <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
+            {formatIdrCurrency(resolved.omsetAllTeamIdr ?? resolved.teamVolumeIdr)}
+          </p>
+          <p className="text-xs text-sky-700">
+            {resolved.teamClosingsCount} closing Layer 2 (tanpa C)
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-1.5">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-800">
+            <Users className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span>Total PP (termasuk duplikasi)</span>
+          </div>
+          <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
+            {resolved.totalPp ?? 0} PP
+          </p>
+          <p className="text-xs text-indigo-700 tabular-nums">
+            Pribadi {resolved.personalPp ?? 0} + Duplikasi {resolved.duplicatedPp ?? 0}
           </p>
         </div>
 
@@ -439,42 +464,59 @@ export function AffiliateTeamLeaderSection({
                 key={dup.id}
                 className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
               >
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-extrabold text-slate-900 truncate">
-                      {dup.buyerLabel}
-                    </span>
-                    <span className="text-slate-300" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="text-xs font-semibold text-slate-700">
-                      {dup.planLabel}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
-                    <span>
-                      Dari anggota:{" "}
-                      <strong className="text-slate-700">{dup.memberName}</strong>{" "}
-                      (<span className="font-mono text-sky-700">?href:{dup.memberPartnerCode}</span>)
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>Ref {dup.sourceOrderRef}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{formatDateShort(dup.approvedAtMs)}</span>
-                  </div>
-                </div>
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-extrabold text-slate-900 truncate">
+                          {dup.buyerLabel}
+                        </span>
+                        <span className="text-slate-300" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="text-xs font-semibold text-slate-700">
+                          {dup.planLabel}
+                        </span>
+                        {dup.isPromoBlast2027 && (
+                          <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                            BLAST2027 · 0.5 PP
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+                        <span>
+                          Dari:{" "}
+                          <strong className="text-slate-700">{dup.memberName}</strong>{" "}
+                          {dup.memberNumber ? (
+                            <span className="font-mono font-bold text-slate-800">
+                              ({dup.memberNumber})
+                            </span>
+                          ) : (
+                            <span className="font-mono text-sky-700">
+                              (?href:{dup.memberPartnerCode})
+                            </span>
+                          )}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>Ref {dup.sourceOrderRef}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatDateShort(dup.approvedAtMs)}</span>
+                      </div>
+                    </div>
 
-                <div className="sm:text-right shrink-0 space-y-0.5 tabular-nums">
-                  <p className="text-sm font-extrabold text-slate-900">
-                    +{formatIdrCurrency(dup.planPriceIdr)} omzet tim
-                  </p>
-                  <p className="text-[11px] font-semibold text-emerald-700">
-                    Duplikasi Tim · Komisi 20% ({formatIdrCurrency(dup.memberCommissionIdr)}) utuh milik anggota
-                  </p>
-                </div>
+                    <div className="sm:text-right shrink-0 space-y-0.5 tabular-nums">
+                      <p className="text-sm font-extrabold text-slate-900">
+                        {dup.commissionEligible === false || dup.layerDepth === 2
+                          ? `+${dup.ppValue ?? 1} PP (Duplikasi PP saja)`
+                          : `+${formatIdrCurrency(dup.planPriceIdr)} · +${dup.ppValue ?? 1} PP`}
+                      </p>
+                      <p className="text-[11px] font-semibold text-emerald-700">
+                        {dup.commissionEligible === false || dup.layerDepth === 2
+                          ? "Layer komisi berhenti (Rp 0 untuk upline)"
+                          : `Layer 2 · Komisi anggota ${formatIdrCurrency(dup.memberCommissionIdr)}`}
+                      </p>
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
         )}
       </div>
     </section>

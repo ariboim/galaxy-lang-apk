@@ -16,6 +16,7 @@ import {
   type AffiliateWithdrawalStatus,
   type TeamTierId,
 } from "./affiliate.ts";
+import { normalizeWithdrawalStatusInput } from "./teamLeader.ts";
 import { buildCorsHeaders, verifyFirebaseIdTokenEdge } from "./edgeAuthEmail.ts";
 
 export interface EdgeAffiliateContext {
@@ -264,11 +265,18 @@ export async function handleAffiliateMyRecap(
         partnerCode: result.partnerCode,
         partnerSequence: result.partnerSequence,
         partnerMemberNumber: result.partnerMemberNumber,
+        partnerLayer: result.partnerLayer,
+        layerLabel: result.layerLabel,
+        referredByCode: result.referredByCode,
+        rootLeaderId: result.rootLeaderId,
+        rootLeaderCode: result.rootLeaderCode,
+        rootLeaderName: result.rootLeaderName,
         partnerName: result.partnerName,
         partnerRegisteredAtMs: result.partnerRegisteredAtMs,
         activePeriod: result.activePeriod,
         closings: result.closings,
         activePeriodClosings: result.activePeriodClosings,
+        lifetimeEffectiveCommissionIdr: result.lifetimeEffectiveCommissionIdr,
         payoutSetting: result.payoutSetting,
         withdrawals: result.withdrawals,
         teamLeader: result.teamLeader,
@@ -412,12 +420,7 @@ export async function handleAdminAffiliateWithdrawalStatus(
 
   try {
     const body = await parseJsonBody(request);
-    const status: AffiliateWithdrawalStatus =
-      body.status === "processing" ||
-      body.status === "completed" ||
-      body.status === "rejected"
-        ? body.status
-        : "pending_admin";
+    const status: AffiliateWithdrawalStatus = normalizeWithdrawalStatusInput(body.status);
     const result = await updateAffiliateWithdrawalStatusByAdmin({
       env,
       withdrawalId: typeof body.withdrawalId === "string" ? body.withdrawalId : "",

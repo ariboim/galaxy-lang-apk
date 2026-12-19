@@ -2,6 +2,157 @@ import type { MayarPlanId } from "./mayar.ts";
 
 export const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
 
+export const AFFILIATE_TEAM_LEADER_COMMISSION_RATE = 60;
+export const AFFILIATE_LAYER2_COMMISSION_RATE = 20;
+
+export const BLAST2027_PROMO_CODE = "BLAST2027";
+export const BLAST2027_DISCOUNT_PERCENT = 70;
+/** 30 Desember 2026 pukul 23:59:59.999 WIB (UTC+7) */
+export const BLAST2027_EXPIRES_AT_MS = Date.UTC(2026, 11, 30, 16, 59, 59, 999);
+export const BLAST2027_PP_VALUE = 0.5;
+export const STANDARD_PP_VALUE = 1;
+
+export const ADMIN_WITHDRAWAL_WORK_HOURS = {
+  schedule: "Senin s.d. Jumat, 09.00 s.d. 21.00 WIB",
+  weekendNote:
+    "Pengajuan pada hari Sabtu / Minggu / tanggal merah akan diproses di hari kerja berikutnya.",
+} as const;
+
+export type PartnerLayer = 1 | 2 | 3;
+
+export function roundPp(value: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(n * 100) / 100;
+}
+
+export function formatPpValue(value: number | null | undefined): string {
+  const safe = roundPp(Number(value) || 0);
+  if (Number.isInteger(safe)) return String(safe);
+  return safe.toFixed(1).replace(/\.0$/, "");
+}
+
+export function isBlast2027PromoCode(raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  return raw.trim().toUpperCase().includes(BLAST2027_PROMO_CODE);
+}
+
+export function isBlast2027PromoActive(timestampMs = Date.now()): boolean {
+  const safeMs =
+    typeof timestampMs === "number" && Number.isFinite(timestampMs) && timestampMs > 0
+      ? timestampMs
+      : Date.now();
+  return safeMs <= BLAST2027_EXPIRES_AT_MS;
+}
+
+export function calculateTransactionPp(params: {
+  promoCode?: string | null;
+  isPromoBlast2027?: boolean;
+  approvedAtMs?: number;
+  createdAtMs?: number;
+  planLabel?: string | null;
+  orderRef?: string | null;
+}): {
+  ppValue: number;
+  isPromoBlast2027: boolean;
+  promoCode?: string;
+} {
+  const txTimeMs =
+    typeof params.createdAtMs === "number" && params.createdAtMs > 0
+      ? params.createdAtMs
+      : typeof params.approvedAtMs === "number" && params.approvedAtMs > 0
+        ? params.approvedAtMs
+        : Date.now();
+  const hasPromoSignal =
+    Boolean(params.isPromoBlast2027) ||
+    isBlast2027PromoCode(params.promoCode) ||
+    isBlast2027PromoCode(params.planLabel) ||
+    isBlast2027PromoCode(params.orderRef);
+
+  if (hasPromoSignal && isBlast2027PromoActive(txTimeMs)) {
+    return {
+      ppValue: BLAST2027_PP_VALUE,
+      isPromoBlast2027: true,
+      promoCode: BLAST2027_PROMO_CODE,
+    };
+  }
+  return {
+    ppValue: STANDARD_PP_VALUE,
+    isPromoBlast2027: false,
+  };
+}
+
+export function formatSprLeaderCode(seq: number): string {
+  const safeSeq =
+    typeof seq === "number" && Number.isFinite(seq) && seq >= 1 ? Math.floor(seq) : 1;
+  return `SPR${String(safeSeq).padStart(3, "0")}`;
+}
+
+export function formatSprChildCode(leaderSprCode: string, childSeq: number): string {
+  const cleanLeader = (leaderSprCode || "").trim().toUpperCase();
+  const leaderMatch = /^SPR(\d{3,})$/.exec(cleanLeader);
+  const normalizedLeader = leaderMatch
+    ? `SPR${leaderMatch[1].padStart(3, "0")}`
+    : formatSprLeaderCode(1);
+  const safeChild =
+    typeof childSeq === "number" && Number.isFinite(childSeq) && childSeq >= 1
+      ? Math.floor(childSeq)
+      : 1;
+  return `${normalizedLeader}-${String(safeChild).padStart(2, "0")}`;
+}
+
+export function isSprLeaderCode(raw: unknown): boolean {
+  return typeof raw === "string" && /^SPR\d{3,}$/.test(raw.trim().toUpperCase());
+}
+
+export function isSprChildCode(raw: unknown): boolean {
+  return typeof raw === "string" && /^SPR\d{3,}-\d{2,}$/.test(raw.trim().toUpperCase());
+}
+
+export function parseSprLeaderSequence(raw: unknown): number | null {
+  if (typeof raw !== "string") return null;
+  const match = /^SPR(\d{3,})$/.exec(raw.trim().toUpperCase());
+  if (!match) return null;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : null;
+}
+
+export function parseSprChildSequence(
+  raw: unknown
+): { leaderSeq: number; childSeq: number; leaderSprCode: string } | null {
+  if (typeof raw !== "string") return null;
+  const match = /^(SPR(\d{3,}))-(\d{2,})$/.exec(raw.trim().toUpperCase());
+  if (!match) return null;
+  const leaderSeq = Number.parseInt(match[2], 10);
+  const childSeq = Number.parseInt(match[3], 10);
+  if (!Number.isFinite(leaderSeq) || leaderSeq < 1) return null;
+  if (!Number.isFinite(childSeq) || childSeq < 1) return null;
+  return {
+    leaderSeq,
+    childSeq,
+    leaderSprCode: match[1],
+  };
+}
+
+export function getPartnerLayerLabel(layer?: PartnerLayer | number | null): string {
+  if (layer === 1) return "Team Leader (Layer 1 · Komisi 60%)";
+  if (layer === 2) return "Mitra (Layer 2 · Komisi 20%)";
+  if (layer === 3) return "Mitra (Tanpa Layer Komisi Baru)";
+  return "Team Leader (Layer 1 · Komisi 60%)";
+}
+
+export function normalizeWithdrawalStatusInput(
+  raw: unknown
+): "pending_admin" | "processing" | "completed" | "rejected" {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "processing" || s === "proses") return "processing";
+  if (s === "completed" || s === "paid" || s === "lunas" || s === "selesai") {
+    return "completed";
+  }
+  if (s === "rejected" || s === "ditolak" || s === "reject") return "rejected";
+  return "pending_admin";
+}
+
 const INDONESIAN_MONTHS_FULL = [
   "Januari",
   "Februari",
@@ -177,6 +328,13 @@ export interface AffiliateTeamRelationRecord {
   lockedAtMs: number;
   updatedAtMs: number;
   source: "referral_attribution" | "partner_activation" | "discovery";
+  referredByCode?: string;
+  rootLeaderId?: string;
+  rootLeaderCode?: string;
+  rootLeaderName?: string;
+  partnerLayer?: PartnerLayer;
+  commissionEligible?: boolean;
+  ppDuplicateToUpline?: boolean;
 }
 
 export interface AffiliateTeamDuplicationRecord {
@@ -186,6 +344,7 @@ export interface AffiliateTeamDuplicationRecord {
   buyerEmail: string;
   buyerLabel: string;
   memberPartnerCode: string;
+  memberNumber?: string;
   memberUid: string;
   memberName: string;
   leaderPartnerCode: string;
@@ -194,6 +353,12 @@ export interface AffiliateTeamDuplicationRecord {
   planLabel: string;
   planPriceIdr: number;
   memberCommissionIdr: number;
+  ppValue?: number;
+  ppDuplicateToUpline?: boolean;
+  commissionEligible?: boolean;
+  isPromoBlast2027?: boolean;
+  promoCode?: string;
+  layerDepth?: 1 | 2;
   approvedAtMs: number;
   duplicatedAtMs: number;
 }
@@ -243,12 +408,18 @@ export interface TeamTierProgressItem {
 
 export interface TeamLeaderDirectMemberPublicItem {
   memberPartnerCode: string;
+  partnerMemberNumber?: string;
+  partnerLayer?: PartnerLayer;
+  layerLabel?: string;
   memberUid: string;
   memberName: string;
   memberEmail?: string;
   lockedAtMs: number;
   closingCount: number;
   totalVolumeIdr: number;
+  ppValue?: number;
+  referredByCode?: string;
+  commissionEligible?: boolean;
 }
 
 export interface TeamLeaderDuplicationPublicItem {
@@ -258,10 +429,17 @@ export interface TeamLeaderDuplicationPublicItem {
   buyerLabel: string;
   buyerEmail?: string;
   memberPartnerCode: string;
+  memberNumber?: string;
   memberName: string;
   planLabel: string;
   planPriceIdr: number;
   memberCommissionIdr: number;
+  ppValue?: number;
+  ppDuplicateToUpline?: boolean;
+  commissionEligible?: boolean;
+  isPromoBlast2027?: boolean;
+  promoCode?: string;
+  layerDepth?: 1 | 2;
   approvedAtMs: number;
 }
 
@@ -269,10 +447,28 @@ export interface TeamLeaderSummaryPayload {
   period?: MonthlyPerformancePeriodInfo;
   myLeader: {
     partnerCode: string;
+    partnerMemberNumber?: string;
     partnerName: string;
     partnerUid?: string;
     lockedAtMs: number;
   } | null;
+  partnerLayer?: PartnerLayer;
+  partnerMemberNumber?: string | null;
+  layerLabel?: string;
+  referredByCode?: string | null;
+  rootLeaderId?: string | null;
+  rootLeaderCode?: string | null;
+  rootLeaderName?: string | null;
+  commissionRate?: number;
+  commissionEligible?: boolean;
+  personalVolumeIdr?: number;
+  personalCommissionIdr?: number;
+  omsetAllTeamIdr?: number;
+  teamLeaderCommissionIdr?: number;
+  effectiveCommissionIdr?: number;
+  personalPp?: number;
+  duplicatedPp?: number;
+  totalPp?: number;
   directMembers: TeamLeaderDirectMemberPublicItem[];
   teamClosingsCount: number;
   teamVolumeIdr: number;
@@ -306,6 +502,12 @@ export interface AffiliateMonthlyPayrollPartnerItem {
   personalClosingCount: number;
   personalVolumeIdr: number;
   personalCommissionIdr: number;
+  partnerLayer?: PartnerLayer;
+  omsetAllTeamIdr?: number;
+  effectiveCommissionIdr?: number;
+  personalPp?: number;
+  duplicatedPp?: number;
+  totalPp?: number;
   directMembersCount: number;
   teamClosingsCount: number;
   teamVolumeIdr: number;
@@ -344,6 +546,12 @@ export interface PartnerMonthlyHistoryItem {
   personalClosingCount: number;
   personalVolumeIdr: number;
   personalCommissionIdr: number;
+  partnerLayer?: PartnerLayer;
+  omsetAllTeamIdr?: number;
+  effectiveCommissionIdr?: number;
+  personalPp?: number;
+  duplicatedPp?: number;
+  totalPp?: number;
   directMembersCount: number;
   teamClosingsCount: number;
   teamVolumeIdr: number;

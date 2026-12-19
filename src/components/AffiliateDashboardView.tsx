@@ -30,7 +30,6 @@ import type {
   AffiliateWithdrawalDoc,
 } from "../types/affiliate";
 import {
-  AFFILIATE_COMMISSION_RATE,
   buildAffiliateShareUrl,
   formatIdrCurrency,
 } from "../utils/affiliateReferral";
@@ -228,9 +227,33 @@ export function AffiliateDashboardView({
     }
   }, [referrals, activePeriod.periodKey]);
 
+  const resolvedLayer =
+    data?.partnerLayer ?? data?.profile?.partnerLayer ?? data?.teamLeader?.partnerLayer ?? 1;
+  const resolvedMemberNumber =
+    data?.partnerMemberNumber ?? data?.profile?.partnerMemberNumber ?? data?.teamLeader?.partnerMemberNumber ?? null;
+  const resolvedLayerLabel =
+    data?.layerLabel ??
+    data?.teamLeader?.layerLabel ??
+    (resolvedLayer === 1
+      ? "Team Leader (Layer 1 · Komisi 60%)"
+      : resolvedLayer === 2
+        ? "Mitra (Layer 2 · Komisi 20%)"
+        : "Mitra (Tanpa Layer Komisi Baru)");
+  const resolvedCommissionRate =
+    data?.teamLeader?.commissionRate ??
+    (resolvedLayer === 1 ? 60 : resolvedLayer === 2 ? 20 : 0);
+
   const monthlySummary = useMemo(() => {
     try {
-      return summarizeAffiliateReferrals(activePeriodReferrals, withdrawals);
+      return summarizeAffiliateReferrals(activePeriodReferrals, withdrawals, {
+        lifetimeEffectiveCommissionIdr:
+          data?.teamLeader?.effectiveCommissionIdr ?? data?.summary?.effectiveCommissionIdr,
+        omsetAllTeamIdr:
+          data?.teamLeader?.omsetAllTeamIdr ?? data?.summary?.omsetAllTeamIdr,
+        personalPp: data?.teamLeader?.personalPp ?? data?.summary?.personalPp,
+        duplicatedPp: data?.teamLeader?.duplicatedPp ?? data?.summary?.duplicatedPp,
+        totalPp: data?.teamLeader?.totalPp ?? data?.summary?.totalPp,
+      });
     } catch {
       return {
         totalClosings: 0,
@@ -239,11 +262,37 @@ export function AffiliateDashboardView({
         totalApprovedCommissionIdr: 0,
         totalPendingCommissionIdr: 0,
         totalVolumeIdr: 0,
+        omsetAllTeamIdr: 0,
+        effectiveCommissionIdr: 0,
+        personalPp: 0,
+        duplicatedPp: 0,
+        totalPp: 0,
         totalWithdrawnOrPendingIdr: 0,
         availableCommissionIdr: 0,
       };
     }
-  }, [activePeriodReferrals, withdrawals]);
+  }, [activePeriodReferrals, data?.summary, data?.teamLeader, withdrawals]);
+
+  const activePeriodCommissionIdr =
+    typeof data?.teamLeader?.effectiveCommissionIdr === "number"
+      ? data.teamLeader.effectiveCommissionIdr
+      : monthlySummary.totalApprovedCommissionIdr;
+  const activePeriodOmsetAllTeamIdr =
+    typeof data?.teamLeader?.omsetAllTeamIdr === "number"
+      ? data.teamLeader.omsetAllTeamIdr
+      : monthlySummary.totalVolumeIdr;
+  const activePersonalPp =
+    typeof data?.teamLeader?.personalPp === "number"
+      ? data.teamLeader.personalPp
+      : monthlySummary.personalPp ?? 0;
+  const activeDuplicatedPp =
+    typeof data?.teamLeader?.duplicatedPp === "number"
+      ? data.teamLeader.duplicatedPp
+      : monthlySummary.duplicatedPp ?? 0;
+  const activeTotalPp =
+    typeof data?.teamLeader?.totalPp === "number"
+      ? data.teamLeader.totalPp
+      : monthlySummary.totalPp ?? activePersonalPp;
 
   const monthlyHistory = useMemo(
     () =>
@@ -392,18 +441,27 @@ export function AffiliateDashboardView({
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-semibold text-slate-700">
-                Kode: <span className="font-mono text-sky-700">{partnerCode}</span>
+                No. Mitra:{" "}
+                <span className="font-mono font-bold text-slate-900">
+                  {resolvedMemberNumber || (resolvedLayer === 3 ? "Mitra (Tanpa Layer Baru)" : partnerCode.toUpperCase())}
+                </span>
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-semibold text-slate-700">
-                Komisi {AFFILIATE_COMMISSION_RATE}% per closing
+                Kode: <span className="font-mono text-sky-700">{partnerCode}</span>
               </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-bold text-sky-700">{resolvedLayerLabel}</span>
             </div>
             <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
               Dashboard Mitra Superlingo
             </h1>
             <p className="text-xs sm:text-sm text-slate-600">
-              Bagikan link afiliasi pribadimu. Setiap closing paket premium melalui link ini menghasilkan komisi 20%.
+              {resolvedLayer === 1
+                ? "Team Leader (Layer 1): komisi 60% × Omset All Team dari transaksi yang dikonfirmasi manual Admin."
+                : resolvedLayer === 2
+                  ? "Mitra (Layer 2): komisi 20% × omset transaksi langsung milik Anda. Transaksi pendaftar di bawah Anda hanya menduplikasi PP tanpa menambah komisi."
+                  : "Status Mitra tanpa layer komisi baru. Transaksi yang dikonfirmasi Admin tetap menduplikasi PP ke sponsor langsung dan Team Leader."}
             </p>
           </div>
         </div>
@@ -522,9 +580,10 @@ export function AffiliateDashboardView({
           partnerName={data?.profile?.displayName || fullName}
           email={email}
           partnerSequence={data?.partnerSequence ?? data?.profile?.partnerSequence}
-          partnerMemberNumber={
-            data?.partnerMemberNumber ?? data?.profile?.partnerMemberNumber
-          }
+          partnerMemberNumber={resolvedMemberNumber}
+          partnerLayer={resolvedLayer}
+          referredByCode={data?.referredByCode ?? data?.profile?.referredByCode ?? data?.teamLeader?.referredByCode}
+          rootLeaderCode={data?.rootLeaderCode ?? data?.profile?.rootLeaderCode ?? data?.teamLeader?.rootLeaderCode}
           partnerRegisteredAtMs={
             data?.partnerRegisteredAtMs ?? data?.profile?.partnerRegisteredAtMs
           }
@@ -552,55 +611,71 @@ export function AffiliateDashboardView({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-lg font-extrabold text-slate-900">
-              Performa Pribadi ({activePeriod.label}) · Komisi ({AFFILIATE_COMMISSION_RATE}%)
+              Ringkasan Periode ({activePeriod.label}) · {resolvedLayerLabel}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Perhitungan 20% dari closing paket premium pribadi pada periode berjalan (direset otomatis setiap akhir bulan pukul 24:00 WIB).
+              Seluruh komisi (Rp), omset all team, dan PP (termasuk promo BLAST2027 = 0.5 PP) dihitung strictly dari transaksi yang dikonfirmasi manual Admin.
             </p>
           </div>
           <div className="text-xs font-semibold text-slate-500 inline-flex items-center gap-1.5 shrink-0">
             <BadgePercent className="w-4 h-4 text-emerald-600" />
-            <span>Skema Komisi Tetap 20%</span>
+            <span>Tarif Layer: {resolvedCommissionRate}%</span>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-1.5">
             <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
               <Wallet className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>Komisi Bulan Ini (20%)</span>
+              <span>Komisi (Rp) · {resolvedCommissionRate}%</span>
             </div>
             <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
-              {formatIdrCurrency(monthlySummary.totalApprovedCommissionIdr)}
+              {formatIdrCurrency(activePeriodCommissionIdr)}
             </p>
             <p className="text-xs text-emerald-700 tabular-nums">
-              {monthlySummary.approvedClosings} closing sah ({activePeriod.shortLabel}) · Total saldo: {formatIdrCurrency(summary.availableCommissionIdr)}
+              Saldo siap tarik: {formatIdrCurrency(summary.availableCommissionIdr)}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-sky-200 bg-sky-50/50 p-4 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-sky-800">
+              <TrendingUp className="w-4 h-4 text-sky-600 shrink-0" />
+              <span>Omset All Team</span>
+            </div>
+            <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
+              {formatIdrCurrency(activePeriodOmsetAllTeamIdr)}
+            </p>
+            <p className="text-xs text-sky-700 tabular-nums">
+              Pribadi {formatIdrCurrency(monthlySummary.totalVolumeIdr)}
+              {activePeriodOmsetAllTeamIdr > monthlySummary.totalVolumeIdr
+                ? ` + Tim ${formatIdrCurrency(activePeriodOmsetAllTeamIdr - monthlySummary.totalVolumeIdr)}`
+                : ""}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-800">
+              <Users className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span>Total PP (termasuk duplikasi)</span>
+            </div>
+            <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
+              {Number.isInteger(activeTotalPp) ? activeTotalPp : activeTotalPp.toFixed(1)} PP
+            </p>
+            <p className="text-xs text-indigo-700 tabular-nums">
+              Pribadi {activePersonalPp} PP + Duplikasi {activeDuplicatedPp} PP
             </p>
           </div>
 
           <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4 space-y-1.5">
             <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800">
               <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>Komisi Pending Bulan Ini</span>
+              <span>Transaksi Pribadi Sah</span>
             </div>
             <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
-              {formatIdrCurrency(monthlySummary.totalPendingCommissionIdr)}
+              {monthlySummary.approvedClosings}
             </p>
             <p className="text-xs text-amber-800 tabular-nums">
-              {monthlySummary.pendingClosings} transaksi menunggu pembayaran/konfirmasi
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
-              <TrendingUp className="w-4 h-4 text-sky-600 shrink-0" />
-              <span>Closing Bulan Ini</span>
-            </div>
-            <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
-              {monthlySummary.totalClosings}
-            </p>
-            <p className="text-xs text-slate-500 tabular-nums">
-              Omzet sah: {formatIdrCurrency(monthlySummary.totalVolumeIdr)}
+              {monthlySummary.pendingClosings} menunggu · BLAST2027 = 0.5 PP
             </p>
           </div>
         </div>
@@ -664,6 +739,10 @@ export function AffiliateDashboardView({
                         <span aria-hidden="true">·</span>
                         <span>Harga {formatIdrCurrency(item.planPriceIdr)}</span>
                         <span aria-hidden="true">·</span>
+                        <span className="font-bold text-indigo-700">
+                          {item.ppValue ?? 1} PP{item.isPromoBlast2027 ? " (BLAST2027 · 70%)" : ""}
+                        </span>
+                        <span aria-hidden="true">·</span>
                         <span>{formatReferralDate(item)}</span>
                       </div>
                     </div>
@@ -678,7 +757,9 @@ export function AffiliateDashboardView({
                               : "text-amber-700"
                         }`}
                       >
-                        +{formatIdrCurrency(item.commissionIdr)}
+                        {item.commissionEligible === false || item.commissionRate === 0
+                          ? "Rp 0 (Duplikasi PP)"
+                          : `+${formatIdrCurrency(item.commissionIdr)}`}
                       </p>
                       <p
                         className={`text-xs font-semibold ${
@@ -752,9 +833,11 @@ export function AffiliateDashboardView({
                         </span>
                       </div>
                       <p className="text-xs text-slate-500">
-                        Pribadi: <strong className="text-slate-800">{hist.personalClosingCount} closing</strong> ({formatIdrCurrency(hist.personalCommissionIdr)})
+                        Komisi (Rp): <strong className="text-slate-800">{formatIdrCurrency(hist.effectiveCommissionIdr ?? hist.personalCommissionIdr)}</strong>
                         {" · "}
-                        Team Leader: <strong className="text-slate-800">{hist.teamClosingsCount} closing tim</strong> ({formatIdrCurrency(hist.teamVolumeIdr)})
+                        Omset All Team: <strong className="text-slate-800">{formatIdrCurrency(hist.omsetAllTeamIdr ?? hist.personalVolumeIdr)}</strong>
+                        {" · "}
+                        Total PP: <strong className="text-indigo-700">{hist.totalPp ?? hist.personalClosingCount} PP</strong>
                         {hist.highestReachedTierName ? ` · ${hist.highestReachedTierName}` : ""}
                       </p>
                     </div>
@@ -764,7 +847,7 @@ export function AffiliateDashboardView({
                         Total Hak: {formatIdrCurrency(hist.totalPayableIdr)}
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        Komisi 20% ({formatIdrCurrency(hist.personalCommissionIdr)}) + Bonus Tim ({formatIdrCurrency(hist.teamConfirmedBonusIdr)})
+                        Komisi ({formatIdrCurrency(hist.effectiveCommissionIdr ?? hist.personalCommissionIdr)}) + Bonus Tim ({formatIdrCurrency(hist.teamConfirmedBonusIdr)})
                         {hist.teamPendingBonusIdr > 0
                           ? ` · Pending konfirmasi ${formatIdrCurrency(hist.teamPendingBonusIdr)}`
                           : ""}

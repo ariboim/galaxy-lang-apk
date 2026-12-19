@@ -9,16 +9,19 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Copy,
   Download,
   Handshake,
   Layers,
   Loader2,
   RefreshCw,
+  Search,
   ShieldCheck,
   TrendingUp,
   Users,
   Wallet,
+  X,
   XCircle,
 } from "lucide-react";
 import type {
@@ -28,7 +31,13 @@ import type {
   AffiliateWithdrawalStatus,
   TeamTierId,
 } from "../../shared/affiliate";
-import { getWibMonthKey, getWibMonthWindow } from "../../shared/teamLeader";
+import {
+  ADMIN_WITHDRAWAL_WORK_HOURS,
+  formatPpValue,
+  getPartnerLayerLabel,
+  getWibMonthKey,
+  getWibMonthWindow,
+} from "../../shared/teamLeader";
 import { buildAffiliateShareUrl, formatIdrCurrency } from "../utils/affiliateReferral";
 
 interface AdminAffiliateRecapSectionProps {
@@ -89,13 +98,13 @@ function formatSyncTimeId(iso: string | null | undefined): string {
 function getAdminWithdrawalBadge(status: AffiliateWithdrawalRecord["status"]) {
   if (status === "completed") {
     return {
-      label: "Selesai Dicairkan",
+      label: "Paid",
       className: "text-emerald-700 bg-emerald-50 border-emerald-200",
     };
   }
   if (status === "processing") {
     return {
-      label: "Sedang Diproses",
+      label: "Proses",
       className: "text-sky-700 bg-sky-50 border-sky-200",
     };
   }
@@ -106,7 +115,7 @@ function getAdminWithdrawalBadge(status: AffiliateWithdrawalRecord["status"]) {
     };
   }
   return {
-    label: "Menunggu Konfirmasi",
+    label: "Pending",
     className: "text-amber-800 bg-amber-50 border-amber-200",
   };
 }
@@ -134,10 +143,15 @@ function downloadPayrollCsv(periodSummary: AffiliateMonthlyPayrollPeriodSummary)
       "Nama Mitra",
       "Email",
       "Kode Referral",
-      "NIK Mitra",
+      "Nomor Mitra",
+      "Layer",
       "Closing Pribadi",
       "Omzet Pribadi (IDR)",
-      "Komisi Pribadi 20% (IDR)",
+      "Omset All Team (IDR)",
+      "Komisi (IDR)",
+      "PP Pribadi",
+      "PP Duplikasi",
+      "Total PP (termasuk duplikasi)",
       "Anggota Tim",
       "Closing Tim",
       "Omzet Tim (IDR)",
@@ -154,6 +168,14 @@ function downloadPayrollCsv(periodSummary: AffiliateMonthlyPayrollPeriodSummary)
       const payoutLabel = rec.payoutSummary
         ? `${rec.payoutSummary.payoutType === "ewallet" ? "E-Wallet" : "Bank"} ${rec.payoutSummary.providerName} - ${rec.payoutSummary.accountNumber} a.n. ${rec.payoutSummary.accountHolderName}`
         : "Belum disimpan mitra";
+      const omsetAllTeam =
+        typeof rec.omsetAllTeamIdr === "number"
+          ? rec.omsetAllTeamIdr
+          : rec.personalVolumeIdr + rec.teamVolumeIdr;
+      const effectiveCommission =
+        typeof rec.effectiveCommissionIdr === "number"
+          ? rec.effectiveCommissionIdr
+          : rec.personalCommissionIdr;
       return [
         periodSummary.period.label,
         periodSummary.period.cutOffLabel,
@@ -161,9 +183,14 @@ function downloadPayrollCsv(periodSummary: AffiliateMonthlyPayrollPeriodSummary)
         rec.partnerEmail,
         `?href:${rec.partnerCode}`,
         rec.partnerMemberNumber || "",
+        getPartnerLayerLabel(rec.partnerLayer),
         rec.personalClosingCount,
         rec.personalVolumeIdr,
-        rec.personalCommissionIdr,
+        omsetAllTeam,
+        effectiveCommission,
+        rec.personalPp ?? rec.personalClosingCount,
+        rec.duplicatedPp ?? 0,
+        rec.totalPp ?? rec.personalClosingCount,
         rec.directMembersCount,
         rec.teamClosingsCount,
         rec.teamVolumeIdr,
@@ -212,6 +239,8 @@ export function AdminAffiliateRecapSection({
   >("partners");
   const [selectedPayrollPeriodKey, setSelectedPayrollPeriodKey] = useState<string>("");
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [withdrawalSearchQuery, setWithdrawalSearchQuery] = useState<string>("");
+  const [expandedWithdrawalIds, setExpandedWithdrawalIds] = useState<Record<string, boolean>>({});
 
   const activePeriod =
     recap?.activePeriod ?? getWibMonthWindow(getWibMonthKey());
@@ -228,6 +257,8 @@ export function AdminAffiliateRecapSection({
     totalClosings: 0,
     totalVolumeIdr: 0,
     totalCommissionIdr: 0,
+    totalOmsetAllTeamIdr: 0,
+    totalPpWithDuplication: 0,
     pendingWithdrawalsCount: 0,
     pendingWithdrawalsIdr: 0,
     totalTeamLeaders: 0,
@@ -238,13 +269,50 @@ export function AdminAffiliateRecapSection({
 
   const partners = recap?.partners ?? [];
   const withdrawals = recap?.withdrawals ?? [];
+  const partnerLookupByCode = new Map(
+    partners.map((p) => [p.partnerCode.trim().toLowerCase(), p])
+  );
+  const partnerLookupByUid = new Map(
+    partners.filter((p) => p.partnerUid).map((p) => [p.partnerUid, p])
+  );
+  const normalizedWithdrawalQuery = withdrawalSearchQuery.trim().toLowerCase();
+  const filteredWithdrawals = withdrawals.filter((wd) => {
+    if (!normalizedWithdrawalQuery) return true;
+    const matchedPartner =
+      partnerLookupByCode.get((wd.partnerCode || "").trim().toLowerCase()) ??
+      (wd.partnerUid ? partnerLookupByUid.get(wd.partnerUid) : undefined);
+    const memberNumber = (
+      wd.partnerMemberNumber ||
+      matchedPartner?.partnerMemberNumber ||
+      ""
+    ).toLowerCase();
+    return (
+      memberNumber.includes(normalizedWithdrawalQuery) ||
+      (wd.partnerName || "").toLowerCase().includes(normalizedWithdrawalQuery) ||
+      (wd.partnerCode || "").toLowerCase().includes(normalizedWithdrawalQuery) ||
+      (wd.partnerEmail || "").toLowerCase().includes(normalizedWithdrawalQuery)
+    );
+  });
+  const totalOmsetAllTeamDisplay =
+    typeof totals.totalOmsetAllTeamIdr === "number"
+      ? totals.totalOmsetAllTeamIdr
+      : totals.totalVolumeIdr + (totals.totalTeamVolumeIdr ?? 0);
+  const totalPpDisplay =
+    typeof totals.totalPpWithDuplication === "number"
+      ? totals.totalPpWithDuplication
+      : partners.reduce(
+          (sum, p) =>
+            sum + (typeof p.totalPp === "number" ? p.totalPp : p.closingCount),
+          0
+        );
   const teamLeaders = partners.filter((p) => {
     const tl = p.teamLeader;
     if (!tl) return false;
     return (
       tl.directMembers.length > 0 ||
       tl.teamClosingsCount > 0 ||
-      tl.highestReachedTier !== null
+      tl.highestReachedTier !== null ||
+      (typeof tl.totalPp === "number" && tl.totalPp > 0)
     );
   });
   const partnersWithoutClosings = Math.max(
@@ -252,6 +320,13 @@ export function AdminAffiliateRecapSection({
     totals.totalPartners - totals.partnersWithClosings
   );
   const syncTimeLabel = formatSyncTimeId(recap?.fetchedAt);
+
+  const toggleWithdrawalExpanded = (id: string) => {
+    setExpandedWithdrawalIds((prev) => ({
+      ...prev,
+      [id]: !prev[id],
+    }));
+  };
 
   const handleCopyPartnerLink = async (partnerCode: string) => {
     const shareUrl = buildAffiliateShareUrl(partnerCode);
@@ -272,14 +347,13 @@ export function AdminAffiliateRecapSection({
         <div className="space-y-1">
           <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-700">
             <Handshake className="w-4 h-4 shrink-0" />
-            <span>Program Mitra / Afiliasi Superlingo (Komisi 20%)</span>
+            <span>Program Mitra / Afiliasi Superlingo (2 Layer Komisi)</span>
           </div>
           <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
-            Rekap Closing, Komisi 20% &amp; Pencairan Mitra
+            Rekap Omset All Team, Komisi (Rp), Total PP &amp; Pencairan Mitra
           </h2>
           <p className="text-xs text-slate-500">
-            Komisi 20% disetujui otomatis saat Admin mengaktifkan user dari link{" "}
-            <code className="font-mono font-semibold">?href:&lt;kode_mitra&gt;</code> (aman dari duplikasi).
+            Layer 1 (<span className="font-mono font-semibold">SPR001</span>): 60% × Omset All Team · Layer 2 (<span className="font-mono font-semibold">SPR001-01</span>): 20% × omset pribadi · Layer 3 berhenti (hanya duplikasi PP, tanpa komisi Rp). Promo <span className="font-mono font-semibold">BLAST2027</span> dihitung <strong>0.5 PP</strong>.
           </p>
           {syncTimeLabel && (
             <p className="text-[11px] text-slate-400 tabular-nums">
@@ -349,42 +423,10 @@ export function AdminAffiliateRecapSection({
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1">
-          <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
-            <TrendingUp className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-            <span>Closing ({activePeriod.shortLabel})</span>
-          </div>
-          <p className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums">
-            {totals.totalClosings}
-          </p>
-          <p className="text-[11px] text-slate-500 tabular-nums">
-            {typeof totals.lifetimeClosings === "number" &&
-            totals.lifetimeClosings !== totals.totalClosings
-              ? `Akumulasi total: ${totals.lifetimeClosings} closing`
-              : "Paket Premium aktif"}
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1">
-          <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
-            <BadgePercent className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-            <span>Omzet ({activePeriod.shortLabel})</span>
-          </div>
-          <p className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums">
-            {formatIdrCurrency(totals.totalVolumeIdr)}
-          </p>
-          <p className="text-[11px] text-slate-500 tabular-nums">
-            {typeof totals.lifetimeVolumeIdr === "number" &&
-            totals.lifetimeVolumeIdr !== totals.totalVolumeIdr
-              ? `Total: ${formatIdrCurrency(totals.lifetimeVolumeIdr)}`
-              : "Nilai paket tervalidasi"}
-          </p>
-        </div>
-
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5 space-y-1">
           <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-800">
             <Wallet className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            <span>Komisi 20% ({activePeriod.shortLabel})</span>
+            <span>Komisi (Rp)</span>
           </div>
           <p className="text-lg sm:text-xl font-extrabold text-emerald-800 tabular-nums">
             {formatIdrCurrency(totals.totalCommissionIdr)}
@@ -393,7 +435,33 @@ export function AdminAffiliateRecapSection({
             {typeof totals.lifetimeCommissionIdr === "number" &&
             totals.lifetimeCommissionIdr !== totals.totalCommissionIdr
               ? `Akumulasi: ${formatIdrCurrency(totals.lifetimeCommissionIdr)}`
-              : "Disetujui otomatis"}
+              : `Periode ${activePeriod.shortLabel} (transaksi sah)`}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1">
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
+            <BadgePercent className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+            <span>Omset All Team</span>
+          </div>
+          <p className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums">
+            {formatIdrCurrency(totalOmsetAllTeamDisplay)}
+          </p>
+          <p className="text-[11px] text-slate-500 tabular-nums">
+            {totals.totalClosings} closing sah ({activePeriod.shortLabel})
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-3.5 space-y-1">
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-800">
+            <TrendingUp className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+            <span>Total PP (termasuk duplikasi)</span>
+          </div>
+          <p className="text-lg sm:text-xl font-extrabold text-sky-900 tabular-nums">
+            {formatPpValue(totalPpDisplay)} PP
+          </p>
+          <p className="text-[11px] text-sky-800 tabular-nums">
+            Normal 1 PP · BLAST2027 0.5 PP
           </p>
         </div>
 
@@ -470,11 +538,11 @@ export function AdminAffiliateRecapSection({
               <p className="text-[11px] text-slate-500">Memiliki anggota tim langsung</p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-0.5">
-              <p className="text-[11px] font-bold text-slate-500">Duplikasi Closing Tim</p>
+              <p className="text-[11px] font-bold text-slate-500">Duplikasi Closing &amp; PP Tim</p>
               <p className="text-lg font-extrabold text-slate-900">
                 {totals.totalTeamDuplications ?? 0}
               </p>
-              <p className="text-[11px] text-slate-500">1-hop dari anggota tim</p>
+              <p className="text-[11px] text-slate-500">Termasuk duplikasi PP dari Layer 3</p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-0.5">
               <p className="text-[11px] font-bold text-slate-500">Omzet Tim (Duplikasi)</p>
@@ -517,8 +585,16 @@ export function AdminAffiliateRecapSection({
                           <span className="text-sm font-extrabold text-slate-900">
                             {partner.partnerName}
                           </span>
+                          {partner.partnerMemberNumber && (
+                            <span className="px-2 py-0.5 rounded-md border border-slate-300 bg-white font-mono text-[11px] font-extrabold text-slate-900">
+                              {partner.partnerMemberNumber}
+                            </span>
+                          )}
                           <span className="font-mono text-xs font-bold text-sky-700">
                             ?href:{partner.partnerCode}
+                          </span>
+                          <span className="text-[11px] font-semibold text-slate-500">
+                            {partner.layerLabel || getPartnerLayerLabel(partner.partnerLayer)}
                           </span>
                           {partner.partnerEmail && (
                             <span className="text-xs text-slate-500 break-all">
@@ -526,16 +602,40 @@ export function AdminAffiliateRecapSection({
                             </span>
                           )}
                         </div>
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 tabular-nums">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 tabular-nums">
                           <span>
-                            Performa Pribadi: <strong>{partner.closingCount} closing</strong> (
-                            {formatIdrCurrency(partner.totalCommissionIdr)})
+                            Komisi (Rp):{" "}
+                            <strong className="text-emerald-700">
+                              {formatIdrCurrency(
+                                typeof partner.effectiveCommissionIdr === "number"
+                                  ? partner.effectiveCommissionIdr
+                                  : partner.totalCommissionIdr
+                              )}
+                            </strong>
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>
-                            Performa Tim (Duplikasi): <strong>{tl.directMembers.length} anggota</strong> ·{" "}
-                            <strong>{tl.teamClosingsCount} closing tim</strong> (
-                            {formatIdrCurrency(tl.teamVolumeIdr)})
+                            Omset All Team:{" "}
+                            <strong className="text-slate-900">
+                              {formatIdrCurrency(
+                                typeof tl.omsetAllTeamIdr === "number"
+                                  ? tl.omsetAllTeamIdr
+                                  : typeof partner.omsetAllTeamIdr === "number"
+                                    ? partner.omsetAllTeamIdr
+                                    : partner.totalVolumeIdr + tl.teamVolumeIdr
+                              )}
+                            </strong>
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            Total PP (termasuk duplikasi):{" "}
+                            <strong className="text-sky-800">
+                              {formatPpValue(tl.totalPp ?? partner.totalPp ?? partner.closingCount)} PP
+                            </strong>
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            Anggota: <strong>{tl.directMembers.length}</strong> ({tl.teamClosingsCount} closing tim)
                           </span>
                         </div>
                       </div>
@@ -647,18 +747,31 @@ export function AdminAffiliateRecapSection({
                                 className="py-1.5 flex items-center justify-between gap-2 tabular-nums"
                               >
                                 <div className="min-w-0">
-                                  <span className="font-bold text-slate-800">{m.memberName}</span>{" "}
-                                  <span className="font-mono text-[11px] text-sky-700">
-                                    ?href:{m.memberPartnerCode}
-                                  </span>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-bold text-slate-800">{m.memberName}</span>
+                                    {m.partnerMemberNumber && (
+                                      <span className="font-mono text-[10px] font-bold text-slate-700 bg-slate-100 px-1.5 py-0.5 rounded">
+                                        {m.partnerMemberNumber}
+                                      </span>
+                                    )}
+                                    <span className="font-mono text-[11px] text-sky-700">
+                                      ?href:{m.memberPartnerCode}
+                                    </span>
+                                  </div>
                                   {m.memberEmail && (
                                     <p className="text-[11px] text-slate-400 truncate">
                                       {m.memberEmail}
                                     </p>
                                   )}
+                                  {m.commissionEligible === false && (
+                                    <p className="text-[10px] font-semibold text-amber-700">
+                                      Layer komisi berhenti · Duplikasi PP saja
+                                    </p>
+                                  )}
                                 </div>
-                                <span className="text-[11px] font-semibold text-slate-700 shrink-0">
+                                <span className="text-[11px] font-semibold text-slate-700 shrink-0 text-right">
                                   {m.closingCount} closing · {formatIdrCurrency(m.totalVolumeIdr)}
+                                  {typeof m.ppValue === "number" ? ` · ${formatPpValue(m.ppValue)} PP` : ""}
                                 </span>
                               </div>
                             ))}
@@ -669,30 +782,52 @@ export function AdminAffiliateRecapSection({
                       <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
                         <p className="font-extrabold text-slate-800 inline-flex items-center gap-1.5">
                           <Layers className="w-3.5 h-3.5 text-sky-600" />
-                          <span>Duplikasi Closing Tim ({tl.duplications.length})</span>
+                          <span>Duplikasi Closing &amp; PP Tim ({tl.duplications.length})</span>
                         </p>
                         {tl.duplications.length === 0 ? (
                           <p className="text-[11px] text-slate-400">Belum ada duplikasi closing tim.</p>
                         ) : (
                           <div className="divide-y divide-slate-100 max-h-48 overflow-y-auto">
-                            {tl.duplications.map((d) => (
-                              <div
-                                key={d.id}
-                                className="py-1.5 flex items-center justify-between gap-2 tabular-nums"
-                              >
-                                <div className="min-w-0">
-                                  <p className="font-bold text-slate-800 truncate">
-                                    {d.buyerEmail || d.buyerLabel} · {d.planLabel}
-                                  </p>
-                                  <p className="text-[11px] text-slate-500">
-                                    Via {d.memberName} (?href:{d.memberPartnerCode}) · Ref {d.sourceOrderRef}
-                                  </p>
+                            {tl.duplications.map((d) => {
+                              const ppText = formatPpValue(typeof d.ppValue === "number" ? d.ppValue : 1);
+                              const isPpOnly = d.commissionEligible === false;
+                              return (
+                                <div
+                                  key={d.id}
+                                  className="py-1.5 flex items-center justify-between gap-2 tabular-nums"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p className="font-bold text-slate-800 truncate">
+                                        {d.buyerEmail || d.buyerLabel} · {d.planLabel}
+                                      </p>
+                                      {d.isPromoBlast2027 && (
+                                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                          BLAST2027 · {ppText} PP
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[11px] text-slate-500">
+                                      Via {d.memberName}
+                                      {d.memberNumber ? ` (${d.memberNumber})` : ""} (?href:{d.memberPartnerCode}) · Ref {d.sourceOrderRef}
+                                    </p>
+                                    {isPpOnly && (
+                                      <p className="text-[10px] font-semibold text-amber-700">
+                                        Layer komisi berhenti (Rp 0 untuk upline · hanya duplikasi PP)
+                                      </p>
+                                    )}
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    <p className="text-[11px] font-extrabold text-sky-700">
+                                      +{ppText} PP
+                                    </p>
+                                    <p className={`text-[10px] font-bold ${isPpOnly ? "text-slate-400" : "text-emerald-700"}`}>
+                                      {isPpOnly ? "Komisi Rp 0" : formatIdrCurrency(d.planPriceIdr)}
+                                    </p>
+                                  </div>
                                 </div>
-                                <span className="text-[11px] font-bold text-emerald-700 shrink-0">
-                                  {formatIdrCurrency(d.planPriceIdr)}
-                                </span>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -762,7 +897,7 @@ export function AdminAffiliateRecapSection({
                   </p>
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-0.5">
-                  <p className="text-[11px] font-bold text-slate-500">Komisi Pribadi (20%)</p>
+                  <p className="text-[11px] font-bold text-slate-500">Komisi (Rp)</p>
                   <p className="text-lg font-extrabold text-slate-900">
                     {formatIdrCurrency(resolvedPayrollPeriod.totalPersonalCommissionIdr)}
                   </p>
@@ -831,21 +966,34 @@ export function AdminAffiliateRecapSection({
                                   </p>
                                 )}
                                 {rec.partnerMemberNumber && (
-                                  <p className="text-[11px] font-mono text-slate-400">
-                                    NIK: {rec.partnerMemberNumber}
+                                  <p className="text-[11px] font-mono font-bold text-slate-700">
+                                    No. Mitra: {rec.partnerMemberNumber}
                                   </p>
                                 )}
+                                <p className="text-[10px] font-semibold text-slate-400">
+                                  {getPartnerLayerLabel(rec.partnerLayer)}
+                                </p>
                               </td>
 
                               <td className="py-3 px-4 tabular-nums space-y-0.5">
                                 <p className="font-bold text-slate-900">
-                                  {rec.personalClosingCount} closing
+                                  {rec.personalClosingCount} closing · {formatPpValue(rec.totalPp ?? rec.personalClosingCount)} PP
                                 </p>
                                 <p className="text-[11px] text-slate-500">
-                                  Omzet {formatIdrCurrency(rec.personalVolumeIdr)}
+                                  Omset All Team:{" "}
+                                  {formatIdrCurrency(
+                                    typeof rec.omsetAllTeamIdr === "number"
+                                      ? rec.omsetAllTeamIdr
+                                      : rec.personalVolumeIdr + rec.teamVolumeIdr
+                                  )}
                                 </p>
                                 <p className="font-extrabold text-emerald-700">
-                                  +{formatIdrCurrency(rec.personalCommissionIdr)}
+                                  Komisi: +
+                                  {formatIdrCurrency(
+                                    typeof rec.effectiveCommissionIdr === "number"
+                                      ? rec.effectiveCommissionIdr
+                                      : rec.personalCommissionIdr
+                                  )}
                                 </p>
                               </td>
 
@@ -854,7 +1002,7 @@ export function AdminAffiliateRecapSection({
                                   {rec.directMembersCount} anggota · {rec.teamClosingsCount} closing tim
                                 </p>
                                 <p className="text-[11px] text-slate-500">
-                                  Omzet tim {formatIdrCurrency(rec.teamVolumeIdr)}
+                                  Omzet tim {formatIdrCurrency(rec.teamVolumeIdr)} · PP dup {formatPpValue(rec.duplicatedPp ?? 0)}
                                 </p>
                                 <p className="text-[11px] font-bold text-sky-800">
                                   Bonus terkonfirmasi: {formatIdrCurrency(rec.teamConfirmedBonusIdr)}
@@ -990,7 +1138,10 @@ export function AdminAffiliateRecapSection({
                                 {rec.partnerName}
                               </p>
                               <p className="font-mono text-[11px] font-bold text-sky-700">
-                                ?href:{rec.partnerCode}
+                                {rec.partnerMemberNumber ? `${rec.partnerMemberNumber} · ` : ""}?href:{rec.partnerCode}
+                              </p>
+                              <p className="text-[10px] font-semibold text-slate-500">
+                                {getPartnerLayerLabel(rec.partnerLayer)}
                               </p>
                               {rec.partnerEmail && (
                                 <p className="text-[11px] text-slate-500 break-all">
@@ -1011,21 +1162,37 @@ export function AdminAffiliateRecapSection({
                             </span>
                           </div>
 
-                          <div className="grid grid-cols-2 gap-2">
-                            <div className="rounded-lg border border-slate-200 bg-white p-2.5">
-                              <p className="text-[11px] font-semibold text-slate-500">
-                                Pribadi ({rec.personalClosingCount} closing)
+                          <div className="grid grid-cols-3 gap-2">
+                            <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2">
+                              <p className="text-[10px] font-semibold text-emerald-800">
+                                Komisi (Rp)
                               </p>
                               <p className="font-extrabold text-emerald-700">
-                                +{formatIdrCurrency(rec.personalCommissionIdr)}
+                                +{formatIdrCurrency(
+                                  typeof rec.effectiveCommissionIdr === "number"
+                                    ? rec.effectiveCommissionIdr
+                                    : rec.personalCommissionIdr
+                                )}
                               </p>
                             </div>
-                            <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-2.5">
-                              <p className="text-[11px] font-semibold text-sky-800">
-                                Tim ({rec.teamClosingsCount} closing)
+                            <div className="rounded-lg border border-slate-200 bg-white p-2">
+                              <p className="text-[10px] font-semibold text-slate-500">
+                                Omset All Team
+                              </p>
+                              <p className="font-extrabold text-slate-900">
+                                {formatIdrCurrency(
+                                  typeof rec.omsetAllTeamIdr === "number"
+                                    ? rec.omsetAllTeamIdr
+                                    : rec.personalVolumeIdr + rec.teamVolumeIdr
+                                )}
+                              </p>
+                            </div>
+                            <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-2">
+                              <p className="text-[10px] font-semibold text-sky-800">
+                                Total PP
                               </p>
                               <p className="font-extrabold text-sky-900">
-                                +{formatIdrCurrency(rec.teamConfirmedBonusIdr)}
+                                {formatPpValue(rec.totalPp ?? rec.personalClosingCount)} PP
                               </p>
                             </div>
                           </div>
@@ -1106,68 +1273,245 @@ export function AdminAffiliateRecapSection({
           )}
         </div>
       ) : adminViewTab === "withdrawals" ? (
-        withdrawals.length === 0 ? (
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 text-center space-y-1">
-            <p className="text-xs sm:text-sm font-bold text-slate-800">
-              Belum ada pengajuan penarikan komisi dari mitra
-            </p>
-            <p className="text-xs text-slate-500">
-              Saat mitra mengajukan pencairan saldo komisi beserta data Bank / E-Wallet, pengajuannya akan muncul di sini untuk Anda proses.
+        <div className="space-y-4">
+          {/* Admin Withdrawal Working Hours Info Card */}
+          <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-4 py-3 flex items-start gap-3 text-xs">
+            <div className="w-8 h-8 rounded-lg bg-sky-100 border border-sky-200 flex items-center justify-center shrink-0">
+              <Clock className="w-4 h-4 text-sky-700" />
+            </div>
+            <div className="space-y-0.5 min-w-0">
+              <p className="font-extrabold text-sky-950">
+                Jam Kerja Admin Penarikan Komisi
+              </p>
+              <p className="font-bold text-sky-900">
+                {ADMIN_WITHDRAWAL_WORK_HOURS.schedule}
+              </p>
+              <p className="text-[11px] text-sky-800 leading-relaxed">
+                {ADMIN_WITHDRAWAL_WORK_HOURS.weekendNote}
+              </p>
+            </div>
+          </div>
+
+          {/* Instant Search Bar */}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={withdrawalSearchQuery}
+                onChange={(e) => setWithdrawalSearchQuery(e.target.value)}
+                placeholder="Cari cepat nomor mitra (SPR001 / SPR001-01), nama, kode, atau email..."
+                aria-label="Cari pengajuan penarikan komisi"
+                className="w-full min-h-[40px] pl-9 pr-9 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-400"
+              />
+              {withdrawalSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setWithdrawalSearchQuery("")}
+                  aria-label="Hapus pencarian"
+                  className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+              Menampilkan {filteredWithdrawals.length} dari {withdrawals.length} pengajuan
             </p>
           </div>
-        ) : (
-          <div className="space-y-3">
-            {withdrawals.map((wd) => {
-              const badge = getAdminWithdrawalBadge(wd.status);
-              const isBusy = updatingWithdrawalId === wd.id;
-              return (
-                <div
-                  key={wd.id}
-                  className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
-                >
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-extrabold text-slate-900">
-                        {wd.partnerName}
-                      </span>
-                      <span className="font-mono text-xs font-bold text-sky-700">
-                        ?href:{wd.partnerCode}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-md border text-[11px] font-extrabold ${badge.className}`}
-                      >
-                        {badge.label}
-                      </span>
-                    </div>
 
-                    <p className="text-xs font-bold text-slate-800 tabular-nums">
-                      Nominal: {formatIdrCurrency(wd.amountIdr)} · Tujuan:{" "}
-                      {wd.payoutType === "ewallet" ? "E-Wallet" : "Bank"} {wd.providerName} (
-                      <span className="font-mono">{wd.accountNumber}</span>) a.n.{" "}
-                      {wd.accountHolderName}
-                    </p>
+          {withdrawals.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 text-center space-y-1">
+              <p className="text-xs sm:text-sm font-bold text-slate-800">
+                Belum ada pengajuan penarikan komisi dari mitra
+              </p>
+              <p className="text-xs text-slate-500">
+                Saat mitra mengajukan pencairan saldo komisi beserta data Bank / E-Wallet, pengajuannya akan muncul di sini untuk Anda proses.
+              </p>
+            </div>
+          ) : filteredWithdrawals.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 text-center space-y-1.5">
+              <p className="text-xs sm:text-sm font-bold text-slate-800">
+                Tidak ada pengajuan yang cocok dengan &ldquo;{withdrawalSearchQuery}&rdquo;
+              </p>
+              <p className="text-xs text-slate-500">
+                Coba cari berdasarkan nomor mitra seperti SPR001 atau SPR001-01, nama mitra, atau email.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredWithdrawals.map((wd) => {
+                const badge = getAdminWithdrawalBadge(wd.status);
+                const isBusy = updatingWithdrawalId === wd.id;
+                const matchedPartner =
+                  partnerLookupByCode.get((wd.partnerCode || "").trim().toLowerCase()) ??
+                  (wd.partnerUid ? partnerLookupByUid.get(wd.partnerUid) : undefined);
+                const memberNumber =
+                  wd.partnerMemberNumber || matchedPartner?.partnerMemberNumber || "";
+                const layerLabel = getPartnerLayerLabel(
+                  wd.partnerLayer ?? matchedPartner?.partnerLayer
+                );
+                const isDetailOpen =
+                  Boolean(normalizedWithdrawalQuery) || Boolean(expandedWithdrawalIds[wd.id]);
+                return (
+                  <div
+                    key={wd.id}
+                    className={`rounded-xl border p-4 space-y-3 transition-colors ${
+                      normalizedWithdrawalQuery
+                        ? "border-sky-300 bg-sky-50/40"
+                        : "border-slate-200 bg-slate-50/60"
+                    }`}
+                  >
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-md border border-slate-300 bg-white font-mono text-[11px] font-extrabold text-slate-900">
+                            {memberNumber || "No. Mitra belum ada"}
+                          </span>
+                          <span className="text-sm font-extrabold text-slate-900">
+                            {wd.partnerName}
+                          </span>
+                          <span className="font-mono text-xs font-bold text-sky-700">
+                            ?href:{wd.partnerCode}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[11px] font-extrabold ${badge.className}`}
+                          >
+                            {badge.label}
+                          </span>
+                        </div>
 
-                    <p className="text-[11px] text-slate-500 tabular-nums">
-                      Diajukan {formatClosingDateId(wd.createdAtMs)}
-                      {wd.partnerEmail ? ` · ${wd.partnerEmail}` : ""}
-                      {wd.partnerNote ? ` · Catatan mitra: "${wd.partnerNote}"` : ""}
-                    </p>
-                  </div>
+                        <p className="text-xs font-bold text-slate-800 tabular-nums">
+                          Komisi diajukan: <span className="text-emerald-700">{formatIdrCurrency(wd.amountIdr)}</span> ·{" "}
+                          {wd.payoutType === "ewallet" ? "E-Wallet" : "Bank"} {wd.providerName} (
+                          <span className="font-mono">{wd.accountNumber}</span>) a.n.{" "}
+                          {wd.accountHolderName}
+                        </p>
 
-                  {onUpdateWithdrawalStatus && (
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {wd.status === "pending_admin" && (
+                        <p className="text-[11px] text-slate-500 tabular-nums">
+                          Diajukan {formatClosingDateId(wd.createdAtMs)}
+                          {wd.partnerEmail ? ` · ${wd.partnerEmail}` : ""}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          disabled={isBusy}
+                          onClick={() => toggleWithdrawalExpanded(wd.id)}
+                          className="min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>{isDetailOpen ? "Tutup Detail" : "Detail Mitra"}</span>
+                          {isDetailOpen ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {isDetailOpen && (
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs tabular-nums">
+                        <div className="space-y-0.5">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Nomor &amp; Nama Mitra
+                          </p>
+                          <p className="font-mono font-extrabold text-slate-900">
+                            {memberNumber || "-"}
+                          </p>
+                          <p className="font-bold text-slate-800">{wd.partnerName}</p>
+                          <p className="text-[11px] text-slate-500">{layerLabel}</p>
+                        </div>
+
+                        <div className="space-y-0.5">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Komisi Diajukan
+                          </p>
+                          <p className="text-base font-extrabold text-emerald-700">
+                            {formatIdrCurrency(wd.amountIdr)}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            Status: <strong>{badge.label}</strong>
+                          </p>
+                        </div>
+
+                        <div className="space-y-0.5">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Data Bank / E-Wallet
+                          </p>
+                          <p className="font-bold text-slate-900">
+                            {wd.payoutType === "ewallet" ? "E-Wallet" : "Bank"} {wd.providerName}
+                          </p>
+                          <p className="font-mono font-bold text-slate-800 break-all">
+                            {wd.accountNumber}
+                          </p>
+                          <p className="text-[11px] text-slate-600">
+                            a.n. {wd.accountHolderName}
+                          </p>
+                        </div>
+
+                        <div className="space-y-0.5">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Catatan &amp; Kontak
+                          </p>
+                          <p className="text-[11px] text-slate-700 break-all">
+                            {wd.partnerEmail || "-"}
+                          </p>
+                          {wd.partnerNote && (
+                            <p className="text-[11px] text-slate-600">
+                              Mitra: &ldquo;{wd.partnerNote}&rdquo;
+                            </p>
+                          )}
+                          {wd.adminNote && (
+                            <p className="text-[11px] text-sky-700">
+                              Admin: {wd.adminNote}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {onUpdateWithdrawalStatus && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <span className="text-[11px] font-bold text-slate-500 mr-1">
+                          Ubah Status:
+                        </span>
+
+                        <button
+                          type="button"
+                          disabled={isBusy || wd.status === "pending_admin"}
+                          onClick={() =>
+                            void onUpdateWithdrawalStatus(
+                              wd.id,
+                              "pending_admin",
+                              "Menunggu proses antrian Admin Superlingo."
+                            )
+                          }
+                          className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-default ${
+                            wd.status === "pending_admin"
+                              ? "border border-amber-300 bg-amber-100 text-amber-900"
+                              : "border border-slate-200 bg-white hover:bg-amber-50 text-slate-700 disabled:opacity-60"
+                          }`}
+                        >
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>Pending</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy || wd.status === "processing"}
                           onClick={() =>
                             void onUpdateWithdrawalStatus(
                               wd.id,
                               "processing",
-                              "Sedang diproses transfer oleh Admin."
+                              "Sedang diproses transfer oleh Admin Superlingo."
                             )
                           }
-                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-default ${
+                            wd.status === "processing"
+                              ? "bg-sky-600 text-white"
+                              : "border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 disabled:opacity-60"
+                          }`}
                         >
                           {isBusy ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1176,54 +1520,58 @@ export function AdminAffiliateRecapSection({
                           )}
                           <span>Proses</span>
                         </button>
-                      )}
 
-                      {(wd.status === "pending_admin" || wd.status === "processing") && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() =>
-                              void onUpdateWithdrawalStatus(
-                                wd.id,
-                                "completed",
-                                "Dana komisi telah ditransfer oleh Admin Superlingo."
-                              )
-                            }
-                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            {isBusy ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                            )}
-                            <span>Tandai Selesai</span>
-                          </button>
+                        <button
+                          type="button"
+                          disabled={isBusy || wd.status === "completed"}
+                          onClick={() =>
+                            void onUpdateWithdrawalStatus(
+                              wd.id,
+                              "completed",
+                              "Dana komisi telah ditransfer (Paid) oleh Admin Superlingo."
+                            )
+                          }
+                          className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-default ${
+                            wd.status === "completed"
+                              ? "bg-emerald-600 text-white"
+                              : "border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 disabled:opacity-60"
+                          }`}
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>Paid</span>
+                        </button>
 
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() =>
-                              void onUpdateWithdrawalStatus(
-                                wd.id,
-                                "rejected",
-                                "Pengajuan ditolak / perlu verifikasi ulang data rekening."
-                              )
-                            }
-                            className="min-h-[36px] px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-60 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <XCircle className="w-3.5 h-3.5" />
-                            <span>Tolak</span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )
+                        <button
+                          type="button"
+                          disabled={isBusy || wd.status === "rejected"}
+                          onClick={() =>
+                            void onUpdateWithdrawalStatus(
+                              wd.id,
+                              "rejected",
+                              "Pengajuan ditolak / perlu verifikasi ulang data rekening."
+                            )
+                          }
+                          className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-default ${
+                            wd.status === "rejected"
+                              ? "bg-rose-600 text-white"
+                              : "border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 disabled:opacity-60"
+                          }`}
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Tolak</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       ) : loading && !recap ? (
         <div className="space-y-2.5 animate-pulse">
           <div className="h-12 bg-slate-100 rounded-xl" />
@@ -1250,8 +1598,8 @@ export function AdminAffiliateRecapSection({
                   <th className="py-3 px-4">Mitra</th>
                   <th className="py-3 px-4">Kode &amp; Link Referral</th>
                   <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4">Performa Pribadi</th>
-                  <th className="py-3 px-4">Omzet &amp; Komisi 20%</th>
+                  <th className="py-3 px-4">Total PP (termasuk duplikasi)</th>
+                  <th className="py-3 px-4">Omset All Team &amp; Komisi (Rp)</th>
                   <th className="py-3 px-4">Performa Tim (Duplikasi)</th>
                   <th className="py-3 px-4 text-right">Rincian</th>
                 </tr>
@@ -1282,13 +1630,17 @@ export function AdminAffiliateRecapSection({
                             </p>
                           )}
                           {partner.partnerMemberNumber && (
-                            <p className="text-[11px] font-mono font-semibold text-slate-600">
-                              NIK: {partner.partnerMemberNumber}
+                            <p className="text-[11px] font-mono font-bold text-slate-700">
+                              No. Mitra: {partner.partnerMemberNumber}
                             </p>
                           )}
-                          {tl?.myLeader && (
+                          <p className="text-[10px] font-semibold text-slate-500">
+                            {partner.layerLabel || getPartnerLayerLabel(partner.partnerLayer)}
+                          </p>
+                          {partner.referredByCode && (
                             <p className="text-[11px] text-sky-700 font-semibold mt-0.5">
-                              Team Leader: ?href:{tl.myLeader.partnerCode}
+                              Sponsor: ?href:{partner.referredByCode}
+                              {partner.rootLeaderCode ? ` · Root: ${partner.rootLeaderCode}` : ""}
                             </p>
                           )}
                         </td>
@@ -1329,28 +1681,37 @@ export function AdminAffiliateRecapSection({
                           ) : null}
                         </td>
                         <td className="py-3 px-4 tabular-nums">
-                          <p className="font-bold text-slate-900">
-                            {partner.closingCount} closing ({activePeriod.shortLabel})
+                          <p className="font-bold text-sky-800">
+                            {formatPpValue(partner.totalPp ?? partner.closingCount)} PP
                           </p>
                           <p className="text-[11px] text-slate-500">
-                            {partner.referredUserCount} user referral
-                            {typeof partner.lifetimeClosingCount === "number" &&
-                            partner.lifetimeClosingCount !== partner.closingCount
-                              ? ` · Total ${partner.lifetimeClosingCount} closing`
+                            {partner.closingCount} closing ({activePeriod.shortLabel})
+                            {typeof partner.duplicatedPp === "number" && partner.duplicatedPp > 0
+                              ? ` · Dup +${formatPpValue(partner.duplicatedPp)} PP`
                               : ""}
                           </p>
                         </td>
                         <td className="py-3 px-4 tabular-nums whitespace-nowrap">
                           <p className="text-xs font-semibold text-slate-700">
-                            {formatIdrCurrency(partner.totalVolumeIdr)}
+                            Omset All Team:{" "}
+                            {formatIdrCurrency(
+                              typeof partner.omsetAllTeamIdr === "number"
+                                ? partner.omsetAllTeamIdr
+                                : partner.totalVolumeIdr + (tl?.teamVolumeIdr ?? 0)
+                            )}
                           </p>
                           <p className="font-extrabold text-emerald-700">
-                            +{formatIdrCurrency(partner.totalCommissionIdr)}
+                            Komisi: +
+                            {formatIdrCurrency(
+                              typeof partner.effectiveCommissionIdr === "number"
+                                ? partner.effectiveCommissionIdr
+                                : partner.totalCommissionIdr
+                            )}
                           </p>
                           {typeof partner.lifetimeCommissionIdr === "number" &&
                           partner.lifetimeCommissionIdr !== partner.totalCommissionIdr ? (
                             <p className="text-[10px] text-slate-400">
-                              Total: +{formatIdrCurrency(partner.lifetimeCommissionIdr)}
+                              Akumulasi: +{formatIdrCurrency(partner.lifetimeCommissionIdr)}
                             </p>
                           ) : null}
                         </td>
@@ -1413,38 +1774,49 @@ export function AdminAffiliateRecapSection({
                             {partner.closings.length > 0 && (
                               <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100">
                                 <div className="px-3.5 py-2 bg-slate-50/70 text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">
-                                  Closing Pribadi (Komisi 20%)
+                                  Closing Pribadi Sah
                                 </div>
-                                {partner.closings.map((c) => (
-                                  <div
-                                    key={c.id}
-                                    className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-                                  >
-                                    <div className="space-y-0.5 min-w-0">
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        <span className="font-bold text-slate-900 break-all">
-                                          {c.buyerEmail}
-                                        </span>
-                                        <span className="text-slate-300">·</span>
-                                        <span className="font-semibold text-slate-700">
-                                          {c.planLabel}
-                                        </span>
+                                {partner.closings.map((c) => {
+                                  const ppText = formatPpValue(typeof c.ppValue === "number" ? c.ppValue : 1);
+                                  const isIneligible = c.commissionEligible === false;
+                                  return (
+                                    <div
+                                      key={c.id}
+                                      className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                                    >
+                                      <div className="space-y-0.5 min-w-0">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <span className="font-bold text-slate-900 break-all">
+                                            {c.buyerEmail}
+                                          </span>
+                                          <span className="text-slate-300">·</span>
+                                          <span className="font-semibold text-slate-700">
+                                            {c.planLabel}
+                                          </span>
+                                          {c.isPromoBlast2027 && (
+                                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                              BLAST2027 · {ppText} PP
+                                            </span>
+                                          )}
+                                        </div>
+                                        <p className="text-[11px] text-slate-500 tabular-nums">
+                                          Ref {c.orderRef} · Harga {formatIdrCurrency(c.planPriceIdr)} · {ppText} PP · Disetujui{" "}
+                                          {formatClosingDateId(c.approvedAtMs)}
+                                        </p>
                                       </div>
-                                      <p className="text-[11px] text-slate-500 tabular-nums">
-                                        Ref {c.orderRef} · Harga {formatIdrCurrency(c.planPriceIdr)} · Disetujui{" "}
-                                        {formatClosingDateId(c.approvedAtMs)}
-                                      </p>
+                                      <div className="sm:text-right shrink-0">
+                                        <p className={`font-extrabold tabular-nums ${isIneligible ? "text-slate-500" : "text-emerald-700"}`}>
+                                          {isIneligible
+                                            ? "Rp 0 (Duplikasi PP)"
+                                            : `+${formatIdrCurrency(c.commissionIdr)} (${c.commissionRate}%)`}
+                                        </p>
+                                        <p className="text-[11px] font-semibold text-sky-700 tabular-nums">
+                                          +{ppText} PP
+                                        </p>
+                                      </div>
                                     </div>
-                                    <div className="sm:text-right shrink-0">
-                                      <p className="font-extrabold text-emerald-700 tabular-nums">
-                                        +{formatIdrCurrency(c.commissionIdr)} (20%)
-                                      </p>
-                                      <p className="text-[11px] font-semibold text-emerald-600">
-                                        Approved Otomatis
-                                      </p>
-                                    </div>
-                                  </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             )}
 
@@ -1454,8 +1826,9 @@ export function AdminAffiliateRecapSection({
                                   <p className="font-extrabold text-slate-900 inline-flex items-center gap-1.5">
                                     <ShieldCheck className="w-4 h-4 text-sky-600" />
                                     <span>
-                                      Performa Tim (Duplikasi 1-Hop): {tl.directMembers.length} anggota ·{" "}
-                                      {tl.teamClosingsCount} closing tim ({formatIdrCurrency(tl.teamVolumeIdr)})
+                                      Performa Tim &amp; Duplikasi PP: {tl.directMembers.length} anggota ·{" "}
+                                      {tl.teamClosingsCount} closing tim ({formatIdrCurrency(tl.teamVolumeIdr)}) ·{" "}
+                                      {formatPpValue(tl.totalPp ?? 0)} PP
                                     </span>
                                   </p>
                                   <span className="text-[11px] font-bold text-sky-700">
@@ -1464,20 +1837,25 @@ export function AdminAffiliateRecapSection({
                                 </div>
                                 {tl.duplications.length > 0 && (
                                   <div className="divide-y divide-slate-100 border-t border-slate-100">
-                                    {tl.duplications.map((d) => (
-                                      <div
-                                        key={d.id}
-                                        className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1 tabular-nums"
-                                      >
-                                        <span className="text-slate-700">
-                                          <strong>{d.buyerEmail || d.buyerLabel}</strong> · {d.planLabel} · Anggota{" "}
-                                          <span className="font-mono text-sky-700">?href:{d.memberPartnerCode}</span>
-                                        </span>
-                                        <span className="font-bold text-slate-900">
-                                          Omzet Tim +{formatIdrCurrency(d.planPriceIdr)}
-                                        </span>
-                                      </div>
-                                    ))}
+                                    {tl.duplications.map((d) => {
+                                      const ppText = formatPpValue(typeof d.ppValue === "number" ? d.ppValue : 1);
+                                      const isPpOnly = d.commissionEligible === false;
+                                      return (
+                                        <div
+                                          key={d.id}
+                                          className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1 tabular-nums"
+                                        >
+                                          <span className="text-slate-700">
+                                            <strong>{d.buyerEmail || d.buyerLabel}</strong> · {d.planLabel} · Anggota{" "}
+                                            <span className="font-mono text-sky-700">?href:{d.memberPartnerCode}</span>
+                                            {d.isPromoBlast2027 ? ` · BLAST2027` : ""}
+                                          </span>
+                                          <span className="font-bold text-slate-900">
+                                            +{ppText} PP {isPpOnly ? "(Duplikasi PP saja · Rp 0)" : `· Omzet Tim +${formatIdrCurrency(d.planPriceIdr)}`}
+                                          </span>
+                                        </div>
+                                      );
+                                    })}
                                   </div>
                                 )}
                               </div>
@@ -1523,13 +1901,16 @@ export function AdminAffiliateRecapSection({
                         </p>
                       )}
                       {partner.partnerMemberNumber && (
-                        <p className="text-[11px] font-mono font-semibold text-slate-600">
-                          NIK: {partner.partnerMemberNumber}
+                        <p className="text-[11px] font-mono font-bold text-slate-700">
+                          No. Mitra: {partner.partnerMemberNumber}
                         </p>
                       )}
-                      {tl?.myLeader && (
+                      <p className="text-[10px] font-semibold text-slate-500">
+                        {partner.layerLabel || getPartnerLayerLabel(partner.partnerLayer)}
+                      </p>
+                      {partner.referredByCode && (
                         <p className="text-[11px] font-semibold text-sky-700">
-                          Team Leader: ?href:{tl.myLeader.partnerCode}
+                          Sponsor: ?href:{partner.referredByCode}
                         </p>
                       )}
                     </div>
@@ -1574,26 +1955,36 @@ export function AdminAffiliateRecapSection({
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
-                    <div className="rounded-lg border border-slate-200 bg-white p-2.5">
-                      <p className="text-[11px] font-semibold text-slate-500">
-                        Performa Pribadi
+                    <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-2.5">
+                      <p className="text-[11px] font-semibold text-sky-800">
+                        Total PP (termasuk duplikasi)
                       </p>
-                      <p className="font-extrabold text-slate-900">
-                        {partner.closingCount} closing
+                      <p className="font-extrabold text-sky-900">
+                        {formatPpValue(partner.totalPp ?? partner.closingCount)} PP
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        {partner.referredUserCount} user referral
+                        {partner.closingCount} closing
                       </p>
                     </div>
                     <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5">
                       <p className="text-[11px] font-semibold text-emerald-800">
-                        Komisi 20% Pribadi
+                        Komisi (Rp)
                       </p>
                       <p className="font-extrabold text-emerald-700">
-                        +{formatIdrCurrency(partner.totalCommissionIdr)}
+                        +
+                        {formatIdrCurrency(
+                          typeof partner.effectiveCommissionIdr === "number"
+                            ? partner.effectiveCommissionIdr
+                            : partner.totalCommissionIdr
+                        )}
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        Omzet {formatIdrCurrency(partner.totalVolumeIdr)}
+                        Omset All Team{" "}
+                        {formatIdrCurrency(
+                          typeof partner.omsetAllTeamIdr === "number"
+                            ? partner.omsetAllTeamIdr
+                            : partner.totalVolumeIdr + (tl?.teamVolumeIdr ?? 0)
+                        )}
                       </p>
                     </div>
                   </div>
@@ -1604,7 +1995,7 @@ export function AdminAffiliateRecapSection({
                         Performa Tim (Duplikasi): {tl.directMembers.length} anggota · {tl.teamClosingsCount} closing tim
                       </p>
                       <p className="text-[11px] text-slate-600">
-                        Omzet tim {formatIdrCurrency(tl.teamVolumeIdr)} · {tl.overallStatus}
+                        Omset All Team {formatIdrCurrency(tl.omsetAllTeamIdr ?? partner.omsetAllTeamIdr ?? tl.teamVolumeIdr)} · {formatPpValue(tl.totalPp ?? partner.totalPp ?? 0)} PP
                       </p>
                     </div>
                   )}
@@ -1637,49 +2028,59 @@ export function AdminAffiliateRecapSection({
                           {partner.closings.length > 0 && (
                             <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100">
                               <div className="px-2.5 py-1.5 bg-slate-50 text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-                                Closing Pribadi (20%)
+                                Closing Pribadi Sah
                               </div>
-                              {partner.closings.map((c) => (
-                                <div key={c.id} className="p-2.5 space-y-1 text-xs">
-                                  <div className="flex items-start justify-between gap-2">
-                                    <span className="font-bold text-slate-900 break-all">
-                                      {c.buyerEmail}
-                                    </span>
-                                    <span className="font-extrabold text-emerald-700 tabular-nums shrink-0">
-                                      +{formatIdrCurrency(c.commissionIdr)}
-                                    </span>
+                              {partner.closings.map((c) => {
+                                const ppText = formatPpValue(typeof c.ppValue === "number" ? c.ppValue : 1);
+                                const isIneligible = c.commissionEligible === false;
+                                return (
+                                  <div key={c.id} className="p-2.5 space-y-1 text-xs">
+                                    <div className="flex items-start justify-between gap-2">
+                                      <span className="font-bold text-slate-900 break-all">
+                                        {c.buyerEmail}
+                                      </span>
+                                      <span className={`font-extrabold tabular-nums shrink-0 ${isIneligible ? "text-slate-500" : "text-emerald-700"}`}>
+                                        {isIneligible ? "Rp 0" : `+${formatIdrCurrency(c.commissionIdr)}`}
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] text-slate-600 font-semibold">
+                                      {c.planLabel} · {formatIdrCurrency(c.planPriceIdr)} · {ppText} PP
+                                      {c.isPromoBlast2027 ? " · BLAST2027" : ""}
+                                    </p>
+                                    <p className="text-[11px] text-slate-400 tabular-nums">
+                                      Ref {c.orderRef} · {formatClosingDateId(c.approvedAtMs)}
+                                    </p>
                                   </div>
-                                  <p className="text-[11px] text-slate-600 font-semibold">
-                                    {c.planLabel} · {formatIdrCurrency(c.planPriceIdr)}
-                                  </p>
-                                  <p className="text-[11px] text-slate-400 tabular-nums">
-                                    Ref {c.orderRef} · {formatClosingDateId(c.approvedAtMs)}
-                                  </p>
-                                </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           )}
 
                           {hasTeamDetails && tl && tl.duplications.length > 0 && (
                             <div className="rounded-xl border border-sky-200 bg-white divide-y divide-slate-100">
                               <div className="px-2.5 py-1.5 bg-sky-50 text-[10px] font-extrabold uppercase tracking-wider text-sky-800">
-                                Duplikasi Closing Tim ({tl.duplications.length})
+                                Duplikasi Closing &amp; PP Tim ({tl.duplications.length})
                               </div>
-                              {tl.duplications.map((d) => (
-                                <div key={d.id} className="p-2.5 space-y-0.5 text-xs tabular-nums">
-                                  <div className="flex items-start justify-between gap-2">
-                                    <span className="font-bold text-slate-900 break-all">
-                                      {d.buyerEmail || d.buyerLabel}
-                                    </span>
-                                    <span className="font-extrabold text-slate-900 shrink-0">
-                                      {formatIdrCurrency(d.planPriceIdr)}
-                                    </span>
+                              {tl.duplications.map((d) => {
+                                const ppText = formatPpValue(typeof d.ppValue === "number" ? d.ppValue : 1);
+                                const isPpOnly = d.commissionEligible === false;
+                                return (
+                                  <div key={d.id} className="p-2.5 space-y-0.5 text-xs tabular-nums">
+                                    <div className="flex items-start justify-between gap-2">
+                                      <span className="font-bold text-slate-900 break-all">
+                                        {d.buyerEmail || d.buyerLabel}
+                                      </span>
+                                      <span className="font-extrabold text-sky-700 shrink-0">
+                                        +{ppText} PP
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] text-slate-600">
+                                      {d.planLabel} · Via {d.memberName} (?href:{d.memberPartnerCode})
+                                      {isPpOnly ? " · Rp 0 untuk upline" : ` · ${formatIdrCurrency(d.planPriceIdr)}`}
+                                    </p>
                                   </div>
-                                  <p className="text-[11px] text-slate-600">
-                                    {d.planLabel} · Via {d.memberName} (?href:{d.memberPartnerCode})
-                                  </p>
-                                </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           )}
                         </div>

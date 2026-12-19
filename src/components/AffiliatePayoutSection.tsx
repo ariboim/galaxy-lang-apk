@@ -61,7 +61,7 @@ function getWithdrawalStatusMeta(status: AffiliateWithdrawalDoc["status"]): {
 } {
   if (status === "completed") {
     return {
-      label: "Selesai Dicairkan",
+      label: "Paid · Selesai Dicairkan",
       textClass: "text-emerald-700",
       borderClass: "border-emerald-200",
       bgClass: "bg-emerald-50/70",
@@ -69,7 +69,7 @@ function getWithdrawalStatusMeta(status: AffiliateWithdrawalDoc["status"]): {
   }
   if (status === "processing") {
     return {
-      label: "Sedang Diproses Admin",
+      label: "Proses · Sedang Diproses Admin",
       textClass: "text-sky-700",
       borderClass: "border-sky-200",
       bgClass: "bg-sky-50/70",
@@ -84,7 +84,7 @@ function getWithdrawalStatusMeta(status: AffiliateWithdrawalDoc["status"]): {
     };
   }
   return {
-    label: "Menunggu Konfirmasi Admin",
+    label: "Pending · Menunggu Konfirmasi Admin",
     textClass: "text-amber-800",
     borderClass: "border-amber-200",
     bgClass: "bg-amber-50/70",
@@ -276,6 +276,19 @@ export function AffiliatePayoutSection({
           <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600">
             <ShieldCheck className="w-4 h-4 text-sky-600 shrink-0" />
             <span>Tersimpan privat per akun mitra</span>
+          </div>
+        </div>
+
+        {/* Admin Withdrawal Working Hours Info Card */}
+        <div className="rounded-2xl border border-sky-200 bg-sky-50/70 px-4 py-3 flex items-start gap-2.5 text-xs text-slate-800">
+          <Clock className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="font-extrabold text-slate-900">
+              Jam Kerja Admin Konfirmasi Penarikan Komisi: Senin s.d. Jumat, 09.00 s.d. 21.00 WIB
+            </p>
+            <p className="text-slate-600">
+              Pengajuan pada hari Sabtu / Minggu / tanggal merah akan diproses di hari kerja berikutnya.
+            </p>
           </div>
         </div>
 
