@@ -783,6 +783,7 @@ export function AffiliateDashboardView({
 
           <AffiliateTeamLeaderSection
             partnerCode={partnerCode}
+            leaderName={data?.profile?.displayName || fullName || "Team Leader"}
             teamLeader={data?.teamLeader}
             activePeriod={activePeriod}
           />

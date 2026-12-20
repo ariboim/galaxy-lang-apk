@@ -4,11 +4,13 @@ import {
   syncRegisteredUserAccount,
   type AdminEnv,
 } from "../../../shared/admin";
+import { recordBuyerAffiliateAttributionInStore } from "../../../shared/affiliate";
+import { extractWhatsAppFromInternalEmail, isValidWhatsApp628 } from "../../../shared/whatsapp";
 import { buildCorsHeaders, verifyFirebaseIdTokenEdge } from "../../../shared/edgeAuthEmail";
 
 interface RegisterSyncContext {
   request: Request;
-  env: AdminEnv & { FIREBASE_PROJECT_ID?: string };
+  env: AdminEnv & { FIREBASE_PROJECT_ID?: string; [key: string]: unknown };
 }
 
 function jsonRes(
@@ -58,6 +60,8 @@ export async function onRequest(context: RegisterSyncContext): Promise<Response>
     const body = (await request.json().catch(() => ({}))) as {
       fullName?: unknown;
       intent?: unknown;
+      whatsapp?: unknown;
+      referredByCode?: unknown;
     };
     const fullName =
       typeof body?.fullName === "string" && body.fullName.trim().length >= 2
@@ -68,12 +72,19 @@ export async function onRequest(context: RegisterSyncContext): Promise<Response>
       rawIntent === "login" || rawIntent === "register" || rawIntent === "check"
         ? rawIntent
         : "session";
+    const rawWhatsapp = typeof body?.whatsapp === "string" ? body.whatsapp.trim() : "";
+    const whatsapp = isValidWhatsApp628(rawWhatsapp)
+      ? rawWhatsapp
+      : extractWhatsAppFromInternalEmail(decoded.email) || undefined;
+    const referredByCode =
+      typeof body?.referredByCode === "string" ? body.referredByCode.trim().toLowerCase() : "";
 
     const synced = await syncRegisteredUserAccount({
       env,
       email: decoded.email,
       name: fullName,
       uid: decoded.uid,
+      whatsapp,
       intent,
       firestoreAuth: {
         projectId,
@@ -96,6 +107,21 @@ export async function onRequest(context: RegisterSyncContext): Promise<Response>
         },
         request
       );
+    }
+
+    if (referredByCode && (intent === "register" || intent === "login" || intent === "session")) {
+      try {
+        await recordBuyerAffiliateAttributionInStore({
+          env,
+          buyerEmail: decoded.email,
+          buyerUid: decoded.uid,
+          buyerName: fullName,
+          buyerWhatsapp: whatsapp,
+          partnerCode: referredByCode,
+        });
+      } catch {
+        // non-fatal attribution sync
+      }
     }
 
     return jsonRes(

@@ -1,10 +1,15 @@
+import { useEffect, useState } from "react";
 import {
   Award,
   Calendar,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   FileText,
   Layers,
+  MessageCircle,
+  Phone,
   ShieldCheck,
   TrendingUp,
   UserCheck,
@@ -26,10 +31,16 @@ import {
   type TeamBonusStatus,
   type TeamLeaderSummaryPayload,
 } from "../../shared/teamLeader";
+import {
+  buildTeamLeaderWaGreeting,
+  buildWhatsAppChatUrl,
+  isValidWhatsApp628,
+} from "../../shared/whatsapp";
 import { buildAffiliateShareUrl, formatIdrCurrency } from "../utils/affiliateReferral";
 
 interface AffiliateTeamLeaderSectionProps {
   partnerCode: string;
+  leaderName?: string | null;
   teamLeader?: TeamLeaderSummaryPayload | null;
   activePeriod?: MonthlyPerformancePeriodInfo | null;
 }
@@ -239,9 +250,51 @@ function normalizeTeamLeaderSummary(
 
 export function AffiliateTeamLeaderSection({
   partnerCode,
+  leaderName,
   teamLeader,
   activePeriod,
 }: AffiliateTeamLeaderSectionProps) {
+  const [waToast, setWaToast] = useState<string | null>(null);
+  const [copiedActionKey, setCopiedActionKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!waToast) return;
+    const timer = window.setTimeout(() => setWaToast(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [waToast]);
+
+  const copyTextToClipboard = async (text: string, actionKey: string, toastMessage: string) => {
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = text;
+        textarea.setAttribute("readonly", "true");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(textarea);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setCopiedActionKey(actionKey);
+      setWaToast(toastMessage);
+      window.setTimeout(() => {
+        setCopiedActionKey((prev) => (prev === actionKey ? null : prev));
+      }, 2200);
+    } else {
+      setWaToast("Gagal menyalin otomatis. Silakan salin manual.");
+    }
+  };
+
+  const resolvedLeaderName = (leaderName || "").trim() || "Team Leader";
   const resolved = normalizeTeamLeaderSummary(teamLeader, activePeriod);
   const periodInfo = resolved.period ?? getWibMonthWindow(getWibMonthKey());
   const shareUrl = partnerCode ? buildAffiliateShareUrl(partnerCode) : "";
@@ -751,57 +804,164 @@ export function AffiliateTeamLeaderSection({
             <span>Anggota Tim Langsung</span>
           </h3>
           <span className="text-xs text-slate-500 tabular-nums">
-            {resolved.directMembers.length} mitra aktif
+            {resolved.directMembers.length} mitra terdaftar
           </span>
         </div>
+
+        {waToast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl bg-slate-900 text-white text-xs font-bold shadow-xl inline-flex items-center gap-2 max-w-[92vw]"
+          >
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{waToast}</span>
+          </div>
+        )}
 
         {resolved.directMembers.length === 0 ? (
           <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5 text-center space-y-1.5">
             <p className="text-sm font-bold text-slate-800">
-              Belum ada anggota tim langsung yang aktif sebagai mitra
+              Belum ada anggota tim langsung yang terdaftar melalui link Anda
             </p>
             <p className="text-xs text-slate-500 max-w-lg mx-auto leading-relaxed">
-              Ajak rekan atau calon sales melalui link{" "}
+              Ajak rekan atau calon mitra melalui link{" "}
               <span className="font-mono font-bold text-sky-700 break-all">
                 {shareUrl || `?href:${partnerCode}`}
               </span>
-              . Saat mereka mengaktifkan Dashboard Mitra sendiri, Anda otomatis tercatat sebagai Team Leader pembina mereka.
+              . Saat mereka mendaftar dengan nomor WhatsApp 628, data mereka otomatis muncul di sini lengkap dengan tombol Chat WA.
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white">
-            {resolved.directMembers.map((member) => (
-              <div
-                key={member.memberPartnerCode}
-                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-              >
-                <div className="space-y-0.5 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-extrabold text-slate-900 truncate">
-                      {member.memberName}
-                    </span>
-                    <span className="text-slate-300" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="font-mono text-xs font-bold text-sky-700">
-                      ?href:{member.memberPartnerCode}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-500 tabular-nums">
-                    Tergabung di tim sejak {formatDateShort(member.lockedAtMs)}
-                  </p>
-                </div>
+          <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white overflow-hidden">
+            {resolved.directMembers.map((member, idx) => {
+              const memberKey =
+                member.memberPartnerCode ||
+                member.memberUid ||
+                member.memberWhatsapp ||
+                member.memberEmail ||
+                `member-${idx}`;
+              const memberWa =
+                member.memberWhatsapp && isValidWhatsApp628(member.memberWhatsapp)
+                  ? member.memberWhatsapp.trim()
+                  : "";
+              const greetingMsg = buildTeamLeaderWaGreeting(
+                member.memberName,
+                resolvedLeaderName
+              );
+              const waChatUrl = memberWa ? buildWhatsAppChatUrl(memberWa, greetingMsg) : null;
+              const copyMsgKey = `msg-${memberKey}`;
+              const copyNumKey = `num-${memberKey}`;
 
-                <div className="sm:text-right shrink-0 tabular-nums space-y-0.5">
-                  <p className="text-sm font-extrabold text-slate-900">
-                    {member.closingCount} closing tim · {formatPpValue(member.ppValue ?? 0)} PP
-                  </p>
-                  <p className="text-xs font-semibold text-emerald-700">
-                    Omzet {formatIdrCurrency(member.totalVolumeIdr)}
-                  </p>
+              return (
+                <div key={memberKey} className="p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-extrabold text-slate-900 truncate">
+                          {member.memberName}
+                        </span>
+                        {member.partnerMemberNumber && (
+                          <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded-lg bg-slate-100 text-slate-800 border border-slate-200">
+                            {member.partnerMemberNumber}
+                          </span>
+                        )}
+                        {member.memberPartnerCode ? (
+                          <span className="font-mono text-xs font-bold text-sky-700">
+                            ?href:{member.memberPartnerCode}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-lg">
+                            Pendaftar Link Tim
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 tabular-nums">
+                        <span>Tergabung sejak {formatDateShort(member.lockedAtMs)}</span>
+                        {memberWa ? (
+                          <span className="inline-flex items-center gap-1 font-mono font-bold text-emerald-700">
+                            <Phone className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <span>{memberWa}</span>
+                          </span>
+                        ) : (
+                          <span className="text-[11px] italic text-slate-400">
+                            Nomor WA belum tercatat
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="sm:text-right shrink-0 tabular-nums space-y-0.5">
+                      <p className="text-sm font-extrabold text-slate-900">
+                        {member.closingCount} closing tim · {formatPpValue(member.ppValue ?? 0)} PP
+                      </p>
+                      <p className="text-xs font-semibold text-emerald-700">
+                        Omzet {formatIdrCurrency(member.totalVolumeIdr)}
+                      </p>
+                    </div>
+                  </div>
+
+                  {memberWa && waChatUrl && (
+                    <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 pt-1">
+                      <a
+                        href={waChatUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:translate-y-0.5 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap"
+                      >
+                        <MessageCircle className="w-4 h-4 shrink-0" />
+                        <span>Chat WA</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyTextToClipboard(
+                            `${greetingMsg}\nWhatsApp: ${memberWa}`,
+                            copyMsgKey,
+                            `Pesan perkenalan & WA ${member.memberName} berhasil disalin!`
+                          )
+                        }
+                        className="min-h-[42px] px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        {copiedActionKey === copyMsgKey ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                        )}
+                        <span>
+                          {copiedActionKey === copyMsgKey
+                            ? "Pesan Disalin!"
+                            : "Salin Pesan & WA"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyTextToClipboard(
+                            memberWa,
+                            copyNumKey,
+                            `Nomor WA ${memberWa} berhasil disalin!`
+                          )
+                        }
+                        className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        {copiedActionKey === copyNumKey ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        )}
+                        <span>
+                          {copiedActionKey === copyNumKey
+                            ? "Nomor Disalin!"
+                            : "Salin Nomor Saja"}
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

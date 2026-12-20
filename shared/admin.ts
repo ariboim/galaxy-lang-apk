@@ -14,6 +14,10 @@ import {
   type MayarPlanId,
   type SupabaseActivationEnv,
 } from "./mayar.ts";
+import {
+  extractWhatsAppFromInternalEmail,
+  isValidWhatsApp628,
+} from "./whatsapp.ts";
 
 import {
   clearFamilyRevocationMarker,
@@ -32,6 +36,7 @@ export type AdminDurationDays = 30 | 60 | 180 | 365;
 export interface AdminManagedUser {
   id: string;
   email: string;
+  whatsapp?: string;
   name: string;
   status: "Premium Active" | "Free / Trial" | "Expired" | "Diblokir";
   rawStatus: string;
@@ -393,12 +398,18 @@ function normalizeSupabaseRow(
         ? "family_master"
         : "none";
 
+  const rowWhatsapp = [row.whatsapp, row.phone, row.phone_number, row.no_wa]
+    .find((v): v is string => typeof v === "string" && isValidWhatsApp628(v.trim()))
+    ?.trim();
+  const resolvedWhatsapp = rowWhatsapp || extractWhatsAppFromInternalEmail(email) || undefined;
+
   return {
     id:
       typeof row.id === "string" || typeof row.id === "number"
         ? String(row.id)
         : `usr-${email}`,
     email,
+    ...(resolvedWhatsapp ? { whatsapp: resolvedWhatsapp } : {}),
     name: rawName.slice(0, 100),
     status,
     rawStatus,
@@ -2902,6 +2913,7 @@ export async function syncRegisteredUserAccount(params: {
   email: string;
   name?: string;
   uid?: string;
+  whatsapp?: string;
   intent?: UserSyncIntent;
   firestoreAuth?: {
     projectId: string;
@@ -2922,6 +2934,10 @@ export async function syncRegisteredUserAccount(params: {
   if (isReservedInternalEmail(cleanEmail)) {
     throw new Error("Email internal sistem tidak dapat disinkronkan.");
   }
+  const cleanWhatsapp =
+    params.whatsapp && isValidWhatsApp628(params.whatsapp)
+      ? params.whatsapp.trim()
+      : extractWhatsAppFromInternalEmail(cleanEmail) || undefined;
   const intent: UserSyncIntent = params.intent || "session";
   const sb = getSupabaseConfig(params.env);
   const accessRestriction = await getUserAccessRestrictionInStore(cleanEmail, params.env);
@@ -3074,6 +3090,7 @@ export async function syncRegisteredUserAccount(params: {
     const freshFreeUser: AdminManagedUser = {
       id: params.uid || `usr-${cleanEmail}`,
       email: cleanEmail,
+      ...(cleanWhatsapp ? { whatsapp: cleanWhatsapp } : {}),
       name: cleanName,
       status: "Free / Trial",
       rawStatus: "Free / Trial",
@@ -3144,6 +3161,7 @@ export async function syncRegisteredUserAccount(params: {
       const reInsertVariants: Array<Record<string, unknown>> = [
         {
           [sb.emailCol]: cleanEmail,
+          ...(cleanWhatsapp ? { whatsapp: cleanWhatsapp } : {}),
           name: cleanName,
           full_name: cleanName,
           status: "Free / Trial",
@@ -3163,6 +3181,7 @@ export async function syncRegisteredUserAccount(params: {
         },
         {
           [sb.emailCol]: cleanEmail,
+          ...(cleanWhatsapp ? { whatsapp: cleanWhatsapp } : {}),
           name: cleanName,
           full_name: cleanName,
           status: "free_trial",
@@ -3319,6 +3338,7 @@ export async function syncRegisteredUserAccount(params: {
   const defaultMemoryUser: AdminManagedUser = existingMemory
     ? {
         ...existingMemory,
+        ...(cleanWhatsapp && !existingMemory.whatsapp ? { whatsapp: cleanWhatsapp } : {}),
         name: resolvedMemoryName,
         isBlocked: false,
         status: existingStillActive
@@ -3354,6 +3374,7 @@ export async function syncRegisteredUserAccount(params: {
     : {
         id: params.uid || `usr-${cleanEmail}`,
         email: cleanEmail,
+        ...(cleanWhatsapp ? { whatsapp: cleanWhatsapp } : {}),
         name: cleanName,
         status: existingStillActive ? "Premium Active" : "Free / Trial",
         rawStatus: existingStillActive ? "Premium Active" : "Free / Trial",

@@ -23,7 +23,13 @@
           "format": "email",
           "minLength": 5,
           "maxLength": 200,
-          "description": "Verified email address of the learner."
+          "description": "Verified email address or internal WhatsApp login alias of the learner."
+        },
+        "whatsapp": {
+          "type": "string",
+          "maxLength": 15,
+          "pattern": "^$|^628[0-9]{7,12}$",
+          "description": "Indonesian WhatsApp number in international 628 format (10-15 digits)."
         },
         "subscriptionTier": {
           "type": "string",

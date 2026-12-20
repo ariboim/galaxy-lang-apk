@@ -31,6 +31,11 @@ import {
   handleFirestoreError,
   OperationType,
 } from "../lib/firebase";
+import {
+  extractWhatsAppFromInternalEmail,
+  isValidWhatsApp628,
+} from "../../shared/whatsapp";
+import { readCapturedReferral } from "../utils/affiliateReferral";
 import type {
   AdminDurationDays,
   AdminManagedUser,
@@ -102,10 +107,10 @@ export function mapFirebaseAuthError(error: unknown): string {
     return BLOCKED_OR_DELETED_ACCOUNT_MESSAGE;
   }
   if (code === "auth/email-already-in-use") {
-    return "Email ini sudah terdaftar. Silakan masuk menggunakan tab Login.";
+    return "Nomor WhatsApp / Email ini sudah terdaftar. Silakan masuk menggunakan tab Login.";
   }
   if (code === "auth/invalid-email") {
-    return "Format email tidak valid. Periksa kembali alamat email Anda.";
+    return "Format nomor WhatsApp / email tidak valid. Periksa kembali data Anda.";
   }
   if (code === "auth/weak-password") {
     return "Kata sandi terlalu lemah. Gunakan minimal 6 karakter.";
@@ -115,7 +120,7 @@ export function mapFirebaseAuthError(error: unknown): string {
     code === "auth/wrong-password" ||
     code === "auth/user-not-found"
   ) {
-    return "Email atau kata sandi tidak sesuai. Periksa kembali kredensial Anda.";
+    return "Nomor WhatsApp / Email atau kata sandi tidak sesuai. Periksa kembali kredensial Anda.";
   }
   if (code === "auth/too-many-requests") {
     return "Terlalu banyak percobaan login. Tunggu beberapa saat sebelum mencoba lagi.";
@@ -373,17 +378,27 @@ export async function resetUserProfileForFreshTrialInFirestore(params: {
 export async function registerWithEmailPassword(params: {
   fullName: string;
   email: string;
+  whatsapp?: string;
   password: string;
+  referredByCode?: string;
 }): Promise<{ user: User; reRegistered: boolean }> {
   return trackAuthOperation(async () => {
     const cleanName = params.fullName.trim();
     const cleanEmail = params.email.trim().toLowerCase();
+    const cleanWhatsapp =
+      params.whatsapp && isValidWhatsApp628(params.whatsapp)
+        ? params.whatsapp.trim()
+        : extractWhatsAppFromInternalEmail(cleanEmail) || undefined;
+    const referredByCode =
+      (params.referredByCode || "").trim().toLowerCase() || readCapturedReferral() || undefined;
 
     try {
       const credential = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
       await updateProfile(credential.user, { displayName: cleanName });
       const syncRes = await syncRegisteredUserToBackend(credential.user, cleanName, {
         intent: "register",
+        whatsapp: cleanWhatsapp,
+        referredByCode,
       });
       if (syncRes.blocked || syncRes.deleted) {
         await credential.user.delete().catch(() => null);
@@ -425,7 +440,7 @@ export async function registerWithEmailPassword(params: {
           signInDetails.code === "auth/wrong-password"
         ) {
           throw new Error(
-            "Email ini sudah pernah terdaftar di sistem. Masuk lewat tab Login, atau jika akun Anda pernah dihapus admin, daftar ulang menggunakan password sebelumnya atau tombol 'Lanjutkan dengan Google' di bawah."
+            "Nomor WhatsApp / Email ini sudah pernah terdaftar di sistem. Silakan masuk lewat tab Masuk (Login)."
           );
         }
         throw signInErr;
@@ -434,6 +449,8 @@ export async function registerWithEmailPassword(params: {
       const [checkRes, fsStatus] = await Promise.all([
         syncRegisteredUserToBackend(existingCred.user, cleanName, {
           intent: "check",
+          whatsapp: cleanWhatsapp,
+          referredByCode,
         }),
         checkFirestoreUserBlockedOrDeleted(existingCred.user.uid),
       ]);
@@ -450,7 +467,7 @@ export async function registerWithEmailPassword(params: {
       if (!checkRes.canReRegister) {
         await signOut(auth).catch(() => null);
         const alreadyInUseErr = new Error(
-          "Email ini sudah terdaftar. Silakan masuk menggunakan tab Login."
+          "Nomor WhatsApp / Email ini sudah terdaftar. Silakan masuk menggunakan tab Login."
         ) as Error & { code?: string };
         alreadyInUseErr.code = "auth/email-already-in-use";
         throw alreadyInUseErr;
@@ -459,6 +476,8 @@ export async function registerWithEmailPassword(params: {
       await updateProfile(existingCred.user, { displayName: cleanName });
       const reSyncRes = await syncRegisteredUserToBackend(existingCred.user, cleanName, {
         intent: "register",
+        whatsapp: cleanWhatsapp,
+        referredByCode,
       });
       if (reSyncRes.blocked || reSyncRes.deleted) {
         await signOut(auth).catch(() => null);
@@ -713,13 +732,22 @@ export async function ensureUserProfileDocument(params: {
         },
       };
     }
+    const derivedWa = extractWhatsAppFromInternalEmail(user.email);
+    if (derivedWa && !existingProfile.whatsapp) {
+      await updateDoc(userRef, {
+        whatsapp: derivedWa,
+        updatedAt: serverTimestamp(),
+      }).catch(() => null);
+      existingProfile.whatsapp = derivedWa;
+    }
     return { profile: existingProfile };
   }
 
+  const derivedWa = extractWhatsAppFromInternalEmail(user.email);
   const safeFullName =
     user.displayName && user.displayName.trim().length >= 2
       ? user.displayName.trim().slice(0, 100)
-      : (user.email.split("@")[0] || "Pembelajar Superlingo").slice(0, 100);
+      : (derivedWa || user.email.split("@")[0] || "Pembelajar Superlingo").slice(0, 100);
 
   const boundedCompleted = completedNodeIds.slice(0, 50);
   const modulesCompleted = boundedCompleted.length;
@@ -735,6 +763,7 @@ export async function ensureUserProfileDocument(params: {
     uid: user.uid,
     fullName: safeFullName,
     email: user.email.trim().toLowerCase(),
+    ...(derivedWa ? { whatsapp: derivedWa } : {}),
     subscriptionTier: tier,
     subscriptionPlanLabel: hasPaidPass
       ? (galaxyPass?.planLabel || "Superlingo Pass").slice(0, 80)
@@ -1459,7 +1488,11 @@ export function notifyAdminSyncChannel(type: "user-synced" | "admin-updated", em
 export async function syncRegisteredUserToBackend(
   user: User,
   fullName?: string,
-  options?: { intent?: "login" | "register" | "session" | "check" }
+  options?: {
+    intent?: "login" | "register" | "session" | "check";
+    whatsapp?: string;
+    referredByCode?: string;
+  }
 ): Promise<{
   ok: boolean;
   blocked?: boolean;
@@ -1471,6 +1504,12 @@ export async function syncRegisteredUserToBackend(
   user?: AdminManagedUser;
 }> {
   if (!user.email) return { ok: false, error: "Email pengguna tidak tersedia." };
+  const resolvedWa =
+    options?.whatsapp && isValidWhatsApp628(options.whatsapp)
+      ? options.whatsapp.trim()
+      : extractWhatsAppFromInternalEmail(user.email) || undefined;
+  const resolvedRef =
+    (options?.referredByCode || "").trim().toLowerCase() || readCapturedReferral() || undefined;
   const attemptSync = async () => {
     const idToken = await user.getIdToken();
     const res = await fetch(buildApiUrl("/api/users/register-sync"), {
@@ -1484,6 +1523,8 @@ export async function syncRegisteredUserToBackend(
       body: JSON.stringify({
         fullName: fullName || user.displayName || undefined,
         intent: options?.intent || "session",
+        ...(resolvedWa ? { whatsapp: resolvedWa } : {}),
+        ...(resolvedRef ? { referredByCode: resolvedRef } : {}),
       }),
     });
     const raw = await res.text();

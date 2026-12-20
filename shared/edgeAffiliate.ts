@@ -17,6 +17,7 @@ import {
   type TeamTierId,
 } from "./affiliate.ts";
 import { normalizeWithdrawalStatusInput } from "./teamLeader.ts";
+import { extractWhatsAppFromInternalEmail, isValidWhatsApp628 } from "./whatsapp.ts";
 import { buildCorsHeaders, verifyFirebaseIdTokenEdge } from "./edgeAuthEmail.ts";
 
 export interface EdgeAffiliateContext {
@@ -116,12 +117,17 @@ export async function handleAffiliateRegisterPartner(
 
     const referredByCode =
       typeof body.referredByCode === "string" ? body.referredByCode : undefined;
+    const rawWa = typeof body.partnerWhatsapp === "string" ? body.partnerWhatsapp.trim() : "";
+    const partnerWhatsapp = isValidWhatsApp628(rawWa)
+      ? rawWa
+      : extractWhatsAppFromInternalEmail(caller.email) || undefined;
 
     const result = await registerAffiliatePartnerInStore({
       env,
       partnerCode,
       partnerUid: caller.uid,
       partnerEmail: caller.email,
+      partnerWhatsapp,
       partnerName,
       referredByCode,
     });
@@ -166,11 +172,17 @@ export async function handleAffiliateAttribute(
         ? body.buyerName
         : caller.name;
 
+    const rawWa = typeof body.buyerWhatsapp === "string" ? body.buyerWhatsapp.trim() : "";
+    const buyerWhatsapp = isValidWhatsApp628(rawWa)
+      ? rawWa
+      : extractWhatsAppFromInternalEmail(caller.email) || undefined;
+
     const result = await recordBuyerAffiliateAttributionInStore({
       env,
       buyerEmail: caller.email,
       buyerUid: caller.uid,
       buyerName,
+      buyerWhatsapp,
       partnerCode,
       pendingPlanId: typeof body.pendingPlanId === "string" ? body.pendingPlanId : undefined,
       pendingOrderRef:

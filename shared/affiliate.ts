@@ -7,6 +7,10 @@ import {
   type SupabaseActivationEnv,
 } from "./mayar.ts";
 import {
+  extractWhatsAppFromInternalEmail,
+  isValidWhatsApp628,
+} from "./whatsapp.ts";
+import {
   AFFILIATE_LAYER2_COMMISSION_RATE,
   AFFILIATE_TEAM_LEADER_COMMISSION_RATE,
   STANDARD_PP_VALUE,
@@ -80,6 +84,7 @@ export interface AffiliatePartnerRecord {
   partnerCode: string;
   partnerUid: string;
   partnerEmail: string;
+  partnerWhatsapp?: string;
   partnerName: string;
   partnerSequence?: number;
   partnerMemberNumber?: string;
@@ -104,6 +109,7 @@ export interface AffiliatePartnerRecord {
 
 export interface AffiliateAttributionRecord {
   buyerEmail: string;
+  buyerWhatsapp?: string;
   buyerUid: string;
   buyerName: string;
   partnerCode: string;
@@ -1192,6 +1198,11 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
         partnerCode: code,
         partnerUid: typeof rec.partnerUid === "string" ? rec.partnerUid.trim().slice(0, 128) : "",
         partnerEmail: normalizeEmail(rec.partnerEmail),
+        ...(typeof rec.partnerWhatsapp === "string" && isValidWhatsApp628(rec.partnerWhatsapp)
+          ? { partnerWhatsapp: rec.partnerWhatsapp.trim() }
+          : extractWhatsAppFromInternalEmail(normalizeEmail(rec.partnerEmail))
+            ? { partnerWhatsapp: extractWhatsAppFromInternalEmail(normalizeEmail(rec.partnerEmail)) }
+            : {}),
         partnerName:
           typeof rec.partnerName === "string" && rec.partnerName.trim()
             ? rec.partnerName.trim().slice(0, 100)
@@ -1250,6 +1261,11 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
       if (!isValidEmail(buyerEmail) || !isValidPartnerCode(partnerCode)) continue;
       base.attributions[buyerEmail] = {
         buyerEmail,
+        ...(typeof rec.buyerWhatsapp === "string" && isValidWhatsApp628(rec.buyerWhatsapp)
+          ? { buyerWhatsapp: rec.buyerWhatsapp.trim() }
+          : extractWhatsAppFromInternalEmail(buyerEmail)
+            ? { buyerWhatsapp: extractWhatsAppFromInternalEmail(buyerEmail) }
+            : {}),
         buyerUid: typeof rec.buyerUid === "string" ? rec.buyerUid.trim().slice(0, 128) : "",
         buyerName:
           typeof rec.buyerName === "string" ? rec.buyerName.trim().slice(0, 100) : "",
@@ -1497,6 +1513,11 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
       base.teamRelations![memberKey] = {
         memberKey: memberKey.slice(0, 200),
         memberEmail: isValidEmail(memberEmail) ? memberEmail : "",
+        ...(typeof rec.memberWhatsapp === "string" && isValidWhatsApp628(rec.memberWhatsapp)
+          ? { memberWhatsapp: rec.memberWhatsapp.trim() }
+          : extractWhatsAppFromInternalEmail(memberEmail)
+            ? { memberWhatsapp: extractWhatsAppFromInternalEmail(memberEmail) }
+            : {}),
         memberUid,
         memberName:
           typeof rec.memberName === "string" && rec.memberName.trim()
@@ -3302,6 +3323,7 @@ function lockTeamLeaderRelationInLedger(
   ledger: AffiliateLedgerStore,
   params: {
     memberEmail?: string;
+    memberWhatsapp?: string;
     memberUid?: string;
     memberName?: string;
     memberPartnerCode?: string;
@@ -3314,6 +3336,10 @@ function lockTeamLeaderRelationInLedger(
       ledger.teamRelations = {};
     }
     const cleanEmail = normalizeEmail(params.memberEmail);
+    const cleanWhatsapp =
+      params.memberWhatsapp && isValidWhatsApp628(params.memberWhatsapp)
+        ? params.memberWhatsapp.trim()
+        : extractWhatsAppFromInternalEmail(cleanEmail) || "";
     const cleanUid = (params.memberUid || "").trim().slice(0, 128);
     const cleanMemberCode = sanitizePartnerCode(params.memberPartnerCode);
     const leaderCode = sanitizePartnerCode(params.leaderPartnerCode);
@@ -3348,6 +3374,10 @@ function lockTeamLeaderRelationInLedger(
       const next: AffiliateTeamRelationRecord = { ...existing };
       if (!next.memberEmail && isValidEmail(cleanEmail)) {
         next.memberEmail = cleanEmail;
+        changed = true;
+      }
+      if (cleanWhatsapp && !next.memberWhatsapp) {
+        next.memberWhatsapp = cleanWhatsapp;
         changed = true;
       }
       if (!next.memberUid && cleanUid) {
@@ -3405,6 +3435,7 @@ function lockTeamLeaderRelationInLedger(
     const newRelation: AffiliateTeamRelationRecord = {
       memberKey,
       memberEmail: isValidEmail(cleanEmail) ? cleanEmail : "",
+      ...(cleanWhatsapp ? { memberWhatsapp: cleanWhatsapp } : {}),
       memberUid: cleanUid,
       memberName: cleanMemberName,
       memberPartnerCode: isValidPartnerCode(cleanMemberCode) ? cleanMemberCode : "",
@@ -3965,14 +3996,32 @@ function buildTeamLeaderSummaryForPartner(
         (cleanUid && rel.leaderUid && rel.leaderUid === cleanUid) ||
         (cleanEmail && rel.leaderEmail && rel.leaderEmail === cleanEmail);
       if (!isLeaderMatch) continue;
-      if (!isValidPartnerCode(rel.memberPartnerCode)) continue;
       if (cleanCode && rel.memberPartnerCode === cleanCode) continue;
 
-      const stats = memberStatsByCode.get(rel.memberPartnerCode) || {
-        closingCount: 0,
-        totalVolumeIdr: 0,
-        ppValue: 0,
-      };
+      const hasPartnerCode = isValidPartnerCode(rel.memberPartnerCode);
+      const memberPartner = hasPartnerCode ? ledger.partners[rel.memberPartnerCode] : undefined;
+      const memberWhatsapp =
+        (memberPartner?.partnerWhatsapp && isValidWhatsApp628(memberPartner.partnerWhatsapp)
+          ? memberPartner.partnerWhatsapp
+          : "") ||
+        (rel.memberWhatsapp && isValidWhatsApp628(rel.memberWhatsapp) ? rel.memberWhatsapp : "") ||
+        extractWhatsAppFromInternalEmail(memberPartner?.partnerEmail || rel.memberEmail) ||
+        "";
+
+      // Include active partners OR referred members who registered with WhatsApp 628
+      if (!hasPartnerCode && !memberWhatsapp) continue;
+
+      const stats = hasPartnerCode
+        ? memberStatsByCode.get(rel.memberPartnerCode) || {
+            closingCount: 0,
+            totalVolumeIdr: 0,
+            ppValue: 0,
+          }
+        : {
+            closingCount: 0,
+            totalVolumeIdr: 0,
+            ppValue: 0,
+          };
       if (
         periodInfo.closed &&
         rel.lockedAtMs > 0 &&
@@ -3982,19 +4031,27 @@ function buildTeamLeaderSummaryForPartner(
         continue;
       }
 
-      const memberPartner = ledger.partners[rel.memberPartnerCode];
       const mLayer = memberPartner?.partnerLayer || rel.partnerLayer;
-      directMembersMap.set(rel.memberPartnerCode, {
-        memberPartnerCode: rel.memberPartnerCode,
+      const mapKey = hasPartnerCode
+        ? rel.memberPartnerCode
+        : rel.memberUid
+          ? `uid:${rel.memberUid}`
+          : rel.memberEmail || `wa:${memberWhatsapp}`;
+      directMembersMap.set(mapKey, {
+        memberPartnerCode: hasPartnerCode ? rel.memberPartnerCode : "",
         ...(memberPartner?.partnerMemberNumber
           ? { partnerMemberNumber: memberPartner.partnerMemberNumber }
           : {}),
         ...(mLayer ? { partnerLayer: mLayer, layerLabel: getPartnerLayerLabel(mLayer) } : {}),
         memberUid: memberPartner?.partnerUid || rel.memberUid,
-        memberName: memberPartner?.partnerName || rel.memberName || rel.memberPartnerCode,
+        memberName:
+          memberPartner?.partnerName ||
+          rel.memberName ||
+          (hasPartnerCode ? rel.memberPartnerCode : memberWhatsapp || "Mitra Baru"),
         ...(params.includePrivateEmails
           ? { memberEmail: memberPartner?.partnerEmail || rel.memberEmail }
           : {}),
+        ...(memberWhatsapp ? { memberWhatsapp } : {}),
         lockedAtMs: rel.lockedAtMs,
         closingCount: stats.closingCount,
         totalVolumeIdr: stats.totalVolumeIdr,
@@ -4029,6 +4086,10 @@ function buildTeamLeaderSummaryForPartner(
       ) {
         continue;
       }
+      const partnerWa =
+        (partner.partnerWhatsapp && isValidWhatsApp628(partner.partnerWhatsapp)
+          ? partner.partnerWhatsapp
+          : "") || extractWhatsAppFromInternalEmail(partner.partnerEmail);
       directMembersMap.set(partner.partnerCode, {
         memberPartnerCode: partner.partnerCode,
         ...(partner.partnerMemberNumber
@@ -4040,6 +4101,7 @@ function buildTeamLeaderSummaryForPartner(
         memberUid: partner.partnerUid,
         memberName: partner.partnerName,
         ...(params.includePrivateEmails ? { memberEmail: partner.partnerEmail } : {}),
+        ...(partnerWa ? { memberWhatsapp: partnerWa } : {}),
         lockedAtMs: partner.createdAtMs || 0,
         closingCount: stats.closingCount,
         totalVolumeIdr: stats.totalVolumeIdr,
@@ -4468,6 +4530,7 @@ export async function registerAffiliatePartnerInStore(params: {
   partnerCode: string;
   partnerUid: string;
   partnerEmail: string;
+  partnerWhatsapp?: string;
   partnerName?: string;
   referredByCode?: string;
 }): Promise<{
@@ -4480,9 +4543,14 @@ export async function registerAffiliatePartnerInStore(params: {
       throw new Error("Kode mitra tidak valid.");
     }
     const cleanEmail = normalizeEmail(params.partnerEmail);
+    const cleanWhatsapp =
+      params.partnerWhatsapp && isValidWhatsApp628(params.partnerWhatsapp)
+        ? params.partnerWhatsapp.trim()
+        : extractWhatsAppFromInternalEmail(cleanEmail) || "";
     const cleanUid = (params.partnerUid || "").trim().slice(0, 128);
     const cleanName =
       (params.partnerName || "").trim().slice(0, 100) ||
+      cleanWhatsapp ||
       cleanEmail.split("@")[0] ||
       code;
 
@@ -4518,10 +4586,12 @@ export async function registerAffiliatePartnerInStore(params: {
         (cleanEmail ? ledger.attributions[cleanEmail]?.partnerCode : "") ||
         params.referredByCode
     );
+    const resolvedWhatsapp = cleanWhatsapp || existing?.partnerWhatsapp || "";
     const nextRecord: AffiliatePartnerRecord = {
       partnerCode: code,
       partnerUid: cleanUid || existing?.partnerUid || "",
       partnerEmail: cleanEmail || existing?.partnerEmail || "",
+      ...(resolvedWhatsapp ? { partnerWhatsapp: resolvedWhatsapp } : {}),
       partnerName: cleanName || existing?.partnerName || code,
       ...(existing?.partnerSequence ? { partnerSequence: existing.partnerSequence } : {}),
       ...(existing?.sprLeaderSequence ? { sprLeaderSequence: existing.sprLeaderSequence } : {}),
@@ -4612,6 +4682,7 @@ export async function registerAffiliatePartnerInStore(params: {
 export async function recordBuyerAffiliateAttributionInStore(params: {
   env: AffiliateEnv;
   buyerEmail: string;
+  buyerWhatsapp?: string;
   buyerUid?: string;
   buyerName?: string;
   partnerCode: string;
@@ -4624,6 +4695,10 @@ export async function recordBuyerAffiliateAttributionInStore(params: {
   storageMode: "supabase" | "memory";
 }> {
   const buyerEmail = normalizeEmail(params.buyerEmail);
+  const buyerWhatsapp =
+    params.buyerWhatsapp && isValidWhatsApp628(params.buyerWhatsapp)
+      ? params.buyerWhatsapp.trim()
+      : extractWhatsAppFromInternalEmail(buyerEmail) || "";
   const partnerCode = sanitizePartnerCode(params.partnerCode);
   const buyerUid = (params.buyerUid || "").trim().slice(0, 128);
   const buyerName = (params.buyerName || "").trim().slice(0, 100);
@@ -4661,8 +4736,10 @@ export async function recordBuyerAffiliateAttributionInStore(params: {
 
   // First-touch attribution wins for partnerCode so attribution cannot be overwritten later
   const resolvedPartnerCode = existingAttribution?.partnerCode || partnerCode;
+  const resolvedBuyerWhatsapp = buyerWhatsapp || existingAttribution?.buyerWhatsapp || "";
   const nextAttr: AffiliateAttributionRecord = {
     buyerEmail,
+    ...(resolvedBuyerWhatsapp ? { buyerWhatsapp: resolvedBuyerWhatsapp } : {}),
     buyerUid: buyerUid || existingAttribution?.buyerUid || "",
     buyerName: buyerName || existingAttribution?.buyerName || "",
     partnerCode: resolvedPartnerCode,
@@ -4683,6 +4760,7 @@ export async function recordBuyerAffiliateAttributionInStore(params: {
     );
     lockTeamLeaderRelationInLedger(ledger, {
       memberEmail: buyerEmail,
+      memberWhatsapp: resolvedBuyerWhatsapp || matchedPartner?.partnerWhatsapp,
       memberUid: buyerUid || matchedPartner?.partnerUid,
       memberName: matchedPartner?.partnerName || buyerName,
       memberPartnerCode: matchedPartner?.partnerCode,

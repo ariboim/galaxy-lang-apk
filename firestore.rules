@@ -58,6 +58,7 @@ service cloud.firestore {
         'uid',
         'fullName',
         'email',
+        'whatsapp',
         'subscriptionTier',
         'subscriptionPlanLabel',
         'subscriptionExpiresAt',
@@ -99,6 +100,7 @@ service cloud.firestore {
       && data.email.size() >= 5
       && data.email.size() <= 200
       && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+      && (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 15 && (data.whatsapp == '' || data.whatsapp.matches('^628[0-9]{7,12}$'))))
       && data.subscriptionTier in ['Free', 'Pro', 'Premium']
       && (!('subscriptionPlanLabel' in data) || (data.subscriptionPlanLabel is string && data.subscriptionPlanLabel.size() <= 80))
       && (!('subscriptionExpiresAt' in data) || (data.subscriptionExpiresAt is number && data.subscriptionExpiresAt >= 0))
@@ -442,6 +444,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['whatsapp', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['photoDataUrl', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'activeLanguageCode',

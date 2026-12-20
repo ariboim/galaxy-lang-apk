@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from "react";
 import {
   AlertCircle,
+  ArrowRightLeft,
+  CheckCircle2,
   Eye,
   EyeOff,
   Loader2,
@@ -9,10 +11,18 @@ import {
   Mail,
   MessageCircle,
   ShieldAlert,
+  Smartphone,
   User as UserIcon,
   UserPlus,
   X,
 } from "lucide-react";
+import {
+  extractWhatsAppFromInternalEmail,
+  resolveLoginIdentifier,
+  validateWhatsApp628Input,
+  whatsappToInternalEmail,
+  type WhatsAppValidationResult,
+} from "../../shared/whatsapp";
 import {
   BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
   extractFirebaseErrorDetails,
@@ -25,6 +35,7 @@ import {
   registerWithEmailPassword,
   requestPasswordResetEmail,
 } from "../services/userAccountService";
+import { readCapturedReferral } from "../utils/affiliateReferral";
 
 const ADMIN_WHATSAPP_NUMBER = "6289673686625";
 
@@ -61,9 +72,13 @@ export function AuthSection({
 }: AuthSectionProps) {
   const [mode, setMode] = useState<AuthMode>("signup");
   const [fullName, setFullName] = useState("");
-  const [email, setEmail] = useState("");
+  const [whatsappInput, setWhatsappInput] = useState("");
+  const [loginIdentifier, setLoginIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+
+  const [waWarning, setWaWarning] = useState<WhatsAppValidationResult | null>(null);
+  const [waConvertedNotice, setWaConvertedNotice] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [resettingPassword, setResettingPassword] = useState(false);
@@ -79,21 +94,30 @@ export function AuthSection({
 
   const isInIframe = typeof window !== "undefined" && window.self !== window.top;
   const displayedError = errorMessage || externalError;
+  const activeIdentifierLabel =
+    mode === "signup" ? whatsappInput.trim() : loginIdentifier.trim();
+
   const activeBlockedModal: BlockedAccountAlertInfo | null =
     blockedNotice ||
     localBlockedModal ||
     (displayedError && isBlockedOrDeletedError(new Error(displayedError))
       ? {
           message: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
-          email: email.trim() || undefined,
+          email: activeIdentifierLabel || undefined,
         }
       : null);
 
   const adminWhatsAppUrl = (() => {
-    const accountEmailText = activeBlockedModal?.email
-      ? ` (${activeBlockedModal.email})`
-      : "";
+    const rawAccount = activeBlockedModal?.email || "";
+    const waDisplay = extractWhatsAppFromInternalEmail(rawAccount) || rawAccount;
+    const accountEmailText = waDisplay ? ` (${waDisplay})` : "";
     const text = `Halo Admin Superlingo, akun saya${accountEmailText} saat ini muncul pesan terblokir / terhapus saat mencoba masuk. Mohon bantuannya untuk pengecekan akun. Terima kasih.`;
+    return `https://wa.me/${ADMIN_WHATSAPP_NUMBER}?text=${encodeURIComponent(text)}`;
+  })();
+
+  const adminResetPasswordWaUrl = (() => {
+    const cleanId = loginIdentifier.trim();
+    const text = `Halo Admin Superlingo, saya lupa password akun saya dengan nomor WhatsApp ${cleanId || "(isi nomor 628...)"}. Mohon dibantu reset password. Terima kasih.`;
     return `https://wa.me/${ADMIN_WHATSAPP_NUMBER}?text=${encodeURIComponent(text)}`;
   })();
 
@@ -112,11 +136,70 @@ export function AuthSection({
     setMode(nextMode);
     setErrorMessage(null);
     setInfoMessage(null);
+    setWaWarning(null);
+    setWaConvertedNotice(null);
     setLocalBlockedModal(null);
     setShowForgotPasswordBox(false);
     setShowGoogleRedirectAction(false);
     onClearExternalError?.();
     onDismissBlockedNotice?.();
+  };
+
+  const handleWhatsappSignupChange = (val: string) => {
+    setWhatsappInput(val);
+    setWaConvertedNotice(null);
+    if (errorMessage) setErrorMessage(null);
+
+    const trimmed = val.trim();
+    if (!trimmed) {
+      setWaWarning(null);
+      return;
+    }
+
+    const check = validateWhatsApp628Input(trimmed);
+    if (!check.valid) {
+      setWaWarning(check);
+    } else {
+      setWaWarning(null);
+    }
+  };
+
+  const handleLoginIdentifierChange = (val: string) => {
+    setLoginIdentifier(val);
+    setWaConvertedNotice(null);
+    if (errorMessage) setErrorMessage(null);
+
+    const trimmed = val.trim();
+    if (!trimmed || trimmed.includes("@")) {
+      setWaWarning(null);
+      return;
+    }
+
+    // Only show polite 628 warning immediately if user starts with 08, +, spaces, dashes, or non-digits
+    if (
+      trimmed.startsWith("08") ||
+      trimmed.startsWith("+") ||
+      /[^\d]/.test(trimmed) ||
+      (trimmed.length >= 3 && !trimmed.startsWith("628"))
+    ) {
+      const check = validateWhatsApp628Input(trimmed);
+      setWaWarning(check.valid ? null : check);
+    } else {
+      setWaWarning(null);
+    }
+  };
+
+  const handleConvertSuggested628 = (suggested: string) => {
+    if (mode === "signup") {
+      setWhatsappInput(suggested);
+    } else {
+      setLoginIdentifier(suggested);
+    }
+    setWaWarning(null);
+    setErrorMessage(null);
+    setWaConvertedNotice(
+      `Nomor telah diubah ke format 628 (${suggested}). Mohon selalu gunakan awalan 628 agar komunikasi dengan tim dan Team Leader berjalan lancar.`
+    );
   };
 
   const sendPasswordResetRequest = async (rawEmail: string) => {
@@ -138,7 +221,7 @@ export function AuthSection({
     setResettingPassword(true);
     try {
       await requestPasswordResetEmail(trimmed);
-      setEmail(trimmed);
+      setLoginIdentifier(trimmed);
       setForgotEmail(trimmed);
       setShowForgotPasswordBox(false);
       setInfoMessage(
@@ -153,15 +236,15 @@ export function AuthSection({
 
   const handleForgotPasswordClick = () => {
     if (submitting || googleSubmitting || resettingPassword) return;
-    const trimmedEmail = email.trim();
-    if (EMAIL_REGEX.test(trimmedEmail)) {
-      void sendPasswordResetRequest(trimmedEmail);
+    const trimmed = loginIdentifier.trim();
+    if (EMAIL_REGEX.test(trimmed) && !extractWhatsAppFromInternalEmail(trimmed)) {
+      void sendPasswordResetRequest(trimmed);
       return;
     }
     setErrorMessage(null);
     setInfoMessage(null);
     onClearExternalError?.();
-    setForgotEmail(trimmedEmail);
+    setForgotEmail(trimmed.includes("@") ? trimmed : "");
     setShowForgotPasswordBox(true);
   };
 
@@ -171,18 +254,72 @@ export function AuthSection({
     setInfoMessage(null);
     onClearExternalError?.();
 
-    const trimmedEmail = email.trim();
     const trimmedName = fullName.trim();
 
-    if (mode === "signup" && trimmedName.length < 2) {
-      setErrorMessage("Nama Lengkap minimal terdiri dari 2 karakter.");
+    if (mode === "signup") {
+      if (trimmedName.length < 2) {
+        setErrorMessage("Nama Lengkap minimal terdiri dari 2 karakter.");
+        return;
+      }
+
+      const waCheck = validateWhatsApp628Input(whatsappInput);
+      if (!waCheck.valid) {
+        setWaWarning(waCheck);
+        setWaConvertedNotice(null);
+        return;
+      }
+      setWaWarning(null);
+
+      if (password.length < 6) {
+        setErrorMessage("Kata sandi minimal 6 karakter.");
+        return;
+      }
+
+      const internalEmail = whatsappToInternalEmail(waCheck.normalized);
+      const referredByCode = readCapturedReferral() || undefined;
+
+      setSubmitting(true);
+      try {
+        const regRes = await registerWithEmailPassword({
+          fullName: trimmedName,
+          email: internalEmail,
+          whatsapp: waCheck.normalized,
+          password,
+          referredByCode,
+        });
+        if (regRes.reRegistered) {
+          onReRegistered?.();
+        }
+        onAuthSuccess?.();
+      } catch (err) {
+        if (isBlockedOrDeletedError(err)) {
+          setLocalBlockedModal({
+            message: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
+            email: waCheck.normalized,
+          });
+          setErrorMessage(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE);
+          onBlockedAccount?.(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE, waCheck.normalized);
+        } else {
+          setErrorMessage(mapFirebaseAuthError(err));
+        }
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
 
-    if (!EMAIL_REGEX.test(trimmedEmail)) {
-      setErrorMessage("Masukkan alamat email yang valid (contoh: nama@domain.com).");
+    // Login mode: supports WhatsApp 628... OR existing email accounts seamlessly
+    const resolved = resolveLoginIdentifier(loginIdentifier);
+    if (!resolved.ok) {
+      setWaWarning(resolved.validation);
+      setWaConvertedNotice(null);
       return;
     }
+    if (!resolved.isWhatsAppLogin && !EMAIL_REGEX.test(resolved.email)) {
+      setErrorMessage("Masukkan nomor WhatsApp (awalan 628) atau alamat email yang valid.");
+      return;
+    }
+    setWaWarning(null);
 
     if (password.length < 6) {
       setErrorMessage("Kata sandi minimal 6 karakter.");
@@ -191,31 +328,20 @@ export function AuthSection({
 
     setSubmitting(true);
     try {
-      if (mode === "signup") {
-        const regRes = await registerWithEmailPassword({
-          fullName: trimmedName,
-          email: trimmedEmail,
-          password,
-        });
-        if (regRes.reRegistered) {
-          onReRegistered?.();
-        }
-      } else {
-        await loginWithEmailPassword({
-          email: trimmedEmail,
-          password,
-        });
-      }
+      await loginWithEmailPassword({
+        email: resolved.email,
+        password,
+      });
       onAuthSuccess?.();
     } catch (err) {
       if (isBlockedOrDeletedError(err)) {
-        const cleanEmail = trimmedEmail || undefined;
+        const displayId = resolved.whatsapp || resolved.email;
         setLocalBlockedModal({
           message: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
-          email: cleanEmail,
+          email: displayId,
         });
         setErrorMessage(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE);
-        onBlockedAccount?.(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE, cleanEmail);
+        onBlockedAccount?.(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE, displayId);
       } else {
         setErrorMessage(mapFirebaseAuthError(err));
       }
@@ -245,13 +371,13 @@ export function AuthSection({
       const { code, message } = extractFirebaseErrorDetails(err);
       console.error("[AuthSection] Google login failed:", { code, message, error: err });
       if (isBlockedOrDeletedError(err)) {
-        const cleanEmail = email.trim() || undefined;
+        const cleanId = activeIdentifierLabel || undefined;
         setLocalBlockedModal({
           message: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
-          email: cleanEmail,
+          email: cleanId,
         });
         setErrorMessage(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE);
-        onBlockedAccount?.(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE, cleanEmail);
+        onBlockedAccount?.(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE, cleanId);
       } else {
         const mapped = mapFirebaseAuthError(err);
         setErrorMessage(mapped);
@@ -279,13 +405,13 @@ export function AuthSection({
       });
       setInfoMessage(null);
       if (isBlockedOrDeletedError(err)) {
-        const cleanEmail = email.trim() || undefined;
+        const cleanId = activeIdentifierLabel || undefined;
         setLocalBlockedModal({
           message: BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
-          email: cleanEmail,
+          email: cleanId,
         });
         setErrorMessage(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE);
-        onBlockedAccount?.(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE, cleanEmail);
+        onBlockedAccount?.(BLOCKED_OR_DELETED_ACCOUNT_MESSAGE, cleanId);
       } else {
         setErrorMessage(mapFirebaseAuthError(err));
       }
@@ -336,7 +462,7 @@ export function AuthSection({
               </p>
               {activeBlockedModal.email && (
                 <p className="text-xs font-medium text-rose-700 break-all">
-                  Akun: {activeBlockedModal.email}
+                  Akun: {extractWhatsAppFromInternalEmail(activeBlockedModal.email) || activeBlockedModal.email}
                 </p>
               )}
             </div>
@@ -362,6 +488,7 @@ export function AuthSection({
           </div>
         </div>
       )}
+
       <div className="space-y-1.5">
         <p className="text-xs font-bold text-sky-700">Akun &amp; Dashboard Personal</p>
         <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight text-balance">
@@ -372,7 +499,7 @@ export function AuthSection({
         <p className="text-sm text-slate-600 leading-relaxed">
           {mode === "signup"
             ? "Daftar sekarang untuk langsung membuka 1x Free Trial belajar bahasa serta menyimpan progres, jam latihan, dan skor Anda."
-            : "Lanjutkan progres belajar pribadi Anda dan pantau pencapaian bahasa dari perangkat mana saja."}
+            : "Lanjutkan progres belajar pribadi Anda menggunakan nomor WhatsApp (628...) atau email yang sudah terdaftar."}
         </p>
       </div>
 
@@ -475,27 +602,101 @@ export function AuthSection({
           </div>
         )}
 
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <label
-            htmlFor="superlingo-auth-email"
+            htmlFor={mode === "signup" ? "superlingo-auth-whatsapp" : "superlingo-auth-login-id"}
             className="block text-xs font-bold text-slate-700"
           >
-            Email
+            {mode === "signup" ? "Nomor WhatsApp" : "Nomor WhatsApp / Email"}
           </label>
           <div className="relative">
-            <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              id="superlingo-auth-email"
-              type="email"
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="nama@email.com"
-              maxLength={200}
-              required
-              className="w-full min-h-[44px] pl-10 pr-4 py-2.5 rounded-2xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 text-sm text-slate-900 placeholder:text-slate-400"
-            />
+            {mode === "signup" ? (
+              <Smartphone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            ) : (
+              <Smartphone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            )}
+            {mode === "signup" ? (
+              <input
+                id="superlingo-auth-whatsapp"
+                type="tel"
+                inputMode="numeric"
+                autoComplete="tel-national"
+                value={whatsappInput}
+                onChange={(e) => handleWhatsappSignupChange(e.target.value)}
+                placeholder="Contoh: 6289673686625"
+                maxLength={24}
+                required
+                aria-invalid={Boolean(waWarning)}
+                aria-describedby={waWarning ? "superlingo-wa-warning-card" : undefined}
+                className={`w-full min-h-[44px] pl-10 pr-4 py-2.5 rounded-2xl border bg-slate-50/70 focus:bg-white focus:outline-none focus:ring-2 text-sm text-slate-900 placeholder:text-slate-400 tabular-nums ${
+                  waWarning
+                    ? "border-amber-400 focus:border-amber-500 focus:ring-amber-500/20"
+                    : "border-slate-200 focus:border-sky-500 focus:ring-sky-500/20"
+                }`}
+              />
+            ) : (
+              <input
+                id="superlingo-auth-login-id"
+                type="text"
+                autoComplete="username"
+                value={loginIdentifier}
+                onChange={(e) => handleLoginIdentifierChange(e.target.value)}
+                placeholder="Contoh: 6289673686625 atau nama@email.com"
+                maxLength={200}
+                required
+                aria-invalid={Boolean(waWarning)}
+                aria-describedby={waWarning ? "superlingo-wa-warning-card" : undefined}
+                className={`w-full min-h-[44px] pl-10 pr-4 py-2.5 rounded-2xl border bg-slate-50/70 focus:bg-white focus:outline-none focus:ring-2 text-sm text-slate-900 placeholder:text-slate-400 ${
+                  waWarning
+                    ? "border-amber-400 focus:border-amber-500 focus:ring-amber-500/20"
+                    : "border-slate-200 focus:border-sky-500 focus:ring-sky-500/20"
+                }`}
+              />
+            )}
           </div>
+
+          {!waWarning && !waConvertedNotice && mode === "signup" && (
+            <p className="text-[11px] font-medium text-slate-500">
+              Wajib format internasional diawali <strong className="text-slate-700">628</strong> (10–15 digit angka, tanpa spasi atau tanda &ldquo;+&rdquo;).
+            </p>
+          )}
+
+          {waWarning && (
+            <div
+              id="superlingo-wa-warning-card"
+              role="alert"
+              className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 sm:p-4 space-y-2.5 text-amber-950"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-1 min-w-0">
+                  <p className="text-xs font-extrabold text-amber-900">
+                    Periksa Format Nomor WhatsApp
+                  </p>
+                  <p className="text-xs font-medium text-amber-900/90 leading-relaxed">
+                    {waWarning.message}
+                  </p>
+                </div>
+              </div>
+              {waWarning.suggested628 && (
+                <button
+                  type="button"
+                  onClick={() => handleConvertSuggested628(waWarning.suggested628!)}
+                  className="w-full sm:w-auto min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 active:translate-y-0.5 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer tabular-nums"
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+                  <span>Ubah ke {waWarning.suggested628}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {waConvertedNotice && !waWarning && (
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 flex items-start gap-2 text-xs text-emerald-900">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <p className="leading-relaxed font-medium">{waConvertedNotice}</p>
+            </div>
+          )}
         </div>
 
         <div className="space-y-1.5">
@@ -571,11 +772,22 @@ export function AuthSection({
               Reset Password Akun
             </p>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Masukkan alamat email akun Superlingo Anda, lalu kami akan mengirimkan tautan untuk mengatur ulang password.
+              Untuk akun berbasis <strong>nomor WhatsApp (628...)</strong>, silakan hubungi Admin via WhatsApp untuk bantuan reset password. Untuk akun lama berbasis email, masukkan email Anda di bawah.
             </p>
           </div>
-          <div className="relative">
-            <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+
+          <a
+            href={adminResetPasswordWaUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 transition-colors"
+          >
+            <MessageCircle className="w-4 h-4 shrink-0" />
+            <span>Minta Bantuan Reset Password via Admin WA</span>
+          </a>
+
+          <div className="relative pt-1">
+            <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none mt-0.5" />
             <input
               id="superlingo-reset-email"
               type="email"
@@ -588,7 +800,7 @@ export function AuthSection({
                   void sendPasswordResetRequest(forgotEmail);
                 }
               }}
-              placeholder="nama@email.com"
+              placeholder="Atau masukkan email lama: nama@email.com"
               maxLength={200}
               className="w-full min-h-[42px] pl-10 pr-4 py-2 rounded-xl border border-slate-200 bg-white focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 text-sm text-slate-900 placeholder:text-slate-400"
             />
@@ -602,7 +814,7 @@ export function AuthSection({
             >
               {resettingPassword && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>
-                {resettingPassword ? "Mengirim Tautan..." : "Kirim Tautan Reset"}
+                {resettingPassword ? "Mengirim Tautan..." : "Kirim Tautan Reset Email"}
               </span>
             </button>
             <button

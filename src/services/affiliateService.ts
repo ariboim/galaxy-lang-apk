@@ -21,6 +21,7 @@ import type {
   TeamLeaderSummaryPayload,
 } from "../../shared/affiliate";
 import { getWibMonthKey, isTimestampInWibMonth } from "../../shared/teamLeader";
+import { extractWhatsAppFromInternalEmail } from "../../shared/whatsapp";
 import { buildApiUrl } from "../lib/api";
 import { auth, db, handleFirestoreError, OperationType } from "../lib/firebase";
 import type {
@@ -273,6 +274,7 @@ export async function syncPartnerToBackend(params: {
     const idToken = await user.getIdToken();
     if (!idToken) return null;
     const referredByCode = sanitizePartnerCodeCandidate(readCapturedReferral() || "");
+    const partnerWhatsapp = extractWhatsAppFromInternalEmail(user.email || "");
     const res = await fetch(buildApiUrl("/api/affiliate/register-partner"), {
       method: "POST",
       keepalive: true,
@@ -284,6 +286,7 @@ export async function syncPartnerToBackend(params: {
       body: JSON.stringify({
         partnerCode: params.partnerCode,
         partnerName: params.displayName || user.displayName || undefined,
+        ...(partnerWhatsapp ? { partnerWhatsapp } : {}),
         ...(isValidPartnerCodeSlug(referredByCode) && referredByCode !== params.partnerCode
           ? { referredByCode }
           : {}),
@@ -334,6 +337,7 @@ export async function syncReferralAttributionToBackend(params: {
     if (!isValidPartnerCodeSlug(cleanCode)) return;
     const idToken = await user.getIdToken();
     if (!idToken) return;
+    const buyerWhatsapp = extractWhatsAppFromInternalEmail(user.email || "");
     await fetch(buildApiUrl("/api/affiliate/attribute"), {
       method: "POST",
       keepalive: true,
@@ -345,6 +349,7 @@ export async function syncReferralAttributionToBackend(params: {
       body: JSON.stringify({
         partnerCode: cleanCode,
         buyerName: params.buyerName || user.displayName || undefined,
+        ...(buyerWhatsapp ? { buyerWhatsapp } : {}),
         pendingPlanId: params.pendingPlanId || undefined,
         pendingOrderRef: params.pendingOrderRef || undefined,
       }),

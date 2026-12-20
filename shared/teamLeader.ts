@@ -475,6 +475,7 @@ export const TEAM_LEADER_TIERS: readonly TeamLeaderTierDefinition[] = [
 export interface AffiliateTeamRelationRecord {
   memberKey: string;
   memberEmail: string;
+  memberWhatsapp?: string;
   memberUid: string;
   memberName: string;
   memberPartnerCode: string;
@@ -571,6 +572,7 @@ export interface TeamLeaderDirectMemberPublicItem {
   memberUid: string;
   memberName: string;
   memberEmail?: string;
+  memberWhatsapp?: string;
   lockedAtMs: number;
   closingCount: number;
   totalVolumeIdr: number;

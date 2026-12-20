@@ -239,6 +239,7 @@ export interface UserProfileDoc {
   uid: string;
   fullName: string;
   email: string;
+  whatsapp?: string;
   subscriptionTier: SubscriptionTier;
   subscriptionPlanLabel?: string;
   subscriptionExpiresAt?: number;
@@ -296,6 +297,7 @@ export type AdminDurationDays = 30 | 60 | 180 | 365;
 export interface AdminManagedUser {
   id: string;
   email: string;
+  whatsapp?: string;
   name: string;
   status: "Premium Active" | "Free / Trial" | "Expired" | "Diblokir";
   rawStatus: string;

@@ -62,6 +62,7 @@ import {
   type TeamTierId,
 } from "./shared/affiliate.ts";
 import { normalizeWithdrawalStatusInput } from "./shared/teamLeader.ts";
+import { extractWhatsAppFromInternalEmail, isValidWhatsApp628 } from "./shared/whatsapp.ts";
 import {
   generateGroqTutorGreeting,
   generateGroqTutorIdeas,
@@ -2344,12 +2345,21 @@ Include:
         rawIntent === "login" || rawIntent === "register" || rawIntent === "check"
           ? rawIntent
           : "session";
+      const rawWa = typeof req.body?.whatsapp === "string" ? req.body.whatsapp.trim() : "";
+      const whatsapp = isValidWhatsApp628(rawWa)
+        ? rawWa
+        : extractWhatsAppFromInternalEmail(decoded.email) || undefined;
+      const referredByCode =
+        typeof req.body?.referredByCode === "string"
+          ? req.body.referredByCode.trim().toLowerCase()
+          : "";
 
       const synced = await syncRegisteredUserAccount({
         env: getServerAdminEnv(),
         email: decoded.email,
         name: rawFullName,
         uid: decoded.uid,
+        whatsapp,
         intent,
         firestoreAuth: {
           projectId: firebaseConfig.projectId,
@@ -2369,6 +2379,21 @@ Include:
             BLOCKED_OR_DELETED_ACCOUNT_MESSAGE,
         });
         return;
+      }
+
+      if (referredByCode && (intent === "register" || intent === "login" || intent === "session")) {
+        try {
+          await recordBuyerAffiliateAttributionInStore({
+            env: getServerAdminEnv(),
+            buyerEmail: decoded.email,
+            buyerUid: decoded.uid,
+            buyerName: rawFullName,
+            buyerWhatsapp: whatsapp,
+            partnerCode: referredByCode,
+          });
+        } catch {
+          // non-fatal attribution sync
+        }
       }
 
       res.json({
@@ -2784,12 +2809,18 @@ Include:
 
       const referredByCode =
         typeof req.body?.referredByCode === "string" ? req.body.referredByCode : undefined;
+      const rawWa =
+        typeof req.body?.partnerWhatsapp === "string" ? req.body.partnerWhatsapp.trim() : "";
+      const partnerWhatsapp = isValidWhatsApp628(rawWa)
+        ? rawWa
+        : extractWhatsAppFromInternalEmail(decoded.email) || undefined;
 
       const result = await registerAffiliatePartnerInStore({
         env: getServerAdminEnv(),
         partnerCode,
         partnerUid: decoded.uid,
         partnerEmail: decoded.email.trim().toLowerCase(),
+        partnerWhatsapp,
         partnerName,
         referredByCode,
       });
@@ -2828,11 +2859,18 @@ Include:
           ? req.body.buyerName
           : decoded.name;
 
+      const rawWa =
+        typeof req.body?.buyerWhatsapp === "string" ? req.body.buyerWhatsapp.trim() : "";
+      const buyerWhatsapp = isValidWhatsApp628(rawWa)
+        ? rawWa
+        : extractWhatsAppFromInternalEmail(decoded.email) || undefined;
+
       const result = await recordBuyerAffiliateAttributionInStore({
         env: getServerAdminEnv(),
         buyerEmail: decoded.email.trim().toLowerCase(),
         buyerUid: decoded.uid,
         buyerName,
+        buyerWhatsapp,
         partnerCode,
         pendingPlanId:
           typeof req.body?.pendingPlanId === "string" ? req.body.pendingPlanId : undefined,
