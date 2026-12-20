@@ -1675,7 +1675,8 @@ export interface AdminActivateAffiliateCommission {
 export async function activateUserPremiumViaAdmin(
   token: string,
   params: {
-    email: string;
+    email?: string;
+    whatsapp?: string;
     durationDays: AdminDurationDays;
     planId?: SubscriptionPlanId;
     name?: string;
@@ -1689,7 +1690,8 @@ export async function activateUserPremiumViaAdmin(
   affiliateCommission?: AdminActivateAffiliateCommission | null;
   message: string;
 }> {
-  const cleanEmail = params.email.trim().toLowerCase();
+  const cleanEmail = (params.email || "").trim().toLowerCase();
+  const cleanWhatsapp = (params.whatsapp || "").trim().replace(/[\s-]+/g, "");
   const res = await fetch(buildApiUrl("/api/admin/activate"), {
     method: "POST",
     headers: {
@@ -1698,7 +1700,8 @@ export async function activateUserPremiumViaAdmin(
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({
-      email: cleanEmail,
+      ...(cleanEmail ? { email: cleanEmail } : {}),
+      ...(cleanWhatsapp ? { whatsapp: cleanWhatsapp } : {}),
       durationDays: params.durationDays,
       planId: params.planId || undefined,
       name: params.name?.trim() || undefined,
@@ -1713,7 +1716,7 @@ export async function activateUserPremiumViaAdmin(
     affiliateCommission?: AdminActivateAffiliateCommission | null;
     message: string;
   }>(res);
-  notifyAdminSyncChannel("admin-updated", cleanEmail);
+  notifyAdminSyncChannel("admin-updated", data.user?.email || cleanEmail || cleanWhatsapp);
   return data;
 }
 

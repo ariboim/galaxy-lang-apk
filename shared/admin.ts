@@ -17,6 +17,7 @@ import {
 import {
   extractWhatsAppFromInternalEmail,
   isValidWhatsApp628,
+  whatsappToInternalEmail,
 } from "./whatsapp.ts";
 
 import {
@@ -31,7 +32,7 @@ import {
 } from "./familyPack.ts";
 import type { FamilyPackStatusPayload, FamilyRole } from "../src/types.ts";
 
-export type AdminDurationDays = 30 | 60 | 180 | 365;
+export type AdminDurationDays = 30 | 60 | 90 | 180 | 365;
 
 export interface AdminManagedUser {
   id: string;
@@ -176,7 +177,7 @@ function toIsoOrNull(ms: number | null): string | null {
 }
 
 export function isValidAdminDuration(days: unknown): days is AdminDurationDays {
-  return days === 30 || days === 60 || days === 180 || days === 365;
+  return days === 30 || days === 60 || days === 90 || days === 180 || days === 365;
 }
 
 export function durationToPlanId(
@@ -186,6 +187,7 @@ export function durationToPlanId(
   if (requestedPlanId === "family_30_days") return "family_30_days";
   if (durationDays === 30) return "30_days";
   if (durationDays === 60) return "60_days";
+  if (durationDays === 90) return "90_days";
   if (durationDays === 180) return "180_days";
   return "365_days";
 }
@@ -4134,6 +4136,75 @@ export async function listAdminManagedUsers(env: AdminEnv): Promise<{
     users,
     storageMode: fetchedSuccess || authAdminSucceeded ? "supabase" : "memory",
     supabaseError,
+  };
+}
+
+export async function resolveAdminActivationEmailByIdentifier(params: {
+  env: AdminEnv;
+  email?: string;
+  whatsapp?: string;
+}): Promise<{
+  email: string;
+  whatsapp?: string;
+  matchedUser?: AdminManagedUser;
+} | null> {
+  const rawEmail = (params.email || "").trim().toLowerCase();
+  const rawWa = (params.whatsapp || "").trim().replace(/[\s-]+/g, "");
+
+  if (rawEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+    const waFromEmail = extractWhatsAppFromInternalEmail(rawEmail);
+    return {
+      email: rawEmail,
+      ...(waFromEmail ? { whatsapp: waFromEmail } : isValidWhatsApp628(rawWa) ? { whatsapp: rawWa } : {}),
+    };
+  }
+
+  if (!isValidWhatsApp628(rawWa)) {
+    return null;
+  }
+
+  const aliasEmail = whatsappToInternalEmail(rawWa);
+  // 1. Check in-memory user map first (match explicit whatsapp field OR internal alias)
+  for (const user of fallbackAdminUsersMap.values()) {
+    const uEmail = user.email.trim().toLowerCase();
+    const uWa = (user.whatsapp || "").trim() || extractWhatsAppFromInternalEmail(uEmail);
+    if (uWa === rawWa || uEmail === aliasEmail) {
+      return { email: uEmail, whatsapp: rawWa, matchedUser: user };
+    }
+  }
+
+  // 2. Check Supabase rows by whatsapp column or internal alias email
+  const sb = getSupabaseConfig(params.env);
+  if (sb.configured) {
+    const headers: Record<string, string> = {
+      apikey: sb.serviceKey,
+      Authorization: `Bearer ${sb.serviceKey}`,
+      Accept: "application/json",
+    };
+    try {
+      const table = (await resolveAvailableSupabaseUsersTable(sb)) || sb.tableName;
+      for (const queryUrl of [
+        `${sb.baseUrl}/rest/v1/${table}?whatsapp=eq.${encodeURIComponent(rawWa)}&limit=1`,
+        `${sb.baseUrl}/rest/v1/${table}?${sb.emailCol}=ilike.${encodeURIComponent(escapePostgrestIlikeExact(aliasEmail))}&limit=1`,
+      ]) {
+        const res = await fetchWithTimeout(queryUrl, { method: "GET", headers });
+        if (!res.ok) continue;
+        const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
+        if (Array.isArray(rows) && rows.length > 0) {
+          const matched = normalizeSupabaseRow(rows[0], sb.emailCol, Date.now());
+          if (matched) {
+            return { email: matched.email, whatsapp: rawWa, matchedUser: matched };
+          }
+        }
+      }
+    } catch {
+      // Fall back cleanly to synthetic internal auth email alias
+    }
+  }
+
+  return {
+    email: aliasEmail,
+    whatsapp: rawWa,
   };
 }
 

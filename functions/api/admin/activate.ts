@@ -1,6 +1,7 @@
 import {
   activateUserPremiumByAdmin,
   isValidAdminDuration,
+  resolveAdminActivationEmailByIdentifier,
   verifyAdminSessionToken,
   type AdminEnv,
 } from "../../../shared/admin";
@@ -65,28 +66,43 @@ export async function onRequest(context: AdminActivateContext): Promise<Response
     const body = rawText.trim()
       ? (JSON.parse(rawText) as {
           email?: unknown;
+          whatsapp?: unknown;
           durationDays?: unknown;
           name?: unknown;
           planId?: unknown;
           promoCode?: unknown;
         })
       : {};
-    const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    const rawEmail = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    const rawWhatsapp = typeof body.whatsapp === "string" ? body.whatsapp.trim() : "";
+    const resolvedTarget = await resolveAdminActivationEmailByIdentifier({
+      env,
+      email: rawEmail,
+      whatsapp: rawWhatsapp,
+    });
+    const email = resolvedTarget?.email || "";
     const durationDays = Number(body.durationDays);
-    const name = typeof body.name === "string" ? body.name.trim() : undefined;
+    const name =
+      (typeof body.name === "string" ? body.name.trim() : "") ||
+      resolvedTarget?.matchedUser?.name ||
+      undefined;
     const planId = body.planId === "family_30_days" ? "family_30_days" : undefined;
     const promoCode =
       typeof body.promoCode === "string" && body.promoCode.trim()
         ? body.promoCode.trim()
         : undefined;
 
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return jsonRes(400, { ok: false, error: "Format email pengguna tidak valid." }, request);
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return jsonRes(
+        400,
+        { ok: false, error: "Nomor WhatsApp (awalan 628) atau format email pengguna tidak valid." },
+        request
+      );
     }
     if (!isValidAdminDuration(durationDays)) {
       return jsonRes(
         400,
-        { ok: false, error: "Durasi aktivasi harus 30, 60, 180, atau 365 hari." },
+        { ok: false, error: "Durasi aktivasi harus 30, 60, 90, 180, atau 365 hari." },
         request
       );
     }

@@ -1,23 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
+  Calendar,
   Check,
   CheckCircle2,
   Clock,
   Copy,
   Crown,
-  Edit3,
   LayoutDashboard,
   Mail,
   MessageCircle,
+  RefreshCw,
+  Smartphone,
+  User,
   UserCheck,
 } from "lucide-react";
 import { getMayarPlan } from "../../shared/mayar";
+import {
+  buildMayarAdminWaConfirmationMessage,
+  buildWhatsAppChatUrl,
+  extractWhatsAppFromInternalEmail,
+  isValidWhatsApp628,
+  isWhatsAppInternalEmail,
+  validateWhatsApp628Input,
+} from "../../shared/whatsapp";
 import { resolveAffiliatePartnerDisplayName } from "../services/affiliateService";
 import { verifyMayarPaymentWithServer } from "../services/userAccountService";
 import type { GalaxyPass, LanguageItem } from "../types";
 import {
-  buildPaymentConfirmationMessage,
   captureReferralFromUrl,
   formatPartnerFallbackName,
   readCapturedReferralInfo,
@@ -30,6 +41,8 @@ interface PaymentConfirmationPageProps {
   hasActivePass: boolean;
   galaxyPass: GalaxyPass | null;
   authUserEmail?: string | null;
+  authUserName?: string | null;
+  authUserWhatsapp?: string | null;
   onActivatePass: (
     pass: GalaxyPass,
     mayarMeta?: { mayarTransactionId?: string; mayarCustomerId?: string }
@@ -40,11 +53,42 @@ interface PaymentConfirmationPageProps {
 
 const ADMIN_WHATSAPP_NUMBER = "6289673686625";
 
+const PACKAGE_OPTIONS = [
+  { value: "30_days", label: "1 Bulan (30 Hari)" },
+  { value: "60_days", label: "2 Bulan (60 Hari)" },
+  { value: "90_days", label: "3 Bulan (90 Hari)" },
+  { value: "180_days", label: "6 Bulan (180 Hari)" },
+  { value: "365_days", label: "1 Tahun (365 Hari)" },
+  { value: "family_30_days", label: "Family Pack (1 Bulan / 6 Akun)" },
+] as const;
+
+function resolveInitialPackageLabel(rawPlan?: string): string {
+  const clean = (rawPlan || "").trim().toLowerCase();
+  if (clean === "family_30_days" || clean.includes("family")) {
+    return "Family Pack (1 Bulan / 6 Akun)";
+  }
+  if (clean === "365_days" || clean.includes("365") || clean.includes("tahun")) {
+    return "1 Tahun (365 Hari)";
+  }
+  if (clean === "180_days" || clean.includes("180") || clean.includes("6 bulan")) {
+    return "6 Bulan (180 Hari)";
+  }
+  if (clean === "90_days" || clean.includes("90") || clean.includes("3 bulan")) {
+    return "3 Bulan (90 Hari)";
+  }
+  if (clean === "60_days" || clean.includes("60") || clean.includes("2 bulan")) {
+    return "2 Bulan (60 Hari)";
+  }
+  return "1 Bulan (30 Hari)";
+}
+
 function readConfirmationQueryParams() {
   if (typeof window === "undefined") {
     return {
       status: "",
       email: "",
+      whatsapp: "",
+      name: "",
       transactionId: "",
       orderRef: "",
       plan: "",
@@ -64,6 +108,8 @@ function readConfirmationQueryParams() {
     email: (params.get("email") || params.get("customer_email") || "")
       .trim()
       .toLowerCase(),
+    whatsapp: (params.get("whatsapp") || params.get("wa") || params.get("phone") || "").trim(),
+    name: (params.get("name") || params.get("customer_name") || "").trim(),
     transactionId: (
       params.get("transaction_id") ||
       params.get("tx_id") ||
@@ -107,6 +153,8 @@ export function PaymentConfirmationPage({
   hasActivePass,
   galaxyPass,
   authUserEmail,
+  authUserName,
+  authUserWhatsapp,
   onActivatePass,
   onNavigateDashboard,
   onNavigateHome,
@@ -114,7 +162,7 @@ export function PaymentConfirmationPage({
   const queryParams = useMemo(() => readConfirmationQueryParams(), []);
   const pendingCheckout = useMemo(() => readPendingMayarCheckout(), []);
 
-  const detectedEmail = useMemo(() => {
+  const detectedAuthEmail = useMemo(() => {
     return (
       queryParams.email ||
       (authUserEmail ? authUserEmail.trim().toLowerCase() : "") ||
@@ -123,6 +171,52 @@ export function PaymentConfirmationPage({
       ""
     );
   }, [authUserEmail, galaxyPass?.customerEmail, pendingCheckout?.email, queryParams.email]);
+
+  const detectedWhatsapp = useMemo(() => {
+    const candidates = [
+      authUserWhatsapp,
+      pendingCheckout?.whatsapp,
+      queryParams.whatsapp,
+      extractWhatsAppFromInternalEmail(authUserEmail),
+      extractWhatsAppFromInternalEmail(pendingCheckout?.email),
+      extractWhatsAppFromInternalEmail(queryParams.email),
+    ];
+    for (const item of candidates) {
+      const clean = (item || "").trim().replace(/[\s-]+/g, "");
+      if (isValidWhatsApp628(clean)) return clean;
+    }
+    return "";
+  }, [
+    authUserEmail,
+    authUserWhatsapp,
+    pendingCheckout?.email,
+    pendingCheckout?.whatsapp,
+    queryParams.email,
+    queryParams.whatsapp,
+  ]);
+
+  const detectedRealMayarEmail = useMemo(() => {
+    const queryEmail = queryParams.email;
+    if (queryEmail && !isWhatsAppInternalEmail(queryEmail)) return queryEmail;
+    const authEmail = (authUserEmail || "").trim().toLowerCase();
+    if (authEmail && !isWhatsAppInternalEmail(authEmail)) return authEmail;
+    const pendingEmail = (pendingCheckout?.email || "").trim().toLowerCase();
+    if (pendingEmail && !isWhatsAppInternalEmail(pendingEmail)) return pendingEmail;
+    return "";
+  }, [authUserEmail, pendingCheckout?.email, queryParams.email]);
+
+  const detectedName = useMemo(() => {
+    return (
+      (authUserName || "").trim() ||
+      (pendingCheckout?.userName || "").trim() ||
+      queryParams.name ||
+      ""
+    );
+  }, [authUserName, pendingCheckout?.userName, queryParams.name]);
+
+  const initialPackageLabel = useMemo(() => {
+    return resolveInitialPackageLabel(queryParams.plan || pendingCheckout?.planId);
+  }, [pendingCheckout?.planId, queryParams.plan]);
 
   const initialReferral = useMemo(() => {
     try {
@@ -141,20 +235,37 @@ export function PaymentConfirmationPage({
     }
   }, []);
 
-  const [emailValue, setEmailValue] = useState(detectedEmail);
+  const [buyerName, setBuyerName] = useState(detectedName);
+  const [waValue, setWaValue] = useState(detectedWhatsapp);
+  const [waConvertedNote, setWaConvertedNote] = useState(false);
+  const [packageLabel, setPackageLabel] = useState(initialPackageLabel);
+  const [mayarEmailValue, setMayarEmailValue] = useState(detectedRealMayarEmail);
   const [salesPromoName, setSalesPromoName] = useState(initialReferral.partnerName);
   const [detectedReferralCode, setDetectedReferralCode] = useState(initialReferral.code);
-  const [editingEmail, setEditingEmail] = useState(!detectedEmail);
   const [copiedMessage, setCopiedMessage] = useState(false);
   const [autoActivatedNow, setAutoActivatedNow] = useState(false);
   const hasEditedSalesRef = useRef(false);
+  const hasEditedNameRef = useRef(false);
+  const hasEditedWaRef = useRef(false);
+  const hasEditedEmailRef = useRef(false);
 
   useEffect(() => {
-    if (detectedEmail && !emailValue) {
-      setEmailValue(detectedEmail);
-      setEditingEmail(false);
+    if (detectedName && !hasEditedNameRef.current && !buyerName) {
+      setBuyerName(detectedName);
     }
-  }, [detectedEmail, emailValue]);
+  }, [buyerName, detectedName]);
+
+  useEffect(() => {
+    if (detectedWhatsapp && !hasEditedWaRef.current && !waValue) {
+      setWaValue(detectedWhatsapp);
+    }
+  }, [detectedWhatsapp, waValue]);
+
+  useEffect(() => {
+    if (detectedRealMayarEmail && !hasEditedEmailRef.current && !mayarEmailValue) {
+      setMayarEmailValue(detectedRealMayarEmail);
+    }
+  }, [detectedRealMayarEmail, mayarEmailValue]);
 
   useEffect(() => {
     let cancelled = false;
@@ -182,7 +293,7 @@ export function PaymentConfirmationPage({
 
   // Silent check so if Mayar webhook / Admin already activated the account, sync locally too
   useEffect(() => {
-    if (hasActivePass || (!detectedEmail && !queryParams.transactionId)) return;
+    if (hasActivePass || (!detectedAuthEmail && !queryParams.transactionId)) return;
     let cancelled = false;
     void verifyMayarPaymentWithServer({
       planId: queryParams.plan || pendingCheckout?.planId,
@@ -191,7 +302,7 @@ export function PaymentConfirmationPage({
       orderRef: queryParams.orderRef || pendingCheckout?.orderRef,
       startedAt: pendingCheckout?.startedAt,
       transactionId: queryParams.transactionId || undefined,
-      email: detectedEmail || undefined,
+      email: detectedAuthEmail || undefined,
       timeoutMs: 6000,
     })
       .then((res) => {
@@ -209,7 +320,7 @@ export function PaymentConfirmationPage({
               Date.now() + (res.durationDays || plan.durationDays) * 24 * 60 * 60 * 1000,
             orderRef: res.orderRef || queryParams.orderRef || "MAYAR",
             paymentMethod: res.paymentMethod || "Mayar",
-            customerEmail: res.customerEmail || detectedEmail || undefined,
+            customerEmail: res.customerEmail || detectedAuthEmail || undefined,
             planId: plan.id,
             planLabel: res.plan || plan.label,
             durationDays: res.durationDays || plan.durationDays,
@@ -236,7 +347,7 @@ export function PaymentConfirmationPage({
   }, [
     activeLanguage.code,
     activeLanguage.name,
-    detectedEmail,
+    detectedAuthEmail,
     hasActivePass,
     onActivatePass,
     pendingCheckout,
@@ -245,15 +356,28 @@ export function PaymentConfirmationPage({
     queryParams.transactionId,
   ]);
 
-  const cleanEmailForMessage = emailValue.trim().toLowerCase();
+  const cleanWaInput = waValue.trim().replace(/[\s-]+/g, "");
+  const waValidation = useMemo(() => {
+    if (!cleanWaInput) return null;
+    return validateWhatsApp628Input(cleanWaInput);
+  }, [cleanWaInput]);
+
+  const cleanMayarEmail = mayarEmailValue.trim().toLowerCase();
   const cleanSalesPromo = salesPromoName.trim();
-  const whatsappMessage = buildPaymentConfirmationMessage({
-    email: cleanEmailForMessage,
+  const whatsappMessage = buildMayarAdminWaConfirmationMessage({
+    name: buyerName,
+    whatsapp: waValidation?.valid ? waValidation.normalized : cleanWaInput || "-",
+    packageLabel,
+    mayarEmail: cleanMayarEmail,
     partnerName: cleanSalesPromo,
   });
-  const whatsappUrl = `https://wa.me/${ADMIN_WHATSAPP_NUMBER}?text=${encodeURIComponent(whatsappMessage)}`;
+
+  const whatsappUrl =
+    buildWhatsAppChatUrl(ADMIN_WHATSAPP_NUMBER, whatsappMessage) ||
+    `https://wa.me/${ADMIN_WHATSAPP_NUMBER}?text=${encodeURIComponent(whatsappMessage)}`;
+
   const wibInfo = useMemo(() => getCurrentWibTimeInfo(), []);
-  const canOpenWhatsApp = Boolean(cleanEmailForMessage);
+  const canOpenWhatsApp = Boolean(waValidation?.valid);
 
   const handleCopyMessage = async () => {
     try {
@@ -309,7 +433,7 @@ export function PaymentConfirmationPage({
             </h1>
 
             <p className="text-sm text-slate-600 leading-relaxed">
-              Terima kasih telah menyelesaikan transaksi di Mayar. Silakan konfirmasi pembayaran Anda kepada admin melalui WhatsApp agar paket premium dapat segera diaktifkan pada akun Superlingo Anda.
+              Di halaman Mayar Anda tetap bisa memakai email aktif untuk menerima struk. Lengkapi nomor WhatsApp akun Anda (<span className="font-bold text-slate-800">format 628...</span>) di bawah lalu kirim konfirmasi ke Admin agar paket Premium segera diaktifkan.
             </p>
           </div>
 
@@ -319,7 +443,7 @@ export function PaymentConfirmationPage({
               <div className="space-y-1 text-xs sm:text-sm text-emerald-900">
                 <p className="font-extrabold">Paket Premium Sudah Aktif</p>
                 <p>
-                  Akun Anda ({cleanEmailForMessage || "sesi aktif"}) sudah berstatus Premium Active
+                  Akun Anda ({detectedWhatsapp || detectedRealMayarEmail || "sesi aktif"}) sudah berstatus Premium Active
                   {galaxyPass?.expiresAt
                     ? ` hingga ${new Date(galaxyPass.expiresAt).toLocaleDateString("id-ID", {
                         day: "numeric",
@@ -333,53 +457,130 @@ export function PaymentConfirmationPage({
             </div>
           )}
 
-          {/* 2. Email Terdeteksi Otomatis */}
-          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs font-bold text-slate-600">
-                <Mail className="w-4 h-4 text-sky-600 shrink-0" />
-                <span>
-                  {detectedEmail ? "Email Terdeteksi Otomatis" : "Email Akun / Pembayaran Mayar"}
-                </span>
-              </div>
+          {/* 2. Form Data Konfirmasi (Kunci Aktivasi Nomor WA 628...) */}
+          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5 space-y-4">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="confirm-buyer-name"
+                className="flex items-center gap-2 text-xs font-bold text-slate-700"
+              >
+                <User className="w-4 h-4 text-sky-600 shrink-0" />
+                <span>Nama Lengkap</span>
+              </label>
+              <input
+                id="confirm-buyer-name"
+                type="text"
+                value={buyerName}
+                onChange={(e) => {
+                  hasEditedNameRef.current = true;
+                  setBuyerName(e.target.value);
+                }}
+                maxLength={100}
+                placeholder="Contoh: Ari Pratama"
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-900 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+              />
+            </div>
 
-              {!editingEmail && (
-                <button
-                  type="button"
-                  onClick={() => setEditingEmail(true)}
-                  className="text-xs font-bold text-sky-700 hover:text-sky-900 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                  <span>Ubah</span>
-                </button>
+            <div className="space-y-2">
+              <label
+                htmlFor="confirm-wa-number"
+                className="flex items-center gap-2 text-xs font-bold text-slate-700"
+              >
+                <Smartphone className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>No. WA Akun Superlingo (Wajib format 628...)</span>
+              </label>
+              <input
+                id="confirm-wa-number"
+                type="tel"
+                inputMode="numeric"
+                value={waValue}
+                onChange={(e) => {
+                  hasEditedWaRef.current = true;
+                  setWaConvertedNote(false);
+                  setWaValue(e.target.value.replace(/[\s-]+/g, ""));
+                }}
+                placeholder="Contoh: 6289673686625"
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900 tabular-nums focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+              />
+
+              {waConvertedNote && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 flex items-start gap-2 text-xs text-emerald-900">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>
+                    Nomor telah disesuaikan ke format <span className="font-bold">628...</span>. Pastikan nomor ini sama dengan nomor yang terdaftar di akun Superlingo Anda.
+                  </span>
+                </div>
+              )}
+
+              {waValidation && !waValidation.valid && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2 text-xs text-amber-950">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <p className="leading-relaxed font-medium">{waValidation.message}</p>
+                  </div>
+                  {waValidation.suggested628 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        hasEditedWaRef.current = true;
+                        setWaValue(waValidation.suggested628!);
+                        setWaConvertedNote(true);
+                      }}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Ubah ke {waValidation.suggested628}</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
 
-            {editingEmail ? (
-              <div className="space-y-2">
-                <input
-                  type="email"
-                  value={emailValue}
-                  onChange={(e) => setEmailValue(e.target.value)}
-                  placeholder="Masukkan email akun / pembayaran Mayar Anda"
-                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-900 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
-                />
-                <p className="text-xs text-slate-500">
-                  Pastikan email sama dengan email yang Anda gunakan saat mendaftar di Superlingo &amp; membayar di Mayar.
-                </p>
-              </div>
-            ) : (
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-base font-extrabold text-slate-900 break-all">
-                  {cleanEmailForMessage}
-                </p>
-                {queryParams.status && (
-                  <span className="text-xs font-semibold text-emerald-700 shrink-0">
-                    Status: {queryParams.status}
-                  </span>
-                )}
-              </div>
-            )}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="confirm-package-label"
+                className="flex items-center gap-2 text-xs font-bold text-slate-700"
+              >
+                <Calendar className="w-4 h-4 text-sky-600 shrink-0" />
+                <span>Paket / Durasi</span>
+              </label>
+              <select
+                id="confirm-package-label"
+                value={packageLabel}
+                onChange={(e) => setPackageLabel(e.target.value)}
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+              >
+                {PACKAGE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.label}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="confirm-mayar-email"
+                className="flex items-center gap-2 text-xs font-bold text-slate-700"
+              >
+                <Mail className="w-4 h-4 text-slate-500 shrink-0" />
+                <span>Email di Mayar (Opsional, jika berbeda)</span>
+              </label>
+              <input
+                id="confirm-mayar-email"
+                type="email"
+                value={mayarEmailValue}
+                onChange={(e) => {
+                  hasEditedEmailRef.current = true;
+                  setMayarEmailValue(e.target.value);
+                }}
+                placeholder="Contoh: emailstruk@gmail.com"
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-900 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+              />
+              <p className="text-[11px] text-slate-500">
+                Boleh dikosongkan. Jika Anda memakai email aktif di Mayar untuk menerima struk, isi agar admin mudah mencocokkan bukti bayar.
+              </p>
+            </div>
 
             <div className="pt-3 border-t border-slate-200/80 space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -408,11 +609,6 @@ export function PaymentConfirmationPage({
                 placeholder="Masukkan nama sales / mitra (jika ada)"
                 className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
               />
-              <p className="text-xs text-slate-500">
-                {detectedReferralCode
-                  ? "Nama Sales/Mitra terisi otomatis dari link afiliasi dan langsung masuk ke format pesan konfirmasi."
-                  : "Jika diisi atau berasal dari link mitra, nama Sales/Mitra otomatis tercatat dalam template pesan konfirmasi admin."}
-              </p>
             </div>
           </div>
 
@@ -432,14 +628,13 @@ export function PaymentConfirmationPage({
             </p>
           </div>
 
-          {/* 4. Tombol Utama Konfirmasi ke Admin via WhatsApp */}
+          {/* 4. Tombol Utama Konfirmasi Admin via WhatsApp */}
           <div className="space-y-3">
             <div className="rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600 leading-relaxed">
-              <p className="font-semibold text-slate-700 mb-1">Format pesan otomatis:</p>
-              <p className="italic text-slate-800 break-words">&ldquo;{whatsappMessage}&rdquo;</p>
-              <p className="mt-2 font-bold italic text-slate-800">
-                sertakan bukti transfer/screenshot pembayaran saat konfirmasi ke admin
-              </p>
+              <p className="font-semibold text-slate-700 mb-1.5">Format pesan otomatis:</p>
+              <pre className="whitespace-pre-wrap font-sans text-slate-800 break-words leading-relaxed">
+                {whatsappMessage}
+              </pre>
             </div>
 
             {canOpenWhatsApp ? (
@@ -450,16 +645,16 @@ export function PaymentConfirmationPage({
                 className="w-full min-h-[50px] px-5 py-3 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white text-sm font-extrabold border-b-4 border-[#166534] active:translate-y-0.5 transition-all flex items-center justify-center gap-2.5"
               >
                 <MessageCircle className="w-5 h-5 shrink-0" />
-                <span>Konfirmasi ke Admin via WhatsApp</span>
+                <span>Konfirmasi Admin via WhatsApp</span>
               </a>
             ) : (
               <button
                 type="button"
-                onClick={() => setEditingEmail(true)}
+                onClick={() => document.getElementById("confirm-wa-number")?.focus()}
                 className="w-full min-h-[50px] px-5 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer"
               >
-                <Mail className="w-4 h-4 shrink-0" />
-                <span>Isi Email Pembayaran untuk Lanjut ke WhatsApp</span>
+                <Smartphone className="w-4 h-4 shrink-0" />
+                <span>Isi No. WA Akun (628...) untuk Lanjut ke WhatsApp</span>
               </button>
             )}
 

@@ -2569,6 +2569,8 @@ export default function App() {
           hasActivePass={hasActivePass}
           galaxyPass={galaxyPass}
           authUserEmail={authUser?.email}
+          authUserName={userProfile?.fullName || authUser?.displayName || ""}
+          authUserWhatsapp={userProfile?.whatsapp || ""}
           onActivatePass={handleActivatePass}
           onNavigateDashboard={() => navigateAppRoute("/dashboard", "dashboard")}
           onNavigateHome={() => navigateAppRoute("/", "journey")}
@@ -3626,6 +3628,7 @@ export default function App() {
           userUid={authUser?.uid}
           userEmail={authUser?.email || ""}
           userName={userProfile?.fullName || authUser?.displayName || ""}
+          userWhatsapp={userProfile?.whatsapp || ""}
           onRequireAuth={() => {
             handleCloseCheckout();
             setActiveTab("dashboard");

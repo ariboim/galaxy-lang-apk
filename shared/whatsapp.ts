@@ -192,3 +192,91 @@ export function buildWhatsAppChatUrl(
   }
   return `https://wa.me/${clean}`;
 }
+
+export function resolveAdminQuickActivationInput(raw: string):
+  | { ok: true; kind: "whatsapp"; whatsapp: string; fallbackEmail: string }
+  | { ok: true; kind: "email"; email: string }
+  | { ok: false; validation: WhatsAppValidationResult } {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      validation: {
+        valid: false,
+        normalized: "",
+        reason: "empty",
+        message: "Tempel nomor WhatsApp pembeli (awalan 628) atau email akun lama.",
+      },
+    };
+  }
+
+  if (trimmed.includes("@")) {
+    const emailLower = trimmed.toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLower)) {
+      return {
+        ok: false,
+        validation: {
+          valid: false,
+          normalized: "",
+          reason: "has_invalid_chars",
+          message: "Format email lama tidak valid. Pastikan alamat email benar atau gunakan nomor WA awalan 628.",
+        },
+      };
+    }
+    const aliasWa = extractWhatsAppFromInternalEmail(emailLower);
+    if (aliasWa) {
+      return {
+        ok: true,
+        kind: "whatsapp",
+        whatsapp: aliasWa,
+        fallbackEmail: emailLower,
+      };
+    }
+    return { ok: true, kind: "email", email: emailLower };
+  }
+
+  // Auto-strip spaces and hyphens for admin paste convenience before validating 628 format
+  const compact = trimmed.replace(/[\s-]+/g, "");
+  const check = validateWhatsApp628Input(compact);
+  if (!check.valid) {
+    return { ok: false, validation: check };
+  }
+
+  return {
+    ok: true,
+    kind: "whatsapp",
+    whatsapp: check.normalized,
+    fallbackEmail: whatsappToInternalEmail(check.normalized),
+  };
+}
+
+export function buildMayarAdminWaConfirmationMessage(params: {
+  name?: string | null;
+  whatsapp?: string | null;
+  packageLabel?: string | null;
+  mayarEmail?: string | null;
+  partnerName?: string | null;
+}): string {
+  const cleanName = (params.name || "").trim().replace(/\s+/g, " ") || "-";
+  const cleanWa = (params.whatsapp || "").trim() || "-";
+  const cleanPackage = (params.packageLabel || "").trim() || "1 Bulan";
+  const cleanMayarEmail = (params.mayarEmail || "").trim().toLowerCase();
+  const cleanPartner = (params.partnerName || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, 100);
+
+  const lines = [
+    "Halo Admin Superlingo, saya sudah melakukan pembayaran via Mayar. Mohon aktivasi akun Premium saya:",
+    `- Nama: ${cleanName}`,
+    `- No. WA Akun: ${cleanWa}`,
+    `- Paket / Durasi: ${cleanPackage}`,
+    `- Email di Mayar (opsional): ${cleanMayarEmail || "-"}`,
+  ];
+  if (cleanPartner) {
+    lines.push(`- Sales / Mitra: ${cleanPartner}`);
+  }
+  lines.push("(Saya lampirkan bukti pembayaran)");
+  return lines.join("\n");
+}
+

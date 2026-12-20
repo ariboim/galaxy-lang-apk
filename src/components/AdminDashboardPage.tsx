@@ -60,6 +60,11 @@ import type {
   ClubChannelType,
   SubscriptionPlanId,
 } from "../types";
+import {
+  extractWhatsAppFromInternalEmail,
+  isWhatsAppInternalEmail,
+  resolveAdminQuickActivationInput,
+} from "../../shared/whatsapp";
 import { formatIdrCurrency } from "../utils/affiliateReferral";
 import { playClubMessageSound } from "../utils/notificationSound";
 import { AdminAffiliateRecapSection } from "./AdminAffiliateRecapSection";
@@ -74,7 +79,7 @@ interface AdminDashboardPageProps {
   onNavigateHome: () => void;
 }
 
-type AdminActivationChoice = "30" | "60" | "180" | "365" | "family_30_days";
+type AdminActivationChoice = "30" | "60" | "90" | "180" | "365" | "family_30_days";
 
 const DURATION_OPTIONS: {
   value: AdminActivationChoice;
@@ -82,10 +87,11 @@ const DURATION_OPTIONS: {
   planId?: SubscriptionPlanId;
   label: string;
 }[] = [
-  { value: "30", days: 30, label: "30 Hari" },
-  { value: "60", days: 60, label: "60 Hari" },
-  { value: "180", days: 180, label: "180 Hari" },
-  { value: "365", days: 365, label: "365 Hari" },
+  { value: "30", days: 30, label: "30 Hari (1 Bulan)" },
+  { value: "60", days: 60, label: "60 Hari (2 Bulan)" },
+  { value: "90", days: 90, label: "90 Hari (3 Bulan)" },
+  { value: "180", days: 180, label: "180 Hari (6 Bulan)" },
+  { value: "365", days: 365, label: "365 Hari (12 Bulan / 1 Tahun)" },
   {
     value: "family_30_days",
     days: 30,
@@ -102,6 +108,7 @@ function parseActivationChoice(choice: AdminActivationChoice | undefined): {
     return { days: 30, planId: "family_30_days" };
   }
   if (choice === "60") return { days: 60 };
+  if (choice === "90") return { days: 90 };
   if (choice === "180") return { days: 180 };
   if (choice === "365") return { days: 365 };
   return { days: 30 };
@@ -414,8 +421,9 @@ export function AdminDashboardPage({
   const [unblockingEmail, setUnblockingEmail] = useState<string | null>(null);
   const [deletingEmail, setDeletingEmail] = useState<string | null>(null);
 
-  // Quick activation by email (from WhatsApp message)
+  // Quick activation by WhatsApp (628...) with legacy email fallback
   const [quickEmail, setQuickEmail] = useState("");
+  const [quickConvertedNote, setQuickConvertedNote] = useState(false);
   const [quickDuration, setQuickDuration] = useState<AdminActivationChoice>("30");
   const [quickActivating, setQuickActivating] = useState(false);
 
@@ -1121,7 +1129,8 @@ export function AdminDashboardPage({
     email: string,
     choice: AdminActivationChoice,
     name?: string,
-    isQuick = false
+    isQuick = false,
+    whatsapp?: string
   ) => {
     if (!adminToken) return;
     const cleanEmail = normalizeEmail(email);
@@ -1134,16 +1143,18 @@ export function AdminDashboardPage({
 
     try {
       const res = await activateUserPremiumViaAdmin(adminToken, {
-        email: cleanEmail,
+        ...(cleanEmail ? { email: cleanEmail } : {}),
+        ...(whatsapp ? { whatsapp } : {}),
         durationDays,
         planId,
         name,
       });
 
       const activatedUser = normalizeUserRecord(res.user);
+      const snapshotKey = activatedUser.email || cleanEmail;
       const snapshot = readAdminSessionSnapshot();
-      delete snapshot.deletedEmails[cleanEmail];
-      snapshot.mutations[cleanEmail] = {
+      delete snapshot.deletedEmails[snapshotKey];
+      snapshot.mutations[snapshotKey] = {
         user: activatedUser,
         pendingSync: Boolean(res.warning || res.storageMode === "memory"),
         mutatedAt: Date.now(),
@@ -1164,6 +1175,7 @@ export function AdminDashboardPage({
 
       if (isQuick) {
         setQuickEmail("");
+        setQuickConvertedNote(false);
       }
 
       if (
@@ -1228,15 +1240,64 @@ export function AdminDashboardPage({
     }
   };
 
+  const quickParsed = useMemo(() => {
+    if (!quickEmail.trim()) return null;
+    return resolveAdminQuickActivationInput(quickEmail);
+  }, [quickEmail]);
+
+  const quickMatchedUser = useMemo(() => {
+    if (!quickParsed || !quickParsed.ok) return null;
+    if (quickParsed.kind === "whatsapp") {
+      return (
+        users.find((u) => {
+          const uWa = (u.whatsapp || "").trim() || extractWhatsAppFromInternalEmail(u.email);
+          return uWa === quickParsed.whatsapp || normalizeEmail(u.email) === quickParsed.fallbackEmail;
+        }) || null
+      );
+    }
+    return users.find((u) => normalizeEmail(u.email) === quickParsed.email) || null;
+  }, [quickParsed, users]);
+
+  const handleQuickIdentifierChange = (raw: string) => {
+    setQuickConvertedNote(false);
+    // Automatically strip spaces and hyphens while preserving 08 / + / @ so warning or email fallback works clearly
+    const next = raw.includes("@") ? raw.trim() : raw.replace(/[\s-]+/g, "");
+    setQuickEmail(next);
+  };
+
+  const handleQuickConvertTo628 = (suggested628: string) => {
+    setQuickEmail(suggested628);
+    setQuickConvertedNote(true);
+  };
+
   const handleQuickActivateSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const clean = normalizeEmail(quickEmail);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
-      showToast("error", "Email Tidak Valid", "Masukkan alamat email pengguna yang benar.");
+    const parsed = resolveAdminQuickActivationInput(quickEmail);
+    if (!parsed.ok) {
+      showToast(
+        "error",
+        "Format Nomor WA Belum Sesuai",
+        parsed.validation.message ||
+          "Gunakan nomor WhatsApp format 628... (contoh: 6289673686625) atau email akun lama."
+      );
       return;
     }
-    const matched = users.find((u) => normalizeEmail(u.email) === clean);
-    await handleActivateUser(clean, quickDuration, matched?.name, true);
+    if (parsed.kind === "whatsapp") {
+      const matched = users.find((u) => {
+        const uWa = (u.whatsapp || "").trim() || extractWhatsAppFromInternalEmail(u.email);
+        return uWa === parsed.whatsapp || normalizeEmail(u.email) === parsed.fallbackEmail;
+      });
+      await handleActivateUser(
+        matched?.email || parsed.fallbackEmail,
+        quickDuration,
+        matched?.name,
+        true,
+        parsed.whatsapp
+      );
+      return;
+    }
+    const matched = users.find((u) => normalizeEmail(u.email) === parsed.email);
+    await handleActivateUser(parsed.email, quickDuration, matched?.name, true);
   };
 
   const handleConfirmBlockUser = async () => {
@@ -1427,9 +1488,11 @@ export function AdminDashboardPage({
       if (statusFilter === "expired" && (blocked || user.status !== "Expired")) return false;
       if (statusFilter === "blocked" && !blocked) return false;
       if (q) {
+        const uWa = (user.whatsapp || "").trim() || extractWhatsAppFromInternalEmail(user.email);
         return (
           normalizeEmail(user.email).includes(q) ||
-          user.name.trim().toLowerCase().includes(q)
+          user.name.trim().toLowerCase().includes(q) ||
+          uWa.includes(q.replace(/[\s-]+/g, ""))
         );
       }
       return true;
@@ -2007,11 +2070,11 @@ export function AdminDashboardPage({
           </div>
         </div>
 
-        {/* Quick Activation by Email */}
+        {/* Quick Activation by WhatsApp (with legacy email fallback) */}
         <section className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
             <h2 className="text-sm font-extrabold text-slate-900">
-              Aktivasi Cepat Berdasarkan Email
+              Aktivasi Cepat Berdasarkan Nomor WA
             </h2>
             <p className="text-xs text-slate-500">
               Jika status masih aktif, durasi otomatis ditambahkan dari tanggal kedaluwarsa sebelumnya.
@@ -2023,12 +2086,14 @@ export function AdminDashboardPage({
             className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
           >
             <div className="relative flex-1">
-              <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Smartphone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                type="email"
+                type="text"
+                inputMode="tel"
+                autoComplete="off"
                 value={quickEmail}
-                onChange={(e) => setQuickEmail(e.target.value)}
-                placeholder="Tempel email pembeli dari WhatsApp (contoh: user@gmail.com)"
+                onChange={(e) => handleQuickIdentifierChange(e.target.value)}
+                placeholder="Tempel nomor WA pembeli (format 628..., contoh: 6289673686625)"
                 className="w-full min-h-[42px] pl-10 pr-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-sky-500 focus:outline-none text-sm text-slate-900"
               />
             </div>
@@ -2059,6 +2124,144 @@ export function AdminDashboardPage({
               <span>Aktifkan Premium</span>
             </button>
           </form>
+
+          {quickConvertedNote && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 flex items-start gap-2 text-xs text-emerald-900">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <span>
+                Nomor sudah disesuaikan otomatis ke format <span className="font-bold">628...</span>. Pastikan data preview akun di bawah sudah sesuai sebelum menekan Aktifkan Premium.
+              </span>
+            </div>
+          )}
+
+          {quickParsed && !quickParsed.ok && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 space-y-2.5 text-xs text-amber-950">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <p className="leading-relaxed font-medium">
+                  {quickParsed.validation.message}
+                </p>
+              </div>
+              {quickParsed.validation.suggested628 && (
+                <button
+                  type="button"
+                  onClick={() => handleQuickConvertTo628(quickParsed.validation.suggested628!)}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Ubah ke {quickParsed.validation.suggested628}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {quickParsed && quickParsed.ok && (
+            <div
+              className={`rounded-xl border p-3.5 text-xs space-y-1.5 ${
+                quickMatchedUser?.isBlocked || quickMatchedUser?.status === "Diblokir"
+                  ? "border-rose-200 bg-rose-50 text-rose-900"
+                  : quickMatchedUser
+                    ? "border-sky-200 bg-sky-50/70 text-slate-800"
+                    : "border-slate-200 bg-slate-50 text-slate-700"
+              }`}
+            >
+              {quickMatchedUser ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-extrabold text-slate-900">
+                      Preview Akun Ditemukan
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                        quickMatchedUser.isBlocked || quickMatchedUser.status === "Diblokir"
+                          ? "bg-rose-100 text-rose-800"
+                          : quickMatchedUser.status === "Premium Active"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : quickMatchedUser.status === "Expired"
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-slate-200 text-slate-700"
+                      }`}
+                    >
+                      {quickMatchedUser.status}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-xs">
+                    <p>
+                      <span className="text-slate-500">Nama:</span>{" "}
+                      <span className="font-bold text-slate-900">{quickMatchedUser.name}</span>
+                    </p>
+                    <p>
+                      <span className="text-slate-500">No. WA:</span>{" "}
+                      <span className="font-bold text-slate-900 tabular-nums">
+                        {quickMatchedUser.whatsapp ||
+                          extractWhatsAppFromInternalEmail(quickMatchedUser.email) ||
+                          "Belum tersimpan"}
+                      </span>
+                    </p>
+                    <p>
+                      <span className="text-slate-500">Kedaluwarsa saat ini:</span>{" "}
+                      <span className="font-bold text-slate-900">
+                        {quickMatchedUser.expiresAt
+                          ? formatDateId(quickMatchedUser.expiresAt)
+                          : "Belum aktif"}
+                      </span>
+                    </p>
+                    <p>
+                      <span className="text-slate-500">Estimasi aktif:</span>{" "}
+                      <span className="font-bold text-emerald-800">
+                        {previewExpiryText(
+                          quickMatchedUser,
+                          parseActivationChoice(quickDuration).days
+                        )}
+                      </span>
+                    </p>
+                  </div>
+                  {!isWhatsAppInternalEmail(quickMatchedUser.email) && (
+                    <p className="text-[11px] text-slate-500">
+                      ID Akun lama: <span className="font-medium">{quickMatchedUser.email}</span>
+                    </p>
+                  )}
+                  {(quickMatchedUser.isBlocked || quickMatchedUser.status === "Diblokir") && (
+                    <p className="text-[11px] font-bold text-rose-700">
+                      Akun ini sedang diblokir. Klik &quot;Buka Blokir&quot; terlebih dahulu sebelum aktivasi.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <div className="space-y-1">
+                  <p className="font-bold text-slate-900">
+                    Preview Aktivasi Baru (Belum tampil di daftar lokal)
+                  </p>
+                  <p>
+                    {quickParsed.kind === "whatsapp" ? (
+                      <>
+                        Sistem akan mencari nomor WA{" "}
+                        <span className="font-bold tabular-nums">{quickParsed.whatsapp}</span>{" "}
+                        di server terlebih dahulu. Jika belum terdaftar, aktivasi diarahkan ke akun internal WA tersebut selama{" "}
+                        <span className="font-bold">
+                          {parseActivationChoice(quickDuration).days} hari
+                        </span>
+                        .
+                      </>
+                    ) : (
+                      <>
+                        Aktivasi fallback email lama:{" "}
+                        <span className="font-bold">{quickParsed.email}</span> selama{" "}
+                        <span className="font-bold">
+                          {parseActivationChoice(quickDuration).days} hari
+                        </span>
+                        .
+                      </>
+                    )}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          <p className="text-[11px] text-slate-400">
+            Akun lama yang belum memiliki nomor WA tetap dapat dicari memakai email terdaftar.
+          </p>
         </section>
 
         {/* Admin-Only Push Notification Test */}
@@ -2372,7 +2575,7 @@ export function AdminDashboardPage({
               </p>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
                 {users.length === 0
-                  ? "Pengguna baru yang mendaftar atau login akan muncul otomatis di sini setiap 10 detik. Anda juga dapat langsung mengaktifkan email melalui form Aktivasi Cepat di atas."
+                  ? "Pengguna baru yang mendaftar atau login akan muncul otomatis di sini setiap 10 detik. Anda juga dapat langsung mengaktifkan akun melalui form Aktivasi Cepat Nomor WA di atas."
                   : "Coba ubah kata kunci pencarian atau pilih tab filter status lainnya."}
               </p>
             </div>
@@ -2404,9 +2607,20 @@ export function AdminDashboardPage({
                       return (
                         <tr key={user.email} className="hover:bg-slate-50/70 transition-colors">
                           <td className="py-3.5 px-5 align-middle">
-                            <p className="font-bold text-slate-900 break-all">{user.email}</p>
-                            <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
+                            <p className="font-bold text-slate-900 break-all">
+                              {user.whatsapp ||
+                                extractWhatsAppFromInternalEmail(user.email) ||
+                                user.email}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-0.5">
                               <span>{user.name}</span>
+                              {user.whatsapp &&
+                                !isWhatsAppInternalEmail(user.email) && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="break-all">{user.email}</span>
+                                  </>
+                                )}
                               {user.createdAt && (
                                 <>
                                   <span aria-hidden="true">·</span>

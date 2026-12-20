@@ -292,7 +292,7 @@ export interface WelcomeEmailResult {
   messageId?: string;
 }
 
-export type AdminDurationDays = 30 | 60 | 180 | 365;
+export type AdminDurationDays = 30 | 60 | 90 | 180 | 365;
 
 export interface AdminManagedUser {
   id: string;

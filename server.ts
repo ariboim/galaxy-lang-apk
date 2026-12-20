@@ -35,6 +35,7 @@ import {
   issueAdminSessionToken,
   listAdminManagedUsers,
   removeFamilyPackMemberForUser,
+  resolveAdminActivationEmailByIdentifier,
   syncRegisteredUserAccount,
   unblockUserByAdmin,
   verifyAdminCredentials,
@@ -2554,23 +2555,36 @@ Include:
       return;
     }
 
-    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const rawEmail = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const rawWhatsapp = typeof req.body?.whatsapp === "string" ? req.body.whatsapp.trim() : "";
+    const resolvedTarget = await resolveAdminActivationEmailByIdentifier({
+      env,
+      email: rawEmail,
+      whatsapp: rawWhatsapp,
+    });
+    const email = resolvedTarget?.email || "";
     const durationDays = Number(req.body?.durationDays);
-    const name = typeof req.body?.name === "string" ? req.body.name.trim() : undefined;
+    const name =
+      (typeof req.body?.name === "string" ? req.body.name.trim() : "") ||
+      resolvedTarget?.matchedUser?.name ||
+      undefined;
     const planId = req.body?.planId === "family_30_days" ? "family_30_days" : undefined;
     const promoCode =
       typeof req.body?.promoCode === "string" && req.body.promoCode.trim()
         ? req.body.promoCode.trim()
         : undefined;
 
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      res.status(400).json({ ok: false, error: "Format email pengguna tidak valid." });
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({
+        ok: false,
+        error: "Nomor WhatsApp (awalan 628) atau format email pengguna tidak valid.",
+      });
       return;
     }
     if (!isValidAdminDuration(durationDays)) {
       res.status(400).json({
         ok: false,
-        error: "Durasi aktivasi harus 30, 60, 180, atau 365 hari.",
+        error: "Durasi aktivasi harus 30, 60, 90, 180, atau 365 hari.",
       });
       return;
     }

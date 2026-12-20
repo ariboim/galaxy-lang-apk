@@ -19,6 +19,7 @@ import {
   MAYAR_SUBSCRIPTION_PLANS,
   MAYAR_TEST_PLAN,
 } from "../../shared/mayar";
+import { extractWhatsAppFromInternalEmail } from "../../shared/whatsapp";
 import {
   buildRegular3mMayarCheckoutUrl,
   buildRegular3mWhatsAppUrl,
@@ -50,6 +51,8 @@ export interface PendingMayarCheckout {
   languageCode: string;
   languageName: string;
   email: string;
+  userName?: string;
+  whatsapp?: string;
   startedAt: number;
 }
 
@@ -63,6 +66,7 @@ interface CheckoutModalProps {
   userUid?: string;
   userEmail?: string;
   userName?: string;
+  userWhatsapp?: string;
   onRequireAuth: () => void;
   onActivatePass: (
     pass: GalaxyPass,
@@ -133,6 +137,7 @@ export function CheckoutModal({
   userUid,
   userEmail,
   userName,
+  userWhatsapp,
   onRequireAuth,
   onActivatePass,
   onOpenPaymentConfirmation,
@@ -179,9 +184,14 @@ export function CheckoutModal({
     email: userEmail,
     name: userName,
   });
+  const resolvedUserWa =
+    (userWhatsapp || "").trim() || extractWhatsAppFromInternalEmail(userEmail || "");
+  const realUserEmail =
+    userEmail && !extractWhatsAppFromInternalEmail(userEmail) ? userEmail : undefined;
   const regular3mWhatsAppUrl = buildRegular3mWhatsAppUrl({
-    email: userEmail,
+    email: realUserEmail,
     name: userName,
+    whatsapp: resolvedUserWa || undefined,
   });
   const mayarCheckoutUrl = buildMayarCheckoutUrl(selectedPlan.id, {
     email: userEmail,
@@ -202,12 +212,15 @@ export function CheckoutModal({
       .toString(36)
       .slice(-5)
       .toUpperCase()}`;
+    const resolvedWa = (userWhatsapp || "").trim() || extractWhatsAppFromInternalEmail(userEmail || "");
     const record: PendingMayarCheckout = {
       orderRef,
       planId: selectedPlan.id,
       languageCode: language.code,
       languageName: language.name,
       email: userEmail || "",
+      ...(userName ? { userName } : {}),
+      ...(resolvedWa ? { whatsapp: resolvedWa } : {}),
       startedAt: Date.now(),
     };
     try {
@@ -556,14 +569,18 @@ export function CheckoutModal({
                   </div>
                 )}
 
+                <p className="text-[11px] text-slate-600 text-center leading-relaxed bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
+                  Di halaman Mayar Anda tetap bisa memakai email aktif untuk menerima struk. Setelah bayar, wajib klik tombol Konfirmasi Admin di bawah agar akun (nomor WA 628...) segera diaktifkan.
+                </p>
+
                 <a
                   href={regular3mWhatsAppUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-full h-11 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors"
+                  className="w-full min-h-[44px] rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors"
                 >
                   <MessageCircle className="w-4 h-4 shrink-0" />
-                  <span>Konfirmasi Transfer ke Admin</span>
+                  <span>Konfirmasi Admin via WhatsApp</span>
                 </a>
               </div>
             ) : !isAuthenticated ? (
@@ -586,8 +603,7 @@ export function CheckoutModal({
                     Selesaikan &amp; Konfirmasi Pembayaran
                   </p>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Setelah menyelesaikan pembayaran di Mayar menggunakan email{" "}
-                    <span className="font-semibold text-slate-800">{userEmail}</span>, silakan konfirmasi kepada Admin melalui WhatsApp agar paket Premium segera diaktifkan.
+                    Di halaman Mayar Anda tetap bisa memakai email aktif untuk menerima struk. Setelah bayar, wajib klik tombol Konfirmasi Admin di bawah agar akun (nomor WA 628...) segera diaktifkan.
                   </p>
                   <p className="text-[11px] font-semibold text-sky-700">
                     Ref: {pendingCheckout.orderRef} ·{" "}
@@ -604,10 +620,10 @@ export function CheckoutModal({
                     <button
                       type="button"
                       onClick={onOpenPaymentConfirmation}
-                      className="flex-1 h-10 px-3 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                      <span>Konfirmasi ke Admin via WhatsApp</span>
+                      <span>Konfirmasi Admin via WhatsApp</span>
                     </button>
                   )}
 
@@ -621,7 +637,7 @@ export function CheckoutModal({
                     )}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="h-10 px-3 rounded-xl bg-white hover:bg-slate-50 border border-sky-200 text-sky-700 text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                    className="min-h-[42px] px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-sky-200 text-sky-700 text-xs font-bold inline-flex items-center justify-center gap-1.5"
                   >
                     <span>Buka Link Mayar</span>
                     <ExternalLink className="w-3.5 h-3.5" />
@@ -652,33 +668,31 @@ export function CheckoutModal({
                   </span>
                   <ExternalLink className="w-4 h-4 shrink-0" />
                 </a>
-                <p className="text-[11px] text-slate-500 text-center leading-relaxed">
-                  Email akun Anda (<span className="font-semibold text-slate-700">{userEmail}</span>) akan terisi otomatis. Setelah pembayaran lunas di Mayar, paket akan aktif atau dapat dikonfirmasi ke Admin.
+                <p className="text-[11px] text-slate-600 text-center leading-relaxed bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
+                  Di halaman Mayar Anda tetap bisa memakai email aktif untuk menerima struk. Setelah bayar, wajib klik tombol Konfirmasi Admin di bawah agar akun (nomor WA 628...) segera diaktifkan.
                 </p>
                 {onOpenPaymentConfirmation && (
-                  <div className="text-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (isAuthenticated && userUid) {
-                          void recordAffiliateClosing({
-                            buyerUid: userUid,
-                            buyerName: userName,
-                            buyerEmail: userEmail,
-                            planId: selectedPlan.id,
-                            durationDays: selectedPlan.durationDays,
-                            orderRef: `WA-${selectedPlan.shortLabel.replace(/\s+/g, "").toUpperCase()}`,
-                            markApproved: false,
-                          });
-                        }
-                        onOpenPaymentConfirmation();
-                      }}
-                      className="text-xs font-bold text-emerald-700 hover:text-emerald-900 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                      <span>Sudah bayar? Konfirmasi via WhatsApp ke Admin</span>
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isAuthenticated && userUid) {
+                        void recordAffiliateClosing({
+                          buyerUid: userUid,
+                          buyerName: userName,
+                          buyerEmail: userEmail,
+                          planId: selectedPlan.id,
+                          durationDays: selectedPlan.durationDays,
+                          orderRef: `WA-${selectedPlan.shortLabel.replace(/\s+/g, "").toUpperCase()}`,
+                          markApproved: false,
+                        });
+                      }
+                      onOpenPaymentConfirmation();
+                    }}
+                    className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  >
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                    <span>Konfirmasi Admin via WhatsApp</span>
+                  </button>
                 )}
               </div>
             )}

@@ -65,18 +65,18 @@ export function buildRegular3mMayarCheckoutUrl(customer?: {
 export function buildRegular3mWhatsAppUrl(params?: {
   email?: string;
   name?: string;
+  whatsapp?: string;
 }): string {
-  const emailValue = params?.email?.trim() || "[isi email yang terdaftar]";
+  const emailValue = params?.email?.trim() || "-";
   const nameValue = params?.name?.trim() || "[isi nama]";
+  const waValue = params?.whatsapp?.trim() || "[isi nomor WA 628...]";
   const message = [
-    "Halo Admin Superlingo, saya sudah melakukan transfer untuk paket berikut:",
-    "• Paket: Regular 3 Bulan (Rp100.000 / ~Rp34.000 per bulan)",
-    "• Benefit: Unlimited AI Tutor, Superlingo Club, Akses ke 40+ Bahasa",
-    `• Email Akun Superlingo: ${emailValue}`,
-    `• Nama Lengkap: ${nameValue}`,
-    "• Kode Afiliasi / Mitra (jika ada): [isi kode atau kosongkan]",
-    "• Bukti Transfer Mayar: [lampirkan screenshot / ID transaksi]",
-    "Mohon dibantu aktivasi akun saya ya Min. Terima kasih!",
+    "Halo Admin Superlingo, saya sudah melakukan pembayaran via Mayar. Mohon aktivasi akun Premium saya:",
+    `- Nama: ${nameValue}`,
+    `- No. WA Akun: ${waValue}`,
+    "- Paket / Durasi: Regular 3 Bulan (Rp100.000 / 90 Hari)",
+    `- Email di Mayar (opsional): ${emailValue}`,
+    "(Saya lampirkan bukti pembayaran)",
   ].join("\n");
 
   return `https://wa.me/${REGULAR_3M_WHATSAPP_NUMBER}?text=${encodeURIComponent(message)}`;
