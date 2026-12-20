@@ -235,9 +235,9 @@ export function AffiliateDashboardView({
     data?.layerLabel ??
     data?.teamLeader?.layerLabel ??
     (resolvedLayer === 1
-      ? "Team Leader (Layer 1 · Komisi 60%)"
+      ? "Team Leader (Layer 1 · Gross 60% / Nett 40% via Mitra)"
       : resolvedLayer === 2
-        ? "Mitra (Layer 2 · Komisi 20%)"
+        ? "Mitra (Layer 2 · Komisi 20% memotong fee leader)"
         : "Mitra (Tanpa Layer Komisi Baru)");
   const resolvedCommissionRate =
     data?.teamLeader?.commissionRate ??
@@ -597,8 +597,8 @@ export function AffiliateDashboardView({
               <Calendar className="w-4 h-4 text-sky-600 shrink-0 mt-0.5 sm:mt-0" />
               <span>
                 Periode Aktif: <strong className="font-extrabold text-slate-900">{activePeriod.label}</strong>{" "}
-                <span aria-hidden="true">·</span> Cut-off setiap akhir bulan pukul <strong>24:00 WIB</strong>{" "}
-                (<span className="tabular-nums font-semibold">{activePeriod.cutOffLabel}</span>). Setelah cut-off, performa pribadi &amp; tim direset ke 0 sementara seluruh data bulanan tersimpan di Admin untuk penggajian.
+                <span aria-hidden="true">·</span> Batas closing setiap akhir bulan pukul <strong>21.00 WIB</strong>{" "}
+                (<span className="tabular-nums font-semibold">{activePeriod.cutOffLabel}</span>). Transaksi setelah pukul 21.00 WIB masuk periode berikutnya, pencairan setiap <strong>tanggal 5</strong> melalui konfirmasi manual Admin.
               </span>
             </div>
             <span className="text-[11px] font-extrabold text-emerald-700 whitespace-nowrap tabular-nums shrink-0">
@@ -606,7 +606,7 @@ export function AffiliateDashboardView({
             </span>
           </div>
 
-          {/* Personal Commission Monitor (20% per Closing - Monthly Period) */}
+          {/* Personal & Team Leader Performance Monitor (Monthly Period) */}
           <section className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-7 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
@@ -614,12 +614,12 @@ export function AffiliateDashboardView({
               Ringkasan Periode ({activePeriod.label}) · {resolvedLayerLabel}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Seluruh komisi (Rp), omset all team, dan PP (termasuk promo BLAST2027 = 0.5 PP) dihitung strictly dari transaksi yang dikonfirmasi manual Admin.
+              Seluruh fee bersih leader (Gross 60% − Potongan Mitra 20%), omset all team, dan PP (1 Bln = 1 PP · 3 Bln = 3 PP · 6 Bln = 6 PP · 12 Bln = 12 PP) dihitung dari transaksi yang dikonfirmasi manual Admin.
             </p>
           </div>
           <div className="text-xs font-semibold text-slate-500 inline-flex items-center gap-1.5 shrink-0">
             <BadgePercent className="w-4 h-4 text-emerald-600" />
-            <span>Tarif Layer: {resolvedCommissionRate}%</span>
+            <span>{resolvedLayer === 1 ? "Gross 60% · Nett 40% via Mitra" : `Tarif Layer: ${resolvedCommissionRate}%`}</span>
           </div>
         </div>
 
@@ -627,7 +627,7 @@ export function AffiliateDashboardView({
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-1.5">
             <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
               <Wallet className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>Komisi (Rp) · {resolvedCommissionRate}%</span>
+              <span>{resolvedLayer === 1 ? "Fee Bersih Leader (Nett)" : `Komisi (Rp) · ${resolvedCommissionRate}%`}</span>
             </div>
             <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
               {formatIdrCurrency(activePeriodCommissionIdr)}
@@ -800,7 +800,7 @@ export function AffiliateDashboardView({
                     <span>Riwayat Cut-Off Performa &amp; Penggajian Bulanan</span>
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Rekap otomatis performa pribadi dan Team Leader per periode cut-off (akhir bulan pukul 24:00 WIB).
+                    Rekap otomatis performa pribadi dan Team Leader per periode cut-off (akhir bulan pukul 21.00 WIB · pencairan tanggal 5).
                   </p>
                 </div>
                 <span className="text-xs font-semibold text-slate-500 tabular-nums">
@@ -833,7 +833,8 @@ export function AffiliateDashboardView({
                         </span>
                       </div>
                       <p className="text-xs text-slate-500">
-                        Komisi (Rp): <strong className="text-slate-800">{formatIdrCurrency(hist.effectiveCommissionIdr ?? hist.personalCommissionIdr)}</strong>
+                        {hist.partnerLayer === 1 ? "Fee Nett (Rp)" : "Komisi (Rp)"}:{" "}
+                        <strong className="text-slate-800">{formatIdrCurrency(hist.effectiveCommissionIdr ?? hist.personalCommissionIdr)}</strong>
                         {" · "}
                         Omset All Team: <strong className="text-slate-800">{formatIdrCurrency(hist.omsetAllTeamIdr ?? hist.personalVolumeIdr)}</strong>
                         {" · "}
@@ -844,10 +845,16 @@ export function AffiliateDashboardView({
 
                     <div className="md:text-right shrink-0 space-y-0.5">
                       <p className="text-sm font-extrabold text-emerald-700">
-                        Total Hak: {formatIdrCurrency(hist.totalPayableIdr)}
+                        Total Take Home Pay: {formatIdrCurrency(hist.totalPayableIdr)}
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        Komisi ({formatIdrCurrency(hist.effectiveCommissionIdr ?? hist.personalCommissionIdr)}) + Bonus Tim ({formatIdrCurrency(hist.teamConfirmedBonusIdr)})
+                        {hist.partnerLayer === 1 ? "Fee Nett" : "Komisi"} ({formatIdrCurrency(hist.effectiveCommissionIdr ?? hist.personalCommissionIdr)})
+                        {(hist.totalAllowanceIdr ?? 0) > 0
+                          ? ` + Tunjangan (${formatIdrCurrency(hist.totalAllowanceIdr ?? 0)})`
+                          : ""}
+                        {hist.teamConfirmedBonusIdr > 0
+                          ? ` + Bonus Tim (${formatIdrCurrency(hist.teamConfirmedBonusIdr)})`
+                          : ""}
                         {hist.teamPendingBonusIdr > 0
                           ? ` · Pending konfirmasi ${formatIdrCurrency(hist.teamPendingBonusIdr)}`
                           : ""}

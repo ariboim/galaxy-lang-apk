@@ -4,6 +4,53 @@ export const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
 
 export const AFFILIATE_TEAM_LEADER_COMMISSION_RATE = 60;
 export const AFFILIATE_LAYER2_COMMISSION_RATE = 20;
+export const AFFILIATE_TEAM_LEADER_NET_RATE_VIA_MITRA = 40;
+
+export const TEAM_LEADER_ALLOWANCE_TARGET_VOLUME_IDR = 50_000_000;
+export const TEAM_LEADER_PULSA_ALLOWANCE_IDR = 250_000;
+export const TEAM_LEADER_TRANSPORT_ALLOWANCE_IDR = 1_500_000;
+export const TEAM_LEADER_CLOSING_CUTOFF_HOUR_WIB = 21;
+export const TEAM_LEADER_PAYOUT_DAY_OF_MONTH = 5;
+export const TEAM_LEADER_PK_PDF_URL = "/assets/aistudio/final_PK_team_leader_e486eab9.pdf";
+
+export const PLAN_PP_WEIGHTS = {
+  "30_days": 1,
+  "60_days": 2,
+  "90_days": 3,
+  "180_days": 6,
+  "365_days": 12,
+  family_30_days: 1,
+  test_1_day: 1,
+} as const;
+
+export const TEAM_LEADER_SIMULATION_PK_V2 = {
+  targetOmsetIdr: TEAM_LEADER_ALLOWANCE_TARGET_VOLUME_IDR,
+  grossFeeRatePct: AFFILIATE_TEAM_LEADER_COMMISSION_RATE,
+  grossFeeIdr: 30_000_000,
+  mitraCommissionRatePct: AFFILIATE_LAYER2_COMMISSION_RATE,
+  mitraCommissionDeductionIdr: 10_000_000,
+  netFeeRatePct: AFFILIATE_TEAM_LEADER_NET_RATE_VIA_MITRA,
+  netFeeIdr: 20_000_000,
+  pulsaAllowanceIdr: TEAM_LEADER_PULSA_ALLOWANCE_IDR,
+  transportAllowanceIdr: TEAM_LEADER_TRANSPORT_ALLOWANCE_IDR,
+  totalTakeHomePayIdr: 21_750_000,
+  examples: [
+    {
+      label: "Paket 1 Bulan",
+      priceIdr: 150_000,
+      mitraCommissionIdr: 30_000,
+      leaderNetFeeIdr: 60_000,
+      ppValue: 1,
+    },
+    {
+      label: "Paket 1 Tahun (12 Bulan)",
+      priceIdr: 1_800_000,
+      mitraCommissionIdr: 360_000,
+      leaderNetFeeIdr: 720_000,
+      ppValue: 12,
+    },
+  ],
+} as const;
 
 export const BLAST2027_PROMO_CODE = "BLAST2027";
 export const BLAST2027_DISCOUNT_PERCENT = 70;
@@ -11,6 +58,98 @@ export const BLAST2027_DISCOUNT_PERCENT = 70;
 export const BLAST2027_EXPIRES_AT_MS = Date.UTC(2026, 11, 30, 16, 59, 59, 999);
 export const BLAST2027_PP_VALUE = 0.5;
 export const STANDARD_PP_VALUE = 1;
+
+export type TeamLeaderAllowanceStatus = "Eligible / Tercapai" | "Belum Tercapai";
+
+export interface TeamLeaderFinancialBreakdown {
+  omsetAllTeamIdr: number;
+  leaderGrossFeeIdr: number;
+  mitraCommissionTotalIdr: number;
+  leaderNetFeeIdr: number;
+  allowanceTargetVolumeIdr: number;
+  allowanceTargetProgressPct: number;
+  allowanceEligible: boolean;
+  pulsaAllowanceIdr: number;
+  pulsaAllowanceStatus: TeamLeaderAllowanceStatus;
+  transportAllowanceIdr: number;
+  transportAllowanceStatus: TeamLeaderAllowanceStatus;
+  totalAllowanceIdr: number;
+  leaderTakeHomePayIdr: number;
+}
+
+export function getPlanBasePpValue(
+  planId?: string | null,
+  planLabel?: string | null
+): number {
+  const cleanId = typeof planId === "string" ? planId.trim().toLowerCase() : "";
+  if (cleanId === "365_days") return PLAN_PP_WEIGHTS["365_days"];
+  if (cleanId === "180_days") return PLAN_PP_WEIGHTS["180_days"];
+  if (cleanId === "90_days") return PLAN_PP_WEIGHTS["90_days"];
+  if (cleanId === "60_days") return PLAN_PP_WEIGHTS["60_days"];
+  if (cleanId === "30_days" || cleanId === "family_30_days" || cleanId === "test_1_day") {
+    return PLAN_PP_WEIGHTS["30_days"];
+  }
+  const label = typeof planLabel === "string" ? planLabel.trim().toLowerCase() : "";
+  if (label.includes("365") || label.includes("1 tahun") || label.includes("12 bulan")) {
+    return 12;
+  }
+  if (label.includes("180") || label.includes("6 bulan")) {
+    return 6;
+  }
+  if (label.includes("90") || label.includes("3 bulan")) {
+    return 3;
+  }
+  if (label.includes("60") || label.includes("2 bulan")) {
+    return 2;
+  }
+  return STANDARD_PP_VALUE;
+}
+
+export function computeTeamLeaderFinancialBreakdown(params: {
+  omsetAllTeamIdr: number;
+  mitraCommissionTotalIdr: number;
+}): TeamLeaderFinancialBreakdown {
+  const omsetAllTeamIdr = Math.max(0, Math.round(Number(params.omsetAllTeamIdr) || 0));
+  const mitraCommissionTotalIdr = Math.max(
+    0,
+    Math.round(Number(params.mitraCommissionTotalIdr) || 0)
+  );
+  const leaderGrossFeeIdr = Math.round(
+    (omsetAllTeamIdr * AFFILIATE_TEAM_LEADER_COMMISSION_RATE) / 100
+  );
+  const leaderNetFeeIdr = Math.max(0, leaderGrossFeeIdr - mitraCommissionTotalIdr);
+  const allowanceEligible = omsetAllTeamIdr >= TEAM_LEADER_ALLOWANCE_TARGET_VOLUME_IDR;
+  const allowanceTargetProgressPct = Math.min(
+    100,
+    Math.max(
+      0,
+      Math.round((omsetAllTeamIdr / TEAM_LEADER_ALLOWANCE_TARGET_VOLUME_IDR) * 100)
+    )
+  );
+  const pulsaAllowanceIdr = allowanceEligible ? TEAM_LEADER_PULSA_ALLOWANCE_IDR : 0;
+  const transportAllowanceIdr = allowanceEligible ? TEAM_LEADER_TRANSPORT_ALLOWANCE_IDR : 0;
+  const totalAllowanceIdr = pulsaAllowanceIdr + transportAllowanceIdr;
+  const allowanceStatus: TeamLeaderAllowanceStatus = allowanceEligible
+    ? "Eligible / Tercapai"
+    : "Belum Tercapai";
+  const leaderTakeHomePayIdr = leaderNetFeeIdr + totalAllowanceIdr;
+
+  return {
+    omsetAllTeamIdr,
+    leaderGrossFeeIdr,
+    mitraCommissionTotalIdr,
+    leaderNetFeeIdr,
+    allowanceTargetVolumeIdr: TEAM_LEADER_ALLOWANCE_TARGET_VOLUME_IDR,
+    allowanceTargetProgressPct,
+    allowanceEligible,
+    pulsaAllowanceIdr,
+    pulsaAllowanceStatus: allowanceStatus,
+    transportAllowanceIdr,
+    transportAllowanceStatus: allowanceStatus,
+    totalAllowanceIdr,
+    leaderTakeHomePayIdr,
+  };
+}
 
 export const ADMIN_WITHDRAWAL_WORK_HOURS = {
   schedule: "Senin s.d. Jumat, 09.00 s.d. 21.00 WIB",
@@ -46,6 +185,7 @@ export function isBlast2027PromoActive(timestampMs = Date.now()): boolean {
 }
 
 export function calculateTransactionPp(params: {
+  planId?: string | null;
   promoCode?: string | null;
   isPromoBlast2027?: boolean;
   approvedAtMs?: number;
@@ -77,7 +217,7 @@ export function calculateTransactionPp(params: {
     };
   }
   return {
-    ppValue: STANDARD_PP_VALUE,
+    ppValue: getPlanBasePpValue(params.planId, params.planLabel),
     isPromoBlast2027: false,
   };
 }
@@ -135,10 +275,10 @@ export function parseSprChildSequence(
 }
 
 export function getPartnerLayerLabel(layer?: PartnerLayer | number | null): string {
-  if (layer === 1) return "Team Leader (Layer 1 · Komisi 60%)";
-  if (layer === 2) return "Mitra (Layer 2 · Komisi 20%)";
+  if (layer === 1) return "Team Leader (Layer 1 · Gross 60% / Nett 40% via Mitra)";
+  if (layer === 2) return "Mitra (Layer 2 · Komisi 20% memotong fee leader)";
   if (layer === 3) return "Mitra (Tanpa Layer Komisi Baru)";
-  return "Team Leader (Layer 1 · Komisi 60%)";
+  return "Team Leader (Layer 1 · Gross 60% / Nett 40% via Mitra)";
 }
 
 export function normalizeWithdrawalStatusInput(
@@ -204,9 +344,20 @@ export function getWibMonthKey(timestampMs = Date.now()): string {
         ? timestampMs
         : Date.now();
     const wib = new Date(safeMs + WIB_OFFSET_MS);
-    const year = wib.getUTCFullYear();
-    const month = String(wib.getUTCMonth() + 1).padStart(2, "0");
-    return `${year}-${month}`;
+    let year = wib.getUTCFullYear();
+    let monthIdx = wib.getUTCMonth();
+    const day = wib.getUTCDate();
+    const hour = wib.getUTCHours();
+    const lastDayOfMonth = new Date(Date.UTC(year, monthIdx + 1, 0)).getUTCDate();
+    // Batas closing PK v2: akhir bulan pukul 21.00 WIB; transaksi >= 21.00 WIB masuk periode berikutnya
+    if (day === lastDayOfMonth && hour >= TEAM_LEADER_CLOSING_CUTOFF_HOUR_WIB) {
+      monthIdx += 1;
+      if (monthIdx > 11) {
+        monthIdx = 0;
+        year += 1;
+      }
+    }
+    return `${year}-${String(monthIdx + 1).padStart(2, "0")}`;
   } catch {
     const nowWib = new Date(Date.now() + WIB_OFFSET_MS);
     return `${nowWib.getUTCFullYear()}-${String(nowWib.getUTCMonth() + 1).padStart(2, "0")}`;
@@ -222,9 +373,15 @@ export function getWibMonthWindow(
   const year = Number.parseInt(yearStr, 10);
   const monthIdx = Math.max(0, Math.min(11, Number.parseInt(monthStr, 10) - 1));
 
-  const startAtMs = Date.UTC(year, monthIdx, 1, 0, 0, 0, 0) - WIB_OFFSET_MS;
-  const cutOffAtMs = Date.UTC(year, monthIdx + 1, 1, 0, 0, 0, 0) - WIB_OFFSET_MS;
+  const prevMonthLastDay = new Date(Date.UTC(year, monthIdx, 0)).getUTCDate();
   const lastDayOfMonth = new Date(Date.UTC(year, monthIdx + 1, 0)).getUTCDate();
+
+  const startAtMs =
+    Date.UTC(year, monthIdx - 1, prevMonthLastDay, TEAM_LEADER_CLOSING_CUTOFF_HOUR_WIB, 0, 0, 0) -
+    WIB_OFFSET_MS;
+  const cutOffAtMs =
+    Date.UTC(year, monthIdx, lastDayOfMonth, TEAM_LEADER_CLOSING_CUTOFF_HOUR_WIB, 0, 0, 0) -
+    WIB_OFFSET_MS;
 
   const fullMonth = INDONESIAN_MONTHS_FULL[monthIdx] || "Desember";
   const shortMonth = INDONESIAN_MONTHS_SHORT[monthIdx] || "Des";
@@ -235,7 +392,7 @@ export function getWibMonthWindow(
     shortLabel: `${shortMonth} ${year}`,
     startAtMs,
     cutOffAtMs,
-    cutOffLabel: `${lastDayOfMonth} ${shortMonth} ${year} · 24:00 WIB`,
+    cutOffLabel: `${lastDayOfMonth} ${shortMonth} ${year} · 21.00 WIB`,
     closed: nowMs >= cutOffAtMs,
   };
 }
@@ -465,6 +622,18 @@ export interface TeamLeaderSummaryPayload {
   personalCommissionIdr?: number;
   omsetAllTeamIdr?: number;
   teamLeaderCommissionIdr?: number;
+  leaderGrossFeeIdr?: number;
+  mitraCommissionTotalIdr?: number;
+  leaderNetFeeIdr?: number;
+  allowanceTargetVolumeIdr?: number;
+  allowanceTargetProgressPct?: number;
+  allowanceEligible?: boolean;
+  pulsaAllowanceIdr?: number;
+  pulsaAllowanceStatus?: TeamLeaderAllowanceStatus;
+  transportAllowanceIdr?: number;
+  transportAllowanceStatus?: TeamLeaderAllowanceStatus;
+  totalAllowanceIdr?: number;
+  leaderTakeHomePayIdr?: number;
   effectiveCommissionIdr?: number;
   personalPp?: number;
   duplicatedPp?: number;
@@ -504,6 +673,13 @@ export interface AffiliateMonthlyPayrollPartnerItem {
   personalCommissionIdr: number;
   partnerLayer?: PartnerLayer;
   omsetAllTeamIdr?: number;
+  leaderGrossFeeIdr?: number;
+  mitraCommissionTotalIdr?: number;
+  leaderNetFeeIdr?: number;
+  pulsaAllowanceIdr?: number;
+  transportAllowanceIdr?: number;
+  totalAllowanceIdr?: number;
+  leaderTakeHomePayIdr?: number;
   effectiveCommissionIdr?: number;
   personalPp?: number;
   duplicatedPp?: number;
@@ -548,6 +724,13 @@ export interface PartnerMonthlyHistoryItem {
   personalCommissionIdr: number;
   partnerLayer?: PartnerLayer;
   omsetAllTeamIdr?: number;
+  leaderGrossFeeIdr?: number;
+  mitraCommissionTotalIdr?: number;
+  leaderNetFeeIdr?: number;
+  pulsaAllowanceIdr?: number;
+  transportAllowanceIdr?: number;
+  totalAllowanceIdr?: number;
+  leaderTakeHomePayIdr?: number;
   effectiveCommissionIdr?: number;
   personalPp?: number;
   duplicatedPp?: number;

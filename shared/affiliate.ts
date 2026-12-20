@@ -11,11 +11,13 @@ import {
   AFFILIATE_TEAM_LEADER_COMMISSION_RATE,
   STANDARD_PP_VALUE,
   calculateTransactionPp,
+  computeTeamLeaderFinancialBreakdown,
   computeTeamLeaderSummary,
   createEmptyTeamLeaderSummary,
   formatSprChildCode,
   formatSprLeaderCode,
   getPartnerLayerLabel,
+  getPlanBasePpValue,
   getTeamTierById,
   getWibMonthKey,
   getWibMonthWindow,
@@ -219,6 +221,13 @@ export interface AffiliatePartnerSummaryItem {
   totalVolumeIdr: number;
   totalCommissionIdr: number;
   omsetAllTeamIdr?: number;
+  leaderGrossFeeIdr?: number;
+  mitraCommissionTotalIdr?: number;
+  leaderNetFeeIdr?: number;
+  pulsaAllowanceIdr?: number;
+  transportAllowanceIdr?: number;
+  totalAllowanceIdr?: number;
+  leaderTakeHomePayIdr?: number;
   effectiveCommissionIdr?: number;
   personalPp?: number;
   duplicatedPp?: number;
@@ -1304,6 +1313,7 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
                   : undefined,
             }
           : calculateTransactionPp({
+              planId: pricing.planId,
               promoCode: rec.promoCode,
               isPromoBlast2027: rec.isPromoBlast2027,
               createdAtMs,
@@ -1701,6 +1711,27 @@ function sanitizeLedgerPayload(raw: unknown): AffiliateLedgerStore {
           : {}),
         ...(typeof rec.omsetAllTeamIdr === "number" && rec.omsetAllTeamIdr >= 0
           ? { omsetAllTeamIdr: Math.round(rec.omsetAllTeamIdr) }
+          : {}),
+        ...(typeof rec.leaderGrossFeeIdr === "number" && rec.leaderGrossFeeIdr >= 0
+          ? { leaderGrossFeeIdr: Math.round(rec.leaderGrossFeeIdr) }
+          : {}),
+        ...(typeof rec.mitraCommissionTotalIdr === "number" && rec.mitraCommissionTotalIdr >= 0
+          ? { mitraCommissionTotalIdr: Math.round(rec.mitraCommissionTotalIdr) }
+          : {}),
+        ...(typeof rec.leaderNetFeeIdr === "number" && rec.leaderNetFeeIdr >= 0
+          ? { leaderNetFeeIdr: Math.round(rec.leaderNetFeeIdr) }
+          : {}),
+        ...(typeof rec.pulsaAllowanceIdr === "number" && rec.pulsaAllowanceIdr >= 0
+          ? { pulsaAllowanceIdr: Math.round(rec.pulsaAllowanceIdr) }
+          : {}),
+        ...(typeof rec.transportAllowanceIdr === "number" && rec.transportAllowanceIdr >= 0
+          ? { transportAllowanceIdr: Math.round(rec.transportAllowanceIdr) }
+          : {}),
+        ...(typeof rec.totalAllowanceIdr === "number" && rec.totalAllowanceIdr >= 0
+          ? { totalAllowanceIdr: Math.round(rec.totalAllowanceIdr) }
+          : {}),
+        ...(typeof rec.leaderTakeHomePayIdr === "number" && rec.leaderTakeHomePayIdr >= 0
+          ? { leaderTakeHomePayIdr: Math.round(rec.leaderTakeHomePayIdr) }
           : {}),
         ...(typeof rec.effectiveCommissionIdr === "number" && rec.effectiveCommissionIdr >= 0
           ? { effectiveCommissionIdr: Math.round(rec.effectiveCommissionIdr) }
@@ -3602,6 +3633,7 @@ function syncTeamDuplicationsInLedger(ledger: AffiliateLedgerStore): boolean {
               promoCode: closing.promoCode,
             }
           : calculateTransactionPp({
+              planId: closing.planId,
               promoCode: closing.promoCode,
               isPromoBlast2027: closing.isPromoBlast2027,
               createdAtMs: closing.createdAtMs,
@@ -3793,10 +3825,16 @@ function buildTeamLeaderSummaryForPartner(
       0
     );
     const personalPp = roundPp(
-      personalClosingsInPeriod.reduce(
-        (sum, c) => sum + (typeof c.ppValue === "number" && c.ppValue > 0 ? c.ppValue : STANDARD_PP_VALUE),
-        0
-      )
+      personalClosingsInPeriod.reduce((sum, c) => {
+        if (c.isPromoBlast2027 && typeof c.ppValue === "number" && c.ppValue > 0) {
+          return sum + c.ppValue;
+        }
+        const planPp = getPlanBasePpValue(c.planId, c.planLabel);
+        if (typeof c.ppValue === "number" && c.ppValue > planPp) {
+          return sum + c.ppValue;
+        }
+        return sum + planPp;
+      }, 0)
     );
 
     const matchedDuplicationsRaw = Object.values(ledger.teamDuplications || {})
@@ -3814,17 +3852,34 @@ function buildTeamLeaderSummaryForPartner(
       { closingCount: number; totalVolumeIdr: number; ppValue: number }
     >();
     let commissionEligibleTeamVolumeIdr = 0;
+    let eligibleMitraCommissionTotalIdr = 0;
     let duplicatedPpRaw = 0;
 
     const duplications: TeamLeaderDuplicationPublicItem[] = matchedDuplicationsRaw.map((dup) => {
+      const planPp = getPlanBasePpValue(dup.planId, dup.planLabel);
       const dupPp = roundPp(
-        typeof dup.ppValue === "number" && dup.ppValue > 0 ? dup.ppValue : STANDARD_PP_VALUE
+        dup.isPromoBlast2027 && typeof dup.ppValue === "number" && dup.ppValue > 0
+          ? dup.ppValue
+          : typeof dup.ppValue === "number" && dup.ppValue > planPp
+            ? dup.ppValue
+            : planPp
       );
       const isCommissionEligible =
         dup.commissionEligible !== false && dup.layerDepth !== 2;
+      const computedMitraComm = isCommissionEligible
+        ? Math.max(
+            0,
+            Math.round(
+              typeof dup.memberCommissionIdr === "number" && dup.memberCommissionIdr > 0
+                ? dup.memberCommissionIdr
+                : ((Number(dup.planPriceIdr) || 0) * AFFILIATE_LAYER2_COMMISSION_RATE) / 100
+            )
+          )
+        : 0;
       duplicatedPpRaw += dupPp;
       if (isCommissionEligible) {
         commissionEligibleTeamVolumeIdr += Math.max(0, Math.round(Number(dup.planPriceIdr) || 0));
+        eligibleMitraCommissionTotalIdr += computedMitraComm;
       }
 
       const prevStat = memberStatsByCode.get(dup.memberPartnerCode) || {
@@ -3852,7 +3907,7 @@ function buildTeamLeaderSummaryForPartner(
         memberName: memberPartner?.partnerName || dup.memberName || dup.memberPartnerCode,
         planLabel: dup.planLabel,
         planPriceIdr: dup.planPriceIdr,
-        memberCommissionIdr: isCommissionEligible ? dup.memberCommissionIdr : 0,
+        memberCommissionIdr: computedMitraComm,
         ppValue: dupPp,
         ppDuplicateToUpline: dup.ppDuplicateToUpline !== false,
         commissionEligible: isCommissionEligible,
@@ -3866,8 +3921,12 @@ function buildTeamLeaderSummaryForPartner(
     const duplicatedPp = roundPp(duplicatedPpRaw);
     const totalPp = roundPp(personalPp + duplicatedPp);
 
-    // Strict 2-layer commission rules (from admin-confirmed transactions only):
-    // - Layer 1 (Team Leader A, SPRxxx): 60% × omsetAllTeamIdr (A direct + Layer 2 B under A, excluding C)
+    // PK Team Leader Mitra Superlingo 2026 (v2) strict 2-layer rules:
+    // - Layer 1 (Team Leader A, SPRxxx):
+    //   Gross Fee = 60% × omsetAllTeamIdr (A direct + Layer 2 B under A, excluding C)
+    //   Potongan Komisi Mitra = sum(20% × omset transaksi Mitra B) — MEMOTONG fee leader
+    //   Nett Fee = Gross Fee - Potongan Komisi Mitra (efektif 40% × omset mitra + 60% × omset pribadi leader)
+    //   Tunjangan target >= Rp50.000.000/bulan: Pulsa Rp250.000 + Transport Rp1.500.000
     // - Layer 2 (Mitra B, SPRxxx-yy): 20% × personalVolumeIdr (direct only)
     // - Layer 3 (Pendaftar C under B): 0% (no commission layer)
     const commissionRate =
@@ -3880,6 +3939,10 @@ function buildTeamLeaderSummaryForPartner(
       partnerLayer === 1
         ? personalVolumeIdr + commissionEligibleTeamVolumeIdr
         : personalVolumeIdr;
+    const leaderFinancial = computeTeamLeaderFinancialBreakdown({
+      omsetAllTeamIdr: partnerLayer === 1 ? omsetAllTeamIdr : 0,
+      mitraCommissionTotalIdr: partnerLayer === 1 ? eligibleMitraCommissionTotalIdr : 0,
+    });
     const personalCommissionIdr =
       partnerLayer === 1
         ? Math.round((personalVolumeIdr * AFFILIATE_TEAM_LEADER_COMMISSION_RATE) / 100)
@@ -3887,12 +3950,10 @@ function buildTeamLeaderSummaryForPartner(
           ? Math.round((personalVolumeIdr * AFFILIATE_LAYER2_COMMISSION_RATE) / 100)
           : 0;
     const teamLeaderCommissionIdr =
-      partnerLayer === 1
-        ? Math.round((omsetAllTeamIdr * AFFILIATE_TEAM_LEADER_COMMISSION_RATE) / 100)
-        : 0;
+      partnerLayer === 1 ? leaderFinancial.leaderNetFeeIdr : 0;
     const effectiveCommissionIdr =
       partnerLayer === 1
-        ? teamLeaderCommissionIdr
+        ? leaderFinancial.leaderNetFeeIdr
         : partnerLayer === 2
           ? personalCommissionIdr
           : 0;
@@ -4033,6 +4094,21 @@ function buildTeamLeaderSummaryForPartner(
       personalCommissionIdr,
       omsetAllTeamIdr,
       teamLeaderCommissionIdr,
+      leaderGrossFeeIdr: leaderFinancial.leaderGrossFeeIdr,
+      mitraCommissionTotalIdr: leaderFinancial.mitraCommissionTotalIdr,
+      leaderNetFeeIdr: leaderFinancial.leaderNetFeeIdr,
+      allowanceTargetVolumeIdr: leaderFinancial.allowanceTargetVolumeIdr,
+      allowanceTargetProgressPct: leaderFinancial.allowanceTargetProgressPct,
+      allowanceEligible: partnerLayer === 1 ? leaderFinancial.allowanceEligible : false,
+      pulsaAllowanceIdr: partnerLayer === 1 ? leaderFinancial.pulsaAllowanceIdr : 0,
+      pulsaAllowanceStatus:
+        partnerLayer === 1 ? leaderFinancial.pulsaAllowanceStatus : "Belum Tercapai",
+      transportAllowanceIdr: partnerLayer === 1 ? leaderFinancial.transportAllowanceIdr : 0,
+      transportAllowanceStatus:
+        partnerLayer === 1 ? leaderFinancial.transportAllowanceStatus : "Belum Tercapai",
+      totalAllowanceIdr: partnerLayer === 1 ? leaderFinancial.totalAllowanceIdr : 0,
+      leaderTakeHomePayIdr:
+        partnerLayer === 1 ? leaderFinancial.leaderTakeHomePayIdr : effectiveCommissionIdr,
       effectiveCommissionIdr,
       personalPp,
       duplicatedPp,
@@ -4210,7 +4286,13 @@ function syncMonthlyPerformanceArchiveInLedger(
           typeof tl.effectiveCommissionIdr === "number"
             ? tl.effectiveCommissionIdr
             : personalCommissionIdr;
-        const totalPayableIdr = effectiveComm + tl.totalConfirmedBonusIdr;
+        const totalAllowanceIdr =
+          tl.partnerLayer === 1 ? tl.totalAllowanceIdr ?? 0 : 0;
+        const leaderTakeHomePayIdr =
+          tl.partnerLayer === 1
+            ? tl.leaderTakeHomePayIdr ?? effectiveComm + totalAllowanceIdr
+            : effectiveComm;
+        const totalPayableIdr = leaderTakeHomePayIdr + tl.totalConfirmedBonusIdr;
 
         const nextRecord: AffiliateMonthlyPayrollPartnerItem = {
           id: payrollId,
@@ -4230,6 +4312,13 @@ function syncMonthlyPerformanceArchiveInLedger(
           personalVolumeIdr,
           personalCommissionIdr: tl.personalCommissionIdr ?? personalCommissionIdr,
           omsetAllTeamIdr: tl.omsetAllTeamIdr ?? personalVolumeIdr,
+          leaderGrossFeeIdr: tl.leaderGrossFeeIdr ?? 0,
+          mitraCommissionTotalIdr: tl.mitraCommissionTotalIdr ?? 0,
+          leaderNetFeeIdr: tl.leaderNetFeeIdr ?? 0,
+          pulsaAllowanceIdr: tl.pulsaAllowanceIdr ?? 0,
+          transportAllowanceIdr: tl.transportAllowanceIdr ?? 0,
+          totalAllowanceIdr,
+          leaderTakeHomePayIdr,
           effectiveCommissionIdr: effectiveComm,
           personalPp: tl.personalPp ?? 0,
           duplicatedPp: tl.duplicatedPp ?? 0,
@@ -4258,6 +4347,11 @@ function syncMonthlyPerformanceArchiveInLedger(
           existingRecord.personalVolumeIdr !== nextRecord.personalVolumeIdr ||
           existingRecord.personalCommissionIdr !== nextRecord.personalCommissionIdr ||
           existingRecord.omsetAllTeamIdr !== nextRecord.omsetAllTeamIdr ||
+          existingRecord.leaderGrossFeeIdr !== nextRecord.leaderGrossFeeIdr ||
+          existingRecord.mitraCommissionTotalIdr !== nextRecord.mitraCommissionTotalIdr ||
+          existingRecord.leaderNetFeeIdr !== nextRecord.leaderNetFeeIdr ||
+          existingRecord.totalAllowanceIdr !== nextRecord.totalAllowanceIdr ||
+          existingRecord.leaderTakeHomePayIdr !== nextRecord.leaderTakeHomePayIdr ||
           existingRecord.effectiveCommissionIdr !== nextRecord.effectiveCommissionIdr ||
           existingRecord.totalPp !== nextRecord.totalPp ||
           existingRecord.partnerMemberNumber !== nextRecord.partnerMemberNumber ||
@@ -4707,6 +4801,7 @@ export async function approveAffiliateCommissionForAdminActivation(params: {
       : Math.round((pricing.planPriceIdr * effectiveCommissionRate) / 100);
 
     const ppCalc = calculateTransactionPp({
+      planId: pricing.planId,
       promoCode: params.promoCode,
       createdAtMs: attribution.capturedAtMs || nowMs,
       approvedAtMs: nowMs,
@@ -4967,6 +5062,13 @@ export async function getAffiliateRecapForAdmin(
       totalVolumeIdr: activeVolume,
       totalCommissionIdr: partnerEffectiveCommission,
       omsetAllTeamIdr: partnerOmsetAllTeam,
+      leaderGrossFeeIdr: teamLeader.leaderGrossFeeIdr ?? 0,
+      mitraCommissionTotalIdr: teamLeader.mitraCommissionTotalIdr ?? 0,
+      leaderNetFeeIdr: teamLeader.leaderNetFeeIdr ?? 0,
+      pulsaAllowanceIdr: teamLeader.pulsaAllowanceIdr ?? 0,
+      transportAllowanceIdr: teamLeader.transportAllowanceIdr ?? 0,
+      totalAllowanceIdr: teamLeader.totalAllowanceIdr ?? 0,
+      leaderTakeHomePayIdr: teamLeader.leaderTakeHomePayIdr ?? partnerEffectiveCommission,
       effectiveCommissionIdr: partnerEffectiveCommission,
       personalPp: teamLeader.personalPp ?? 0,
       duplicatedPp: teamLeader.duplicatedPp ?? 0,
@@ -5167,19 +5269,28 @@ function computeLifetimeEffectiveCommissionForPartner(
     return Math.round((personalVolumeIdr * AFFILIATE_LAYER2_COMMISSION_RATE) / 100);
   }
 
-  // Layer 1 (Team Leader A): 60% × (own confirmed direct + Layer 2 B confirmed sales under A)
+  // PK v2 Layer 1 (Team Leader A): Gross 60% × omsetAllTeam - Total Komisi Mitra 20%
+  // (efektif 40% × omset mitra + 60% × omset langsung leader)
   let eligibleTeamVolumeIdr = 0;
+  let mitraCommissionTotalIdr = 0;
   for (const dup of Object.values(ledger.teamDuplications || {})) {
     const matchesLeader =
       params.partnerCodes.has(dup.leaderPartnerCode) ||
       (params.uid && dup.leaderUid && dup.leaderUid === params.uid);
     if (!matchesLeader) continue;
     if (dup.commissionEligible === false || dup.layerDepth === 2) continue;
-    eligibleTeamVolumeIdr += Math.max(0, Math.round(Number(dup.planPriceIdr) || 0));
+    const price = Math.max(0, Math.round(Number(dup.planPriceIdr) || 0));
+    eligibleTeamVolumeIdr += price;
+    const mitraComm =
+      typeof dup.memberCommissionIdr === "number" && dup.memberCommissionIdr > 0
+        ? Math.round(dup.memberCommissionIdr)
+        : Math.round((price * AFFILIATE_LAYER2_COMMISSION_RATE) / 100);
+    mitraCommissionTotalIdr += mitraComm;
   }
-  return Math.round(
+  const grossFeeIdr = Math.round(
     ((personalVolumeIdr + eligibleTeamVolumeIdr) * AFFILIATE_TEAM_LEADER_COMMISSION_RATE) / 100
   );
+  return Math.max(0, grossFeeIdr - mitraCommissionTotalIdr);
 }
 
 export async function requestAffiliateWithdrawalInStore(params: {
@@ -5702,6 +5813,13 @@ export async function getOwnAffiliateClosingsForPartner(params: {
         personalCommissionIdr: rec.personalCommissionIdr,
         partnerLayer: rec.partnerLayer,
         omsetAllTeamIdr: rec.omsetAllTeamIdr,
+        leaderGrossFeeIdr: rec.leaderGrossFeeIdr,
+        mitraCommissionTotalIdr: rec.mitraCommissionTotalIdr,
+        leaderNetFeeIdr: rec.leaderNetFeeIdr,
+        pulsaAllowanceIdr: rec.pulsaAllowanceIdr,
+        transportAllowanceIdr: rec.transportAllowanceIdr,
+        totalAllowanceIdr: rec.totalAllowanceIdr,
+        leaderTakeHomePayIdr: rec.leaderTakeHomePayIdr,
         effectiveCommissionIdr: rec.effectiveCommissionIdr,
         personalPp: rec.personalPp,
         duplicatedPp: rec.duplicatedPp,

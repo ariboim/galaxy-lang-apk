@@ -148,7 +148,12 @@ function downloadPayrollCsv(periodSummary: AffiliateMonthlyPayrollPeriodSummary)
       "Closing Pribadi",
       "Omzet Pribadi (IDR)",
       "Omset All Team (IDR)",
-      "Komisi (IDR)",
+      "Fee Leader Gross 60% (IDR)",
+      "Potongan Komisi Mitra -20% (IDR)",
+      "Fee Bersih Leader / Komisi (IDR)",
+      "Tunjangan Pulsa (IDR)",
+      "Tunjangan Transport (IDR)",
+      "Total Take Home Pay (IDR)",
       "PP Pribadi",
       "PP Duplikasi",
       "Total PP (termasuk duplikasi)",
@@ -187,7 +192,12 @@ function downloadPayrollCsv(periodSummary: AffiliateMonthlyPayrollPeriodSummary)
         rec.personalClosingCount,
         rec.personalVolumeIdr,
         omsetAllTeam,
+        rec.leaderGrossFeeIdr ?? 0,
+        rec.mitraCommissionTotalIdr ?? 0,
         effectiveCommission,
+        rec.pulsaAllowanceIdr ?? 0,
+        rec.transportAllowanceIdr ?? 0,
+        rec.leaderTakeHomePayIdr ?? effectiveCommission,
         rec.personalPp ?? rec.personalClosingCount,
         rec.duplicatedPp ?? 0,
         rec.totalPp ?? rec.personalClosingCount,
@@ -353,7 +363,7 @@ export function AdminAffiliateRecapSection({
             Rekap Omset All Team, Komisi (Rp), Total PP &amp; Pencairan Mitra
           </h2>
           <p className="text-xs text-slate-500">
-            Layer 1 (<span className="font-mono font-semibold">SPR001</span>): 60% × Omset All Team · Layer 2 (<span className="font-mono font-semibold">SPR001-01</span>): 20% × omset pribadi · Layer 3 berhenti (hanya duplikasi PP, tanpa komisi Rp). Promo <span className="font-mono font-semibold">BLAST2027</span> dihitung <strong>0.5 PP</strong>.
+            PK v2: Leader (<span className="font-mono font-semibold">SPR001</span>) Gross 60% − Potongan Mitra (<span className="font-mono font-semibold">SPR001-01</span>) 20% = Nett 40% via mitra. Target omset ≥ Rp50 jt mendapat Pulsa Rp250rb + Transport Rp1,5 jt. Bobot PP: 1/3/6/12 Bln = 1/3/6/12 PP.
           </p>
           {syncTimeLabel && (
             <p className="text-[11px] text-slate-400 tabular-nums">
@@ -393,7 +403,7 @@ export function AdminAffiliateRecapSection({
               (Cut-off {activePeriod.cutOffLabel})
             </span>{" "}
             <span className="text-slate-600">
-              · Performa pribadi &amp; Team Leader direset otomatis tiap akhir bulan pukul 24:00 WIB, sedangkan seluruh arsip bulanan tersimpan di tab{" "}
+              · Batas closing tiap akhir bulan pukul <strong>21.00 WIB</strong> (pencairan setiap <strong>tanggal 5</strong>), arsip bulanan tersimpan di tab{" "}
               <button
                 type="button"
                 onClick={() => setAdminViewTab("payroll")}
@@ -604,17 +614,6 @@ export function AdminAffiliateRecapSection({
                         </div>
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 tabular-nums">
                           <span>
-                            Komisi (Rp):{" "}
-                            <strong className="text-emerald-700">
-                              {formatIdrCurrency(
-                                typeof partner.effectiveCommissionIdr === "number"
-                                  ? partner.effectiveCommissionIdr
-                                  : partner.totalCommissionIdr
-                              )}
-                            </strong>
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span>
                             Omset All Team:{" "}
                             <strong className="text-slate-900">
                               {formatIdrCurrency(
@@ -628,14 +627,55 @@ export function AdminAffiliateRecapSection({
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>
-                            Total PP (termasuk duplikasi):{" "}
-                            <strong className="text-sky-800">
-                              {formatPpValue(tl.totalPp ?? partner.totalPp ?? partner.closingCount)} PP
+                            Gross 60%:{" "}
+                            <strong className="text-slate-800">
+                              {formatIdrCurrency(tl.leaderGrossFeeIdr ?? partner.leaderGrossFeeIdr ?? 0)}
                             </strong>
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>
-                            Anggota: <strong>{tl.directMembers.length}</strong> ({tl.teamClosingsCount} closing tim)
+                            Potongan Mitra (-20%):{" "}
+                            <strong className="text-rose-700">
+                              -
+                              {formatIdrCurrency(
+                                tl.mitraCommissionTotalIdr ?? partner.mitraCommissionTotalIdr ?? 0
+                              )}
+                            </strong>
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            Fee Nett:{" "}
+                            <strong className="text-emerald-700">
+                              {formatIdrCurrency(
+                                tl.leaderNetFeeIdr ??
+                                  partner.leaderNetFeeIdr ??
+                                  (typeof partner.effectiveCommissionIdr === "number"
+                                    ? partner.effectiveCommissionIdr
+                                    : partner.totalCommissionIdr)
+                              )}
+                            </strong>
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            Take Home Pay:{" "}
+                            <strong className="text-emerald-800">
+                              {formatIdrCurrency(
+                                tl.leaderTakeHomePayIdr ??
+                                  partner.leaderTakeHomePayIdr ??
+                                  partner.effectiveCommissionIdr ??
+                                  partner.totalCommissionIdr
+                              )}
+                            </strong>
+                            {(tl.totalAllowanceIdr ?? 0) > 0
+                              ? ` (incl. tunjangan ${formatIdrCurrency(tl.totalAllowanceIdr ?? 0)})`
+                              : ""}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            Total PP:{" "}
+                            <strong className="text-sky-800">
+                              {formatPpValue(tl.totalPp ?? partner.totalPp ?? partner.closingCount)} PP
+                            </strong>
                           </span>
                         </div>
                       </div>

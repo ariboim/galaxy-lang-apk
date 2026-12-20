@@ -3,14 +3,23 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  FileText,
   Layers,
   ShieldCheck,
   TrendingUp,
   UserCheck,
   Users,
+  Wallet,
 } from "lucide-react";
 import {
+  TEAM_LEADER_ALLOWANCE_TARGET_VOLUME_IDR,
+  TEAM_LEADER_PK_PDF_URL,
+  TEAM_LEADER_PULSA_ALLOWANCE_IDR,
+  TEAM_LEADER_SIMULATION_PK_V2,
+  TEAM_LEADER_TRANSPORT_ALLOWANCE_IDR,
+  computeTeamLeaderFinancialBreakdown,
   createEmptyTeamLeaderSummary,
+  formatPpValue,
   getWibMonthKey,
   getWibMonthWindow,
   type MonthlyPerformancePeriodInfo,
@@ -108,16 +117,35 @@ function normalizeTeamLeaderSummary(
         ? teamLeader.overallStatus
         : "Dalam Proses";
 
+    const partnerLayer =
+      teamLeader.partnerLayer === 1 || teamLeader.partnerLayer === 2 || teamLeader.partnerLayer === 3
+        ? teamLeader.partnerLayer
+        : undefined;
+
+    const omsetAllTeamIdr = toSafeNum(teamLeader.omsetAllTeamIdr ?? teamLeader.teamVolumeIdr);
+    const derivedMitraComm =
+      typeof teamLeader.mitraCommissionTotalIdr === "number"
+        ? toSafeNum(teamLeader.mitraCommissionTotalIdr)
+        : duplications.reduce((sum, d) => {
+            if (d.commissionEligible === false || d.layerDepth === 2) return sum;
+            const c =
+              typeof d.memberCommissionIdr === "number" && d.memberCommissionIdr > 0
+                ? d.memberCommissionIdr
+                : Math.round(((Number(d.planPriceIdr) || 0) * 20) / 100);
+            return sum + c;
+          }, 0);
+    const financial = computeTeamLeaderFinancialBreakdown({
+      omsetAllTeamIdr: partnerLayer === 2 || partnerLayer === 3 ? 0 : omsetAllTeamIdr,
+      mitraCommissionTotalIdr: partnerLayer === 2 || partnerLayer === 3 ? 0 : derivedMitraComm,
+    });
+
     return {
       period: safePeriod,
       myLeader:
         teamLeader.myLeader && typeof teamLeader.myLeader === "object"
           ? teamLeader.myLeader
           : null,
-      partnerLayer:
-        teamLeader.partnerLayer === 1 || teamLeader.partnerLayer === 2 || teamLeader.partnerLayer === 3
-          ? teamLeader.partnerLayer
-          : undefined,
+      partnerLayer,
       partnerMemberNumber: teamLeader.partnerMemberNumber ?? null,
       layerLabel: teamLeader.layerLabel,
       referredByCode: teamLeader.referredByCode ?? null,
@@ -129,9 +157,61 @@ function normalizeTeamLeaderSummary(
       commissionEligible: teamLeader.commissionEligible,
       personalVolumeIdr: toSafeNum(teamLeader.personalVolumeIdr),
       personalCommissionIdr: toSafeNum(teamLeader.personalCommissionIdr),
-      omsetAllTeamIdr: toSafeNum(teamLeader.omsetAllTeamIdr),
-      teamLeaderCommissionIdr: toSafeNum(teamLeader.teamLeaderCommissionIdr),
-      effectiveCommissionIdr: toSafeNum(teamLeader.effectiveCommissionIdr),
+      omsetAllTeamIdr,
+      teamLeaderCommissionIdr: toSafeNum(
+        teamLeader.teamLeaderCommissionIdr ?? financial.leaderNetFeeIdr
+      ),
+      leaderGrossFeeIdr:
+        typeof teamLeader.leaderGrossFeeIdr === "number"
+          ? toSafeNum(teamLeader.leaderGrossFeeIdr)
+          : financial.leaderGrossFeeIdr,
+      mitraCommissionTotalIdr: derivedMitraComm,
+      leaderNetFeeIdr:
+        typeof teamLeader.leaderNetFeeIdr === "number"
+          ? toSafeNum(teamLeader.leaderNetFeeIdr)
+          : financial.leaderNetFeeIdr,
+      allowanceTargetVolumeIdr:
+        typeof teamLeader.allowanceTargetVolumeIdr === "number"
+          ? toSafeNum(teamLeader.allowanceTargetVolumeIdr)
+          : TEAM_LEADER_ALLOWANCE_TARGET_VOLUME_IDR,
+      allowanceTargetProgressPct:
+        typeof teamLeader.allowanceTargetProgressPct === "number"
+          ? Math.min(100, toSafeNum(teamLeader.allowanceTargetProgressPct))
+          : financial.allowanceTargetProgressPct,
+      allowanceEligible:
+        typeof teamLeader.allowanceEligible === "boolean"
+          ? teamLeader.allowanceEligible
+          : financial.allowanceEligible,
+      pulsaAllowanceIdr:
+        typeof teamLeader.pulsaAllowanceIdr === "number"
+          ? toSafeNum(teamLeader.pulsaAllowanceIdr)
+          : financial.pulsaAllowanceIdr,
+      pulsaAllowanceStatus:
+        teamLeader.pulsaAllowanceStatus ?? financial.pulsaAllowanceStatus,
+      transportAllowanceIdr:
+        typeof teamLeader.transportAllowanceIdr === "number"
+          ? toSafeNum(teamLeader.transportAllowanceIdr)
+          : financial.transportAllowanceIdr,
+      transportAllowanceStatus:
+        teamLeader.transportAllowanceStatus ?? financial.transportAllowanceStatus,
+      totalAllowanceIdr:
+        typeof teamLeader.totalAllowanceIdr === "number"
+          ? toSafeNum(teamLeader.totalAllowanceIdr)
+          : financial.totalAllowanceIdr,
+      leaderTakeHomePayIdr:
+        typeof teamLeader.leaderTakeHomePayIdr === "number"
+          ? toSafeNum(teamLeader.leaderTakeHomePayIdr)
+          : partnerLayer === 2 || partnerLayer === 3
+            ? toSafeNum(teamLeader.effectiveCommissionIdr)
+            : financial.leaderTakeHomePayIdr,
+      effectiveCommissionIdr:
+        typeof teamLeader.effectiveCommissionIdr === "number"
+          ? toSafeNum(teamLeader.effectiveCommissionIdr)
+          : partnerLayer === 2
+            ? toSafeNum(teamLeader.personalCommissionIdr)
+            : partnerLayer === 3
+              ? 0
+              : financial.leaderNetFeeIdr,
       personalPp: toSafeNum(teamLeader.personalPp),
       duplicatedPp: toSafeNum(teamLeader.duplicatedPp),
       totalPp: toSafeNum(teamLeader.totalPp),
@@ -166,10 +246,18 @@ export function AffiliateTeamLeaderSection({
   const periodInfo = resolved.period ?? getWibMonthWindow(getWibMonthKey());
   const shareUrl = partnerCode ? buildAffiliateShareUrl(partnerCode) : "";
   const overallTone = getTeamStatusTone(resolved.overallStatus);
+  const isLeaderLayer = resolved.partnerLayer !== 2 && resolved.partnerLayer !== 3;
+  const allowanceEligible = Boolean(resolved.allowanceEligible);
+  const allowancePct = Math.min(100, Math.max(0, resolved.allowanceTargetProgressPct ?? 0));
+  const omsetAllTeam = resolved.omsetAllTeamIdr ?? resolved.teamVolumeIdr;
+  const remainingToTarget = Math.max(
+    0,
+    TEAM_LEADER_ALLOWANCE_TARGET_VOLUME_IDR - omsetAllTeam
+  );
 
   return (
     <section
-      aria-label="Performa Tim dan Bonus Target Team Leader"
+      aria-label="Performa Tim dan Perhitungan Fee Team Leader"
       className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-7 space-y-6"
     >
       {/* Section Header */}
@@ -178,32 +266,41 @@ export function AffiliateTeamLeaderSection({
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
             <span className="font-extrabold text-sky-700 uppercase tracking-wide inline-flex items-center gap-1.5">
               <Award className="w-4 h-4 text-sky-600 shrink-0" />
-              <span>Program Team Leader (Duplikasi 1 Tingkat)</span>
+              <span>PK Team Leader Mitra Superlingo 2026 (v2)</span>
             </span>
             <span aria-hidden="true">·</span>
             <span className="font-semibold text-slate-600">
-              Komisi 20% anggota tidak dipotong
+              Komisi Mitra 20% memotong Fee Leader 60%
             </span>
           </div>
           <h2 className="text-lg font-extrabold text-slate-900">
-            Performa Tim ({periodInfo.label}) &amp; Bonus Target Tier
+            Performa Tim ({periodInfo.label}) &amp; Take Home Pay Leader
           </h2>
           <p className="text-xs text-slate-500 leading-relaxed max-w-2xl">
-            Setiap mitra baru yang mendaftar atau aktif melalui link{" "}
+            Setiap mitra baru yang mendaftar melalui link{" "}
             <span className="font-mono font-bold text-slate-700">?href:{partnerCode || "..."}</span>{" "}
-            otomatis terkunci permanen di tim langsung Anda. Closing sah tim pada bulan berjalan terduplikasi ke performa tim Anda, lalu direset otomatis setelah cut-off akhir bulan pukul 24:00 WIB (riwayat bulanan tetap tersimpan di Admin).
+            otomatis terkunci di tim Anda. Fee Team Leader Gross sebesar <strong>60%</strong> dipotong langsung oleh komisi Mitra <strong>20%</strong> (efektif <strong>40%</strong> dari omset transaksi mitra). Batas closing setiap akhir bulan pukul <strong>21.00 WIB</strong>, pencairan setiap <strong>tanggal 5</strong> melalui konfirmasi manual admin.
           </p>
         </div>
 
-        <div className="flex flex-col sm:items-end gap-1 shrink-0 text-xs font-semibold text-slate-500">
+        <div className="flex flex-col sm:items-end gap-1.5 shrink-0 text-xs font-semibold text-slate-500">
           <div className="inline-flex items-center gap-1.5 text-slate-700 tabular-nums">
             <Calendar className="w-4 h-4 text-sky-600 shrink-0" />
             <span>Cut-off {periodInfo.cutOffLabel}</span>
           </div>
           <div className="inline-flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Anti-Duplikasi &amp; Anti-Self-Referral</span>
+            <span>Pencairan tiap tanggal 5 · Manual Admin</span>
           </div>
+          <a
+            href={TEAM_LEADER_PK_PDF_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-sky-700 hover:text-sky-800 underline underline-offset-2 font-bold"
+          >
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span>Buka PDF PK Team Leader v2</span>
+          </a>
         </div>
       </div>
 
@@ -229,22 +326,180 @@ export function AffiliateTeamLeaderSection({
         </div>
       )}
 
-      {/* 4 Team Leader KPI Cards (Separated: Komisi Rp, Omset All Team, Total PP, Target) */}
+      {/* PK v2 Fee Breakdown Cards (Leader Only) */}
+      {isLeaderLayer && (
+        <div className="space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+            <h3 className="text-sm font-extrabold text-slate-900 inline-flex items-center gap-2">
+              <Wallet className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Rincian Fee Leader &amp; Potongan Komisi Mitra</span>
+            </h3>
+            <span className="text-[11px] font-semibold text-slate-500">
+              Rumus: Gross Fee (60%) − Komisi Mitra (20%) = Nett Fee
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+            <div className="rounded-2xl border border-sky-200 bg-sky-50/50 p-4 space-y-1">
+              <p className="text-xs font-bold text-sky-800">Total Omset Team</p>
+              <p className="text-xl font-extrabold text-slate-900">
+                {formatIdrCurrency(omsetAllTeam)}
+              </p>
+              <p className="text-[11px] text-sky-700">
+                Pribadi {formatIdrCurrency(resolved.personalVolumeIdr ?? 0)} + Mitra{" "}
+                {formatIdrCurrency(resolved.teamVolumeIdr)}
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-1">
+              <p className="text-xs font-bold text-slate-700">Fee Leader Gross (60%)</p>
+              <p className="text-xl font-extrabold text-slate-900">
+                {formatIdrCurrency(resolved.leaderGrossFeeIdr ?? 0)}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                60% × Total Omset Team
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-4 space-y-1">
+              <p className="text-xs font-bold text-rose-800">Potongan Komisi Mitra (-20%)</p>
+              <p className="text-xl font-extrabold text-rose-700">
+                {(resolved.mitraCommissionTotalIdr ?? 0) > 0
+                  ? `-${formatIdrCurrency(resolved.mitraCommissionTotalIdr ?? 0)}`
+                  : formatIdrCurrency(0)}
+              </p>
+              <p className="text-[11px] text-rose-700">
+                Memotong langsung dari porsi 60%
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-1">
+              <p className="text-xs font-bold text-emerald-800">Fee Bersih Team Leader (Nett)</p>
+              <p className="text-xl font-extrabold text-emerald-800">
+                {formatIdrCurrency(resolved.leaderNetFeeIdr ?? 0)}
+              </p>
+              <p className="text-[11px] text-emerald-700">
+                Efektif 40% via mitra · 60% langsung
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tunjangan Target Omset Rp50.000.000 / Bulan & Total Take Home Pay */}
+      {isLeaderLayer && (
+        <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 sm:p-5 space-y-4 tabular-nums">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Tunjangan Target Omset Rp50.000.000 / Bulan
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {allowanceEligible
+                  ? "Selamat! Target Rp50.000.000 tercapai. Tunjangan Pulsa & Transport aktif bulan ini."
+                  : `Kurang ${formatIdrCurrency(remainingToTarget)} lagi untuk mengaktifkan Tunjangan Pulsa & Transport.`}
+              </p>
+            </div>
+            <span
+              className={`text-xs font-extrabold px-2.5 py-1 rounded-lg border self-start sm:self-auto ${
+                allowanceEligible
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : "border-amber-200 bg-amber-50 text-amber-800"
+              }`}
+            >
+              {allowanceEligible ? "Eligible / Tercapai" : "Belum Tercapai"}
+            </span>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-slate-600">
+              <span>
+                Progres Omset:{" "}
+                <strong className="text-slate-900">{formatIdrCurrency(omsetAllTeam)}</strong> /{" "}
+                {formatIdrCurrency(TEAM_LEADER_ALLOWANCE_TARGET_VOLUME_IDR)}
+              </span>
+              <span className="font-extrabold text-slate-900">{allowancePct}%</span>
+            </div>
+            <div className="h-2.5 rounded-full bg-slate-200 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  allowanceEligible ? "bg-emerald-600" : "bg-sky-600"
+                }`}
+                style={{ width: `${allowancePct}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-slate-600">Tunjangan Pulsa</p>
+                <span
+                  className={`text-[11px] font-bold ${
+                    allowanceEligible ? "text-emerald-700" : "text-slate-500"
+                  }`}
+                >
+                  {resolved.pulsaAllowanceStatus ?? "Belum Tercapai"}
+                </span>
+              </div>
+              <p className="text-lg font-extrabold text-slate-900">
+                {formatIdrCurrency(resolved.pulsaAllowanceIdr ?? 0)}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Maks. {formatIdrCurrency(TEAM_LEADER_PULSA_ALLOWANCE_IDR)} (≥ Rp50 jt)
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-slate-600">Tunjangan Transport</p>
+                <span
+                  className={`text-[11px] font-bold ${
+                    allowanceEligible ? "text-emerald-700" : "text-slate-500"
+                  }`}
+                >
+                  {resolved.transportAllowanceStatus ?? "Belum Tercapai"}
+                </span>
+              </div>
+              <p className="text-lg font-extrabold text-slate-900">
+                {formatIdrCurrency(resolved.transportAllowanceIdr ?? 0)}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Maks. {formatIdrCurrency(TEAM_LEADER_TRANSPORT_ALLOWANCE_IDR)} (≥ Rp50 jt)
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-emerald-300 bg-emerald-50/80 p-3.5 space-y-1">
+              <p className="text-xs font-extrabold text-emerald-900">
+                Total Take Home Pay (Nett)
+              </p>
+              <p className="text-xl font-extrabold text-emerald-800">
+                {formatIdrCurrency(resolved.leaderTakeHomePayIdr ?? 0)}
+              </p>
+              <p className="text-[11px] text-emerald-700">
+                Fee Nett + Pulsa + Transport
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Summary Strip for PP & Performance */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-1.5">
           <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
             <TrendingUp className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Komisi (Rp)</span>
+            <span>{isLeaderLayer ? "Fee Nett (Rp)" : "Komisi (Rp)"}</span>
           </div>
           <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
             {formatIdrCurrency(resolved.effectiveCommissionIdr ?? 0)}
           </p>
           <p className="text-xs text-emerald-700">
-            {resolved.partnerLayer === 1
-              ? "60% × Omset All Team"
-              : resolved.partnerLayer === 2
-                ? "20% × Omset Langsung"
-                : "Tanpa layer komisi baru"}
+            {resolved.partnerLayer === 2
+              ? "20% × Omset Langsung"
+              : resolved.partnerLayer === 3
+                ? "Tanpa layer komisi baru"
+                : "Gross 60% − Mitra 20%"}
           </p>
         </div>
 
@@ -254,7 +509,7 @@ export function AffiliateTeamLeaderSection({
             <span>Omset All Team</span>
           </div>
           <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
-            {formatIdrCurrency(resolved.omsetAllTeamIdr ?? resolved.teamVolumeIdr)}
+            {formatIdrCurrency(omsetAllTeam)}
           </p>
           <p className="text-xs text-sky-700">
             {resolved.teamClosingsCount} closing Layer 2 (tanpa C)
@@ -267,10 +522,11 @@ export function AffiliateTeamLeaderSection({
             <span>Total PP (termasuk duplikasi)</span>
           </div>
           <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums">
-            {resolved.totalPp ?? 0} PP
+            {formatPpValue(resolved.totalPp ?? 0)} PP
           </p>
           <p className="text-xs text-indigo-700 tabular-nums">
-            Pribadi {resolved.personalPp ?? 0} + Duplikasi {resolved.duplicatedPp ?? 0}
+            Pribadi {formatPpValue(resolved.personalPp ?? 0)} + Duplikasi{" "}
+            {formatPpValue(resolved.duplicatedPp ?? 0)}
           </p>
         </div>
 
@@ -296,6 +552,120 @@ export function AffiliateTeamLeaderSection({
                   : "Semua tier tercapai"}
           </p>
         </div>
+      </div>
+
+      {/* Reference Simulation Panel (PK v2) */}
+      <div className="pt-2 border-t border-slate-100 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Simulasi Referensi Resmi PK Team Leader v2 (Target Rp50.000.000)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Acuan resmi PT Inovasi Teknologi Digital Indonesia (INDODIGITAL) · Bobot PP: 1 Bln = 1 PP · 3 Bln = 3 PP · 6 Bln = 6 PP · 12 Bln = 12 PP
+            </p>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
+          <table className="w-full text-left border-collapse text-xs tabular-nums">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                <th className="py-2.5 px-4">Komponen Benefit / Pendapatan</th>
+                <th className="py-2.5 px-4">Formula / Syarat</th>
+                <th className="py-2.5 px-4 text-right">Nominal</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              <tr>
+                <td className="py-2.5 px-4 font-bold text-slate-900">Total Omset Team</td>
+                <td className="py-2.5 px-4 text-slate-600">Penjualan Gabungan Team</td>
+                <td className="py-2.5 px-4 text-right font-extrabold text-slate-900">
+                  {formatIdrCurrency(TEAM_LEADER_SIMULATION_PK_V2.targetOmsetIdr)}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2.5 px-4 text-slate-800">Fee Team Leader (Gross)</td>
+                <td className="py-2.5 px-4 text-slate-600">60% × Rp50.000.000</td>
+                <td className="py-2.5 px-4 text-right font-bold text-slate-900">
+                  {formatIdrCurrency(TEAM_LEADER_SIMULATION_PK_V2.grossFeeIdr)}
+                </td>
+              </tr>
+              <tr className="bg-rose-50/40">
+                <td className="py-2.5 px-4 font-bold text-rose-800">Potongan Komisi / Benefit Mitra</td>
+                <td className="py-2.5 px-4 text-rose-700">-20% × Rp50.000.000</td>
+                <td className="py-2.5 px-4 text-right font-extrabold text-rose-700">
+                  -{formatIdrCurrency(TEAM_LEADER_SIMULATION_PK_V2.mitraCommissionDeductionIdr)}
+                </td>
+              </tr>
+              <tr className="bg-slate-50/70">
+                <td className="py-2.5 px-4 font-extrabold text-slate-900">Fee Bersih Team Leader (Nett)</td>
+                <td className="py-2.5 px-4 text-slate-600">40% × Rp50.000.000 (Gross − Mitra)</td>
+                <td className="py-2.5 px-4 text-right font-extrabold text-slate-900">
+                  {formatIdrCurrency(TEAM_LEADER_SIMULATION_PK_V2.netFeeIdr)}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2.5 px-4 text-slate-800">Tunjangan Uang Pulsa</td>
+                <td className="py-2.5 px-4 text-slate-600">Omset mencapai Rp50.000.000</td>
+                <td className="py-2.5 px-4 text-right font-bold text-slate-900">
+                  {formatIdrCurrency(TEAM_LEADER_SIMULATION_PK_V2.pulsaAllowanceIdr)}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2.5 px-4 text-slate-800">Tunjangan Transport</td>
+                <td className="py-2.5 px-4 text-slate-600">Omset mencapai Rp50.000.000</td>
+                <td className="py-2.5 px-4 text-right font-bold text-slate-900">
+                  {formatIdrCurrency(TEAM_LEADER_SIMULATION_PK_V2.transportAllowanceIdr)}
+                </td>
+              </tr>
+              <tr className="bg-emerald-50/80">
+                <td className="py-3 px-4 font-extrabold text-emerald-950">
+                  Total Take Home Pay (Nett) Leader
+                </td>
+                <td className="py-3 px-4 font-bold text-emerald-800">
+                  Fee Nett + Pulsa + Transport
+                </td>
+                <td className="py-3 px-4 text-right text-sm font-extrabold text-emerald-800">
+                  {formatIdrCurrency(TEAM_LEADER_SIMULATION_PK_V2.totalTakeHomePayIdr)}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs tabular-nums">
+          {TEAM_LEADER_SIMULATION_PK_V2.examples.map((ex) => (
+            <div
+              key={ex.label}
+              className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-1"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-extrabold text-slate-900">
+                  Contoh: {ex.label} ({formatIdrCurrency(ex.priceIdr)})
+                </p>
+                <span className="text-[11px] font-bold text-indigo-700">
+                  {ex.ppValue} PP
+                </span>
+              </div>
+              <p className="text-slate-600">
+                Komisi Mitra (20%):{" "}
+                <strong className="text-rose-700">
+                  {formatIdrCurrency(ex.mitraCommissionIdr)}
+                </strong>{" "}
+                · Sisa Fee Team Leader (40%):{" "}
+                <strong className="text-emerald-700">
+                  {formatIdrCurrency(ex.leaderNetFeeIdr)}
+                </strong>
+              </p>
+            </div>
+          ))}
+        </div>
+
+        <p className="text-[11px] text-slate-500 leading-relaxed">
+          <strong>Ketentuan Operasional:</strong> Batas closing setiap akhir bulan pukul{" "}
+          <strong>21.00 WIB</strong> (transaksi setelah pukul 21.00 WIB otomatis masuk periode bulan berikutnya). Pencairan komisi &amp; tunjangan dilaksanakan setiap <strong>tanggal 5</strong> bulan berikutnya setelah konfirmasi manual Admin.
+        </p>
       </div>
 
       {/* Tier Target Breakdown */}
@@ -424,7 +794,7 @@ export function AffiliateTeamLeaderSection({
 
                 <div className="sm:text-right shrink-0 tabular-nums space-y-0.5">
                   <p className="text-sm font-extrabold text-slate-900">
-                    {member.closingCount} closing tim
+                    {member.closingCount} closing tim · {formatPpValue(member.ppValue ?? 0)} PP
                   </p>
                   <p className="text-xs font-semibold text-emerald-700">
                     Omzet {formatIdrCurrency(member.totalVolumeIdr)}
@@ -441,7 +811,7 @@ export function AffiliateTeamLeaderSection({
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-extrabold text-slate-900 inline-flex items-center gap-2">
             <Layers className="w-4 h-4 text-sky-600 shrink-0" />
-            <span>Rincian Duplikasi Closing Tim (1-Hop)</span>
+            <span>Rincian Duplikasi Closing Tim</span>
           </h3>
           <span className="text-xs text-slate-500 tabular-nums">
             {resolved.duplications.length} catatan
@@ -454,7 +824,7 @@ export function AffiliateTeamLeaderSection({
               Belum ada duplikasi closing dari anggota tim
             </p>
             <p className="text-xs text-slate-500 max-w-lg mx-auto">
-              Saat anggota tim langsung Anda menghasilkan closing paket premium yang disetujui Admin, omzet dan jumlah closing mereka otomatis terduplikasi ke sini untuk menghitung bonus target tim.
+              Saat anggota tim langsung Anda menghasilkan closing paket premium yang disetujui Admin, omzet, potongan komisi mitra 20%, dan PP otomatis tercatat di sini.
             </p>
           </div>
         ) : (
@@ -464,59 +834,59 @@ export function AffiliateTeamLeaderSection({
                 key={dup.id}
                 className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
               >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-extrabold text-slate-900 truncate">
-                          {dup.buyerLabel}
-                        </span>
-                        <span className="text-slate-300" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className="text-xs font-semibold text-slate-700">
-                          {dup.planLabel}
-                        </span>
-                        {dup.isPromoBlast2027 && (
-                          <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
-                            BLAST2027 · 0.5 PP
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
-                        <span>
-                          Dari:{" "}
-                          <strong className="text-slate-700">{dup.memberName}</strong>{" "}
-                          {dup.memberNumber ? (
-                            <span className="font-mono font-bold text-slate-800">
-                              ({dup.memberNumber})
-                            </span>
-                          ) : (
-                            <span className="font-mono text-sky-700">
-                              (?href:{dup.memberPartnerCode})
-                            </span>
-                          )}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>Ref {dup.sourceOrderRef}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{formatDateShort(dup.approvedAtMs)}</span>
-                      </div>
-                    </div>
-
-                    <div className="sm:text-right shrink-0 space-y-0.5 tabular-nums">
-                      <p className="text-sm font-extrabold text-slate-900">
-                        {dup.commissionEligible === false || dup.layerDepth === 2
-                          ? `+${dup.ppValue ?? 1} PP (Duplikasi PP saja)`
-                          : `+${formatIdrCurrency(dup.planPriceIdr)} · +${dup.ppValue ?? 1} PP`}
-                      </p>
-                      <p className="text-[11px] font-semibold text-emerald-700">
-                        {dup.commissionEligible === false || dup.layerDepth === 2
-                          ? "Layer komisi berhenti (Rp 0 untuk upline)"
-                          : `Layer 2 · Komisi anggota ${formatIdrCurrency(dup.memberCommissionIdr)}`}
-                      </p>
-                    </div>
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-extrabold text-slate-900 truncate">
+                      {dup.buyerLabel}
+                    </span>
+                    <span className="text-slate-300" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="text-xs font-semibold text-slate-700">
+                      {dup.planLabel}
+                    </span>
+                    {dup.isPromoBlast2027 && (
+                      <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                        BLAST2027 · 0.5 PP
+                      </span>
+                    )}
                   </div>
-                ))}
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+                    <span>
+                      Dari:{" "}
+                      <strong className="text-slate-700">{dup.memberName}</strong>{" "}
+                      {dup.memberNumber ? (
+                        <span className="font-mono font-bold text-slate-800">
+                          ({dup.memberNumber})
+                        </span>
+                      ) : (
+                        <span className="font-mono text-sky-700">
+                          (?href:{dup.memberPartnerCode})
+                        </span>
+                      )}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>Ref {dup.sourceOrderRef}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatDateShort(dup.approvedAtMs)}</span>
+                  </div>
+                </div>
+
+                <div className="sm:text-right shrink-0 space-y-0.5 tabular-nums">
+                  <p className="text-sm font-extrabold text-slate-900">
+                    {dup.commissionEligible === false || dup.layerDepth === 2
+                      ? `+${formatPpValue(dup.ppValue ?? 1)} PP (Duplikasi PP saja)`
+                      : `+${formatIdrCurrency(dup.planPriceIdr)} · +${formatPpValue(dup.ppValue ?? 1)} PP`}
+                  </p>
+                  <p className="text-[11px] font-semibold text-rose-700">
+                    {dup.commissionEligible === false || dup.layerDepth === 2
+                      ? "Layer komisi berhenti (Rp 0 untuk upline)"
+                      : `Potongan mitra -${formatIdrCurrency(dup.memberCommissionIdr)} · Sisa leader ${formatIdrCurrency(Math.max(0, Math.round((dup.planPriceIdr * 60) / 100) - dup.memberCommissionIdr))}`}
+                  </p>
+                </div>
               </div>
+            ))}
+          </div>
         )}
       </div>
     </section>
