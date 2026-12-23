@@ -2,6 +2,7 @@ import { onRequest as onVerifyPaymentRequest } from "./functions/api/mayar/verif
 import { onRequest as onMayarWebhookRequest } from "./functions/api/mayar/webhook";
 import { onRequest as onActivationEmailRequest } from "./functions/api/auth/activation-email";
 import { onRequest as onWelcomeEmailRequest } from "./functions/api/auth/welcome-email";
+import { onRequest as onWelcomeWaRequest } from "./functions/api/welcome-wa";
 import { onRequest as onRegisterSyncRequest } from "./functions/api/users/register-sync";
 import { onRequest as onAdminLoginRequest } from "./functions/api/admin/login";
 import { onRequest as onAdminUsersRequest } from "./functions/api/admin/users";
@@ -95,6 +96,7 @@ interface WorkerEnv {
   FIREBASE_CLIENT_EMAIL?: string;
   FIREBASE_PRIVATE_KEY?: string;
   SUPABASE_WEBHOOK_SECRET?: string;
+  FONNTE_TOKEN?: string;
   [key: string]: unknown;
 }
 
@@ -233,6 +235,10 @@ export default {
 
       if (pathname === "/api/auth/welcome-email") {
         return await onWelcomeEmailRequest({ request, env });
+      }
+
+      if (pathname === "/api/welcome-wa") {
+        return await onWelcomeWaRequest({ request, env });
       }
 
       if (pathname === "/api/health") {

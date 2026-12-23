@@ -63,6 +63,7 @@ import {
   type TeamTierId,
 } from "./shared/affiliate.ts";
 import { normalizeWithdrawalStatusInput } from "./shared/teamLeader.ts";
+import { handleWelcomeWaRequest } from "./shared/welcomeWa.ts";
 import { extractWhatsAppFromInternalEmail, isValidWhatsApp628 } from "./shared/whatsapp.ts";
 import {
   generateGroqTutorGreeting,
@@ -667,6 +668,41 @@ async function startServer() {
       });
     }
   });
+
+  const forwardWelcomeWa = async (req: express.Request, res: express.Response) => {
+    try {
+      const origin = typeof req.headers.origin === "string" ? req.headers.origin : "";
+      const authorization =
+        typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+      const webHeaders = new Headers();
+      if (origin) webHeaders.set("origin", origin);
+      if (authorization) webHeaders.set("authorization", authorization);
+      webHeaders.set("content-type", "application/json");
+      const webReq = new Request("https://www.superlingo.my.id/api/welcome-wa", {
+        method: req.method,
+        headers: webHeaders,
+        ...(req.method === "POST" ? { body: JSON.stringify(req.body ?? {}) } : {}),
+      });
+      const workerRes = await handleWelcomeWaRequest(webReq, {
+        FONNTE_TOKEN: process.env.FONNTE_TOKEN,
+        FIREBASE_PROJECT_ID: firebaseConfig.projectId,
+      });
+      workerRes.headers.forEach((value, key) => {
+        res.setHeader(key, value);
+      });
+      const text = await workerRes.text();
+      res.status(workerRes.status).send(text);
+    } catch {
+      res.status(500).json({
+        ok: false,
+        sent: false,
+        error: "Gagal memproses pengiriman pesan welcome WhatsApp.",
+      });
+    }
+  };
+
+  app.options("/api/welcome-wa", forwardWelcomeWa);
+  app.post("/api/welcome-wa", forwardWelcomeWa);
 
   app.post("/api/auth/welcome-email", async (req, res) => {
     try {

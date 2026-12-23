@@ -1,0 +1,18 @@
+{
+  "name": "superlingo-welcome-wa",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-02-24",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "routes": [
+    {
+      "pattern": "www.superlingo.my.id/api/welcome-wa",
+      "zone_name": "superlingo.my.id"
+    },
+    {
+      "pattern": "superlingo.my.id/api/welcome-wa",
+      "zone_name": "superlingo.my.id"
+    }
+  ]
+}

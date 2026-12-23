@@ -25,6 +25,7 @@ import {
 } from "firebase/firestore";
 import { JOURNEY_UNITS } from "../data/languages";
 import { buildApiUrl } from "../lib/api";
+import { sendWelcomeWhatsAppNonBlocking } from "./welcomeWaService";
 import {
   auth,
   db,
@@ -418,6 +419,14 @@ export async function registerWithEmailPassword(params: {
           fullName: cleanName,
         }).catch(() => null);
       }
+      if (cleanWhatsapp) {
+        void sendWelcomeWhatsAppNonBlocking({
+          uid: credential.user.uid,
+          nama: cleanName,
+          whatsapp: cleanWhatsapp,
+          referralCode: referredByCode,
+        });
+      }
       return {
         user: credential.user,
         reRegistered: syncRes.action === "re_registered",
@@ -487,6 +496,14 @@ export async function registerWithEmailPassword(params: {
         user: existingCred.user,
         fullName: cleanName,
       }).catch(() => null);
+      if (cleanWhatsapp) {
+        void sendWelcomeWhatsAppNonBlocking({
+          uid: existingCred.user.uid,
+          nama: cleanName,
+          whatsapp: cleanWhatsapp,
+          referralCode: referredByCode,
+        });
+      }
 
       return {
         user: existingCred.user,
